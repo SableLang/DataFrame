@@ -1,0 +1,55 @@
+module DataFrame
+
+/// What an expression does with two values.
+@derive(Equatable)
+enum BinaryOperation {
+    Add
+    Subtract
+    Multiply
+    Divide
+    FloorDivide
+    Remainder
+    Equal
+    NotEqual
+    Less
+    LessOrEqual
+    Greater
+    GreaterOrEqual
+    And
+    Or
+    Xor
+
+    /// As it is written; FloorDivide is a method.
+    var symbol: String {
+        get {
+            return match self {
+                case .Add            => "+"
+                case .Subtract       => "-"
+                case .Multiply       => "*"
+                case .Divide         => "/"
+                case .FloorDivide    => "//"
+                case .Remainder      => "%"
+                case .Equal          => "=="
+                case .NotEqual       => "!="
+                case .Less           => "<"
+                case .LessOrEqual    => "<="
+                case .Greater        => ">"
+                case .GreaterOrEqual => ">="
+                case .And            => "&"
+                case .Or             => "|"
+                case .Xor            => "^"
+            }
+        }
+    }
+
+    var isComparison: Bool {
+        get {
+            return match self {
+                case .Equal | .NotEqual | .Less | .LessOrEqual | .Greater | .GreaterOrEqual => true
+                default                                                                     => false
+            }
+        }
+    }
+
+    var isLogic: Bool => self == .And || self == .Or || self == .Xor
+}

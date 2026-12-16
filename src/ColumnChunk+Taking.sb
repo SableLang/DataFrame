@@ -1,0 +1,73 @@
+module DataFrame
+
+// Rows picked out of a column.
+
+extension ColumnChunk {
+    /// The values at the indices, in their order. A Categorical chunk's keep
+    /// its categories, the unused among them.
+    fn taking(_ rows: Int[:]) -> ColumnChunk {
+        let validity = self.validity == none ? none : packed(rows.count) { !self.isNull(at: rows[$0]) }
+        if type == .Bool {
+            return bools(packed(rows.count) { bits[rows[$0]] }, validity)
+        }
+
+        if type.physical == .Binary {
+            var bytes = ByteBuffer(endian: .Little)
+            var ends: I64[>..] = [0]
+            ends.reserveCapacity(rows.count + 1)
+            for row in rows {
+                bytes.write(bytes: U8[:].load(from: self, at: row))
+                ends.append(I64(bytes.count))
+            }
+
+            return ColumnChunk(type: type, count: rows.count, validity: validity, data: bytes.takeBytes(), bits: bits, offsets: ends, dictionary: [])
+        }
+
+        fn pick<T: PlainData>(_ zero: T) -> U8[:] {
+            let values = data.reinterpreted(as: T.self)
+            var made = T[>..](repeating: zero, count: rows.count)
+            for at in 0..<rows.count {
+                made[at] = values[rows[at]]
+            }
+
+            return made.bytes
+        }
+
+        let taken = match type.physical.byteWidth! {
+            case 1  => pick(0 as U8)
+            case 2  => pick(0 as U16)
+            case 4  => pick(0 as U32)
+            case 8  => pick(0 as U64)
+            default => pick(0 as I128)
+        }
+
+        return ColumnChunk(type: type, count: rows.count, validity: validity, data: taken, bits: bits, offsets: [], dictionary: dictionary)
+    }
+}
+
+extension Column {
+    /// The values at the rows, which only ascend.
+    fn taking(ascending rows: Int[:]) -> Column {
+        var parts: ColumnChunk[>..] = []
+        var at = 0
+        for (index, chunk) in chunks.enumerated() {
+            let start = starts[index]
+            let end = starts[index + 1]
+            var own: Int[>..] = []
+            while at < rows.count && rows[at] < end {
+                own.append(rows[at] - start)
+                at += 1
+            }
+
+            // All of them, or none: nothing is copied.
+            parts.append(own.count == chunk.count ? chunk : chunk.taking(own))
+        }
+
+        return Column(type, ofChecked: parts)
+    }
+
+    /// A constant's one value, so many times.
+    fn repeated(_ count: Int) -> Column {
+        return Column(type, ofChecked: [chunks[0].taking(Int[>..](repeating: 0, count: count))])
+    }
+}

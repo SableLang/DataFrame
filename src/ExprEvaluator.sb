@@ -1,0 +1,193 @@
+module DataFrame
+
+/// Works out bound expressions over a frame's columns.
+struct ExprEvaluator {
+    let columns: Series[>..]
+
+    init(_ frame: DataFrame) {
+        columns = frame.columns
+    }
+
+    /// The expression's values, one for each row; a constant's one value.
+    fn evaluate(_ bound: BoundExpr) throws(FrameError) -> Column {
+        match bound.node {
+            case .Column(let index) => {
+                return columns[index].column
+            }
+            case .Value(let value) => {
+                return value
+            }
+            case .Unary(let operation, let operand) => {
+                let column = try self.evaluate(operand)
+                return try self.each(bound, [operand], [column]) { try unary(operation, $0, bound.type) }
+            }
+            case .Binary(let operation, let left, let right) => {
+                let columns = [try self.evaluate(left), try self.evaluate(right)]
+                return try self.each(bound, [left, right], columns) { try binary(operation, $0, bound.type) }
+            }
+            case .Conditional(let condition, let value, let other) => {
+                let columns = [try self.evaluate(condition), try self.evaluate(value), try self.evaluate(other)]
+                return try self.each(bound, [condition, value, other], columns) { chosen($0, bound.type) }
+            }
+            case .Cast(let operand, let orNull) => {
+                let column = try self.evaluate(operand)
+                do {
+                    return try castColumn(column, to: bound.type, orNull: orNull)
+                } catch {
+                    throw failure(error, bound)
+                }
+            }
+        }
+    }
+
+    fn each(_ bound: BoundExpr, _ operands: BoundExpr[:], _ columns: Column[:], _ made: (ChunkGroup) throws(RowFailure) -> ColumnChunk) throws(FrameError) -> Column {
+        var constant: Bool[>..] = []
+        for operand in operands {
+            constant.append(operand.isConstant)
+        }
+
+        var chunks: ColumnChunk[>..] = []
+        for group in ChunkGroup.of(columns, constant: constant) {
+            do {
+                chunks.append(try made(group))
+            } catch {
+                throw failure(error, bound)
+            }
+        }
+
+        return Column(bound.type, ofChecked: chunks)
+    }
+}
+
+fn failure(_ failure: RowFailure, _ bound: BoundExpr) -> FrameError {
+    return .EvaluationFailed(expression: bound.source.text, row: bound.isConstant ? none : failure.row, reason: failure.reason)
+}
+
+fn unary(_ operation: UnaryOperation, _ group: ChunkGroup, _ type: DataType) throws(RowFailure) -> ColumnChunk {
+    let operand = group.chunks[0]
+    if operation == .IsNull || operation == .IsNotNull {
+        return bools(packed(group.count) { operand.isNull(at: $0) == (operation == .IsNull) }, none)
+    }
+
+    if operation == .Not {
+        return bools(packed(group.count) { !operand.bits[$0] }, operand.validity)
+    }
+
+    fn negated<T: FixedWidthElement & FixedWidthInteger>(_ type: DataType, _ zero: T) throws(RowFailure) -> ColumnChunk {
+        let both = ChunkGroup { chunks: [operand, operand], steps: [1, 1], row: group.row, count: group.count }
+        return try combined(both, type, T.self, T.self, zero) { value, _ in
+            let (negated, isPast) = value.overflowingNeg()
+            return (negated, isPast ? .OutOfRange : .Made)
+        }
+    }
+
+    return match type.physical {
+        case .I8  => try negated(type, 0 as I8)
+        case .I16 => try negated(type, 0 as I16)
+        case .I32 => try negated(type, 0 as I32)
+        case .I64 => try negated(type, 0 as I64)
+        case .F32 => numbers(type, operand.values(as: F32.self).map { -$0 }, operand.validity)
+        case .F64 => numbers(type, operand.values(as: F64.self).map { -$0 }, operand.validity)
+        default   => try negated(type, 0 as I128)
+    }
+}
+
+/// The operation on two chunks cast as `ExprBinder` casts them.
+fn binary(_ operation: BinaryOperation, _ group: ChunkGroup, _ type: DataType) throws(RowFailure) -> ColumnChunk {
+    let own = group.chunks[0].type
+    let other = group.chunks[1].type
+    if operation.isLogic {
+        return logic(operation, group)
+    }
+
+    if operation.isComparison {
+        return comparison(operation, group, own, other)
+    }
+
+    if case .Decimal(_, let scale) = own, case .Decimal(_, let second) = other {
+        return try decimals(operation, group, type, scale, second)
+    }
+
+    if type == .Date {
+        return try movedDays(operation, group, other)
+    }
+
+    return match own.physical {
+        case .I8  => try integers(operation, group, type, 0 as I8)
+        case .I16 => try integers(operation, group, type, 0 as I16)
+        case .I32 => try integers(operation, group, type, 0 as I32)
+        case .I64 => try integers(operation, group, type, 0 as I64)
+        case .U8  => try integers(operation, group, type, 0 as U8)
+        case .U16 => try integers(operation, group, type, 0 as U16)
+        case .U32 => try integers(operation, group, type, 0 as U32)
+        case .U64 => try integers(operation, group, type, 0 as U64)
+        case .F32 => floats(operation, group, type, 0 as F32)
+        case .F64 => floats(operation, group, type, 0 as F64)
+        default   => joined(group)
+    }
+}
+
+fn comparison(_ operation: BinaryOperation, _ group: ChunkGroup, _ own: DataType, _ other: DataType) -> ColumnChunk {
+    let (first, second) = (places(of: own), places(of: other))
+    if first != second {
+        let ten: I128 = 10
+        let factors = first < second ? (ten.pow(second - first), 1 as I128) : (1 as I128, ten.pow(first - second))
+        return own.physical == .I128 ? comparedScaled(operation, group, I128.self, factors) : comparedScaled(operation, group, I64.self, factors)
+    }
+
+    return match own.physical {
+        case .I8     => compared(operation, group, I8.self)
+        case .I16    => compared(operation, group, I16.self)
+        case .I32    => compared(operation, group, I32.self)
+        case .I64    => compared(operation, group, I64.self)
+        case .I128   => compared(operation, group, I128.self)
+        case .U8     => compared(operation, group, U8.self)
+        case .U16    => compared(operation, group, U16.self)
+        case .U32    => compared(operation, group, U32.self)
+        case .U64    => compared(operation, group, U64.self)
+        case .F32    => comparedFloats(operation, group, F32.self)
+        case .F64    => comparedFloats(operation, group, F64.self)
+        case .Bool   => comparedBools(operation, group)
+        case .Binary => comparedBytes(operation, group)
+    }
+}
+
+/// How many decimal places a Decimal's digits or a time's count have: a
+/// millisecond is three places of a second.
+fn places(of type: DataType) -> Int {
+    if case .Decimal(_, let scale) = type {
+        return scale
+    }
+
+    if !isTime(type) || type == .Date {
+        return 0
+    }
+
+    return match unit(of: type) {
+        case .Second      => 0
+        case .Millisecond => 3
+        case .Microsecond => 6
+        case .Nanosecond  => 9
+    }
+}
+
+/// A Date moved by whole days.
+fn movedDays(_ operation: BinaryOperation, _ group: ChunkGroup, _ type: DataType) throws(RowFailure) -> ColumnChunk {
+    let day = I64(unit(of: type).perSecond) * 86400
+    let validity = group.validity()
+    let durations = group.chunks[1].values(as: I64.self)
+    for at in 0..<group.count {
+        if durations[at * group.steps[1]] % day != 0 && (validity?[at] ?? true) {
+            throw RowFailure { row: group.row + at, reason: "a Date is moved by whole days: cast it to a Datetime" }
+        }
+    }
+
+    return try combined(group, .Date, I32.self, I64.self, 0 as I32) {
+        let days = $1 / day
+        guard let moved = I32.exactly(operation == .Add ? I64($0) + days : I64($0) - days) else {
+            return (0, .OutOfRange)
+        }
+
+        return (moved, .Made)
+    }
+}

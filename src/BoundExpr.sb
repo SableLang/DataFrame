@@ -1,0 +1,14 @@
+module DataFrame
+
+/// An expression for a schema: columns by position, and every type known, with
+/// a cast wherever a type changes, so that working it out decides nothing.
+struct BoundExpr {
+    let node: BoundNode
+    let type: DataType
+
+    /// What it was made of, for errors.
+    let source: ExprNode
+
+    /// Whether it uses no column, and so has one value for every row.
+    let isConstant: Bool
+}

@@ -1,0 +1,111 @@
+module DataFrameExpressionsTests
+
+import DataFrame
+import Sable.Math
+import Sable.Testing
+import Sable.Time
+
+/// A column of every type, with a null in the second of four rows.
+fn every() -> DataFrame {
+    let noon = LocalDateTime.of(year: 2026, month: 3, day: 1, hour: 12, minute: 0, second: 0)!
+    let bytes: U8[:] = [1, 2, 3]
+    var columns: Series[>..] = [
+        Series("bool", [true, none, false, true]),
+        Series("text", ["a", none, "", "dd"]),
+        Series("size", ["S", none, "L", "S"], type: .Categorical),
+        Series("bytes", [bytes, none, bytes[0..<1], bytes[1..<3]]),
+        try! Series("date", [noon.date, none, noon.date, noon.date]),
+        try! Series("time", [noon, none, noon, noon]),
+        try! Series("there", [noon.assumingUtc(), none, noon.assumingUtc(), noon.assumingUtc()]),
+        try! Series("span", [Duration.seconds(1), none, Duration.seconds(2), Duration.seconds(3)]),
+    ]
+    let ids = try! DataFrame([Series("id", [1, none, 3, 4])])
+    for type in [DataType.I8, .I16, .I32, .I64, .U8, .U16, .U32, .U64, .F32, .F64, .Decimal(precision: 5, scale: 1)] {
+        columns.append(try! ids.select([col("id").cast(to: type).renamed("\(type)")]).columns[0])
+    }
+
+    columns.append(Series("row", [0, 1, 2, 3]))
+    return try! DataFrame(columns)
+}
+
+@test
+fn filterKeepsEveryType() throws {
+    let frame = every()
+    let kept = try frame.filter(col("row") == 1 | col("row") == 3)
+    expect(kept.rowCount == 2 && kept.schema == frame.schema)
+    let texts = kept.schema.names.map { col($0).cast(to: .String) }
+    let expected = frame.schema.names.map { col($0).cast(to: .String) }
+    let there = try frame.select(expected)
+    let here = try kept.select(texts)
+    for at in 0..<frame.columnCount {
+        let all = there.columns[at].toArray(of: String.self)
+        expect(here.columns[at].toArray(of: String.self) == [all[1], all[3]], frame.columns[at].name)
+    }
+}
+
+@test
+fn filterDropsWhatIsFalseOrNull() throws {
+    let frame = every()
+    expect(try frame.filter(col("bool")).columns[frame.columnCount - 1].toArray(of: Int.self) == [0, 3])
+    expect(try frame.filter(!col("bool")).rowCount == 1)
+    expect(try frame.filter(col("row") >= 0).rowCount == 4)
+    expect(try frame.filter(col("row") > 9).rowCount == 0)
+    expect(try frame.filter(lit(true)).rowCount == 4)
+    expect(try frame.filter(lit(false)).rowCount == 0)
+    expect(try frame.filter(Expr.null).rowCount == 0)
+    expectThrows(FrameError.NotACondition(expression: "col(\"row\")", type: .I64)) { _ = try frame.filter(col("row")) }
+}
+
+@test
+fn filterGoesAcrossChunks() throws {
+    let numbers = try Column([1, 2, 3]).appending(Column([4])).appending(Column([5, none, 7]))
+    let frame = try DataFrame([Series("a", numbers)])
+    expect(try frame.filter(col("a") % 2 == 1).columns[0].toArray(of: Int.self) == [1, 3, 5, 7])
+    expect(try frame.filter(col("a") == 4).columns[0].column.chunks.count == 1)
+    expect(try frame.filter(col("a").isNull).columns[0].toArray(of: Int.self) == [none])
+}
+
+@test
+fn selectNamesWhatItMakes() throws {
+    let frame = every()
+    let made = try frame.select([1 + col("row"), lit("x"), col("row").isNull.renamed("none")])
+    expect(made.schema == try Schema([Field("row", .I64), Field("literal", .String), Field("none", .Bool)]))
+    expect(made.rowCount == 4 && made.columns[1].toArray(of: String.self) == ["x", "x", "x", "x"])
+    expectThrows(FrameError.RepeatedName(name: "row", first: 0, second: 1)) { _ = try frame.select([col("row"), col("row") + 1]) }
+    expect(try frame.select([]).columnCount == 0)
+}
+
+@test
+fn constantsMakeOneRow() throws {
+    expect(try every().select([lit(1), lit(2).renamed("two")]).rowCount == 1)
+    expect(try DataFrame([]).withColumns([lit(1)]).rowCount == 1)
+    expect(try every().withColumns([lit(1)]).rowCount == 4)
+}
+
+@test
+fn anEmptyFrameHasItsTypesChecked() throws {
+    let empty = DataFrame(schema: every().schema)
+    let made = try empty.select([col("row") + 1, lit(true), col("size").cast(to: .String), when(col("bool"), then: col("text"), otherwise: "b").renamed("c")])
+    expect(made.rowCount == 0 && made.schema.fields[0].type == .I64 && made.columns[1].count == 0)
+    expect(try empty.filter(col("bool")).rowCount == 0)
+    expect(try empty.withColumns([lit(1)]).rowCount == 0)
+    expect((try? empty.select([col("text") * 2])) == none)
+}
+
+@test
+fn withColumnsReplacesAndAdds() throws {
+    let frame = try DataFrame([Series("a", [1, 2]), Series("b", [3, 4])])
+    let made = try frame.withColumns([col("b").renamed("a"), col("a").renamed("b"), (col("a") + col("b")).renamed("c")])
+    expect(made.schema.names == ["a", "b", "c"])
+    expect(made.columns[0].toArray(of: Int.self) == [3, 4] && made.columns[1].toArray(of: Int.self) == [1, 2])
+    expect(made.columns[2].toArray(of: Int.self) == [4, 6])
+    expectThrows(FrameError.RepeatedName(name: "a", first: 0, second: 1)) { _ = try frame.withColumns([col("a"), col("a") + 1]) }
+}
+
+@test
+fn columnsAreRenamed() throws {
+    let frame = try DataFrame([Series("a", [1]), Series("b", [2])])
+    expect(try frame.renamed(["a": "b", "b": "a"]).schema.names == ["b", "a"])
+    expectThrows(FrameError.RepeatedName(name: "b", first: 0, second: 1)) { _ = try frame.renamed(["a": "b"]) }
+    expectThrows(FrameError.UnknownColumn(name: "c", known: ["a", "b"])) { _ = try frame.renamed(["c": "d"]) }
+}

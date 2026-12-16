@@ -1,0 +1,144 @@
+module DataFrame
+
+// What types go together in an expression: `Expr` has them in a table.
+
+fn isInteger(_ type: DataType) -> Bool {
+    return match type {
+        case .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 | .U64 => true
+        default                                                  => false
+    }
+}
+
+fn isSigned(_ type: DataType) -> Bool => type == .I8 || type == .I16 || type == .I32 || type == .I64
+
+fn isFloat(_ type: DataType) -> Bool => type == .F32 || type == .F64
+
+fn isText(_ type: DataType) -> Bool => type == .String || type == .Categorical
+
+fn isDecimal(_ type: DataType) -> Bool {
+    return match type {
+        case .Decimal(_, _) => true
+        default             => false
+    }
+}
+
+fn isNumeric(_ type: DataType) -> Bool => isInteger(type) || isFloat(type) || isDecimal(type)
+
+fn finer(_ a: TimeUnit, _ b: TimeUnit) -> TimeUnit => a.perSecond >= b.perSecond ? a : b
+
+/// The Decimal that holds every value of an integer type; a Decimal as it is.
+fn asDecimal(_ type: DataType) -> DataType {
+    return match type {
+        case .I8 | .U8   => .Decimal(precision: 3, scale: 0)
+        case .I16 | .U16 => .Decimal(precision: 5, scale: 0)
+        case .I32 | .U32 => .Decimal(precision: 10, scale: 0)
+        case .I64        => .Decimal(precision: 19, scale: 0)
+        case .U64        => .Decimal(precision: 20, scale: 0)
+        default          => type
+    }
+}
+
+/// The type that holds the values of both, or none.
+fn commonType(_ a: DataType, _ b: DataType) -> DataType? {
+    if a == b {
+        return a
+    }
+
+    if isText(a) && isText(b) {
+        return .String
+    }
+
+    if isInteger(a) && isInteger(b) {
+        let first = a.physical.byteWidth!
+        let second = b.physical.byteWidth!
+        if isSigned(a) == isSigned(b) {
+            return first > second ? a : b
+        }
+
+        let signed = isSigned(a) ? first : second
+        let unsigned = isSigned(a) ? second : first
+        let needed = signed > unsigned ? signed : unsigned * 2
+        return needed == 2 ? .I16 : needed == 4 ? .I32 : needed == 8 ? .I64 : .F64
+    }
+
+    if isFloat(a) || isFloat(b) {
+        let other = isFloat(a) ? b : a
+        if !isNumeric(other) {
+            return none
+        }
+
+        let isNarrow = isInteger(other) && other.physical.byteWidth! <= 2
+        return isNarrow ? (isFloat(a) ? a : b) : .F64
+    }
+
+    if isNumeric(a) && isNumeric(b) {
+        guard case .Decimal(let p, let s) = asDecimal(a), case .Decimal(let q, let t) = asDecimal(b) else {
+            return none
+        }
+
+        let scale = larger(s, t)
+        let precision = larger(p - s, q - t) + scale
+        return precision > 38 ? none : .Decimal(precision: precision, scale: scale)
+    }
+
+    return match (a, b) {
+        case (.Date, .Datetime(_, let zone)) => zone == none ? b : none
+        case (.Datetime(_, let zone), .Date) => zone == none ? a : none
+        case (.Datetime(let u, let zone), .Datetime(let v, let other)) =>
+            zone == other ? .Datetime(unit: finer(u, v), zone: zone) : none
+        case (.Duration(let u), .Duration(let v)) => .Duration(unit: finer(u, v))
+        default                                   => none
+    }
+}
+
+/// What two types are cast to to be compared; none where they cannot be. The
+/// two are laid out alike but may differ in scale or unit, so that no value is
+/// past what it is cast to.
+fn comparedTypes(_ a: DataType, _ b: DataType) -> (DataType, DataType)? {
+    if isText(a) && isText(b) {
+        return (.String, .String)
+    }
+
+    if a == b {
+        return (a, b)
+    }
+
+    if isNumeric(a) && isNumeric(b) {
+        let common = commonType(a, b)
+        let isExact = isInteger(a) && isInteger(b) && common != .F64
+        return isExact || isFloat(a) || isFloat(b) ? (common!, common!) : (asDecimal(a), asDecimal(b))
+    }
+
+    let midnight = DataType.Datetime(unit: .Second, zone: none)
+    return match (a, b) {
+        case (.Date, .Datetime(_, let zone))                   => zone == none ? (midnight, b) : none
+        case (.Datetime(_, let zone), .Date)                   => zone == none ? (a, midnight) : none
+        case (.Datetime(_, let zone), .Datetime(_, let other)) => (zone == none) == (other == none) ? (a, b) : none
+        case (.Duration(_), .Duration(_))                      => (a, b)
+        default                                                => none
+    }
+}
+
+/// The type of an operation on two Decimals; none where its scale would be
+/// past 38 digits.
+fn decimalResult(_ operation: BinaryOperation, _ a: DataType, _ b: DataType) -> DataType? {
+    guard case .Decimal(let p, let s) = a, case .Decimal(let q, let t) = b else {
+        return none
+    }
+
+    let scale = larger(s, t)
+    let precision = larger(p - s, q - t) + scale
+    let made = match operation {
+        case .Add | .Subtract => DataType.Decimal(precision: smaller(precision + 1, 38), scale: scale)
+        case .Multiply        => .Decimal(precision: smaller(p + q, 38), scale: s + t)
+        case .Divide          => .Decimal(precision: 38, scale: larger(scale, 6))
+        case .FloorDivide     => .Decimal(precision: 38, scale: 0)
+        default               => .Decimal(precision: smaller(precision, 38), scale: scale)
+    }
+
+    return made.isValid ? made : none
+}
+
+fn larger(_ a: Int, _ b: Int) -> Int => a > b ? a : b
+
+fn smaller(_ a: Int, _ b: Int) -> Int => a < b ? a : b

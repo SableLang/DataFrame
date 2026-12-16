@@ -1,0 +1,122 @@
+module DataFrame
+
+// Frames made of expressions over a frame's columns.
+
+extension DataFrame {
+    /// A frame of the expressions' results, in their order. One of no column,
+    /// as `lit(1)`, has its value in every row; where every one is, there is
+    /// one row.
+    ///
+    /// Every expression's types are checked before a row is read. Throws
+    /// `FrameError.UnknownColumn`, `.UnsupportedOperation`, `.NotACondition`
+    /// and `.UntypedNull` for an expression that does not suit the columns,
+    /// `.EvaluationFailed`, which names the row, for a value that cannot be
+    /// worked out, and `.RepeatedName` where two results have one name.
+    ///
+    /// ```sable
+    /// let items = try! DataFrame([Series("price", [2, 5]), Series("count", [3, 4])])
+    /// let totals = try! items.select([col("count"), (col("price") * col("count")).renamed("total")])
+    /// assert(totals.schema.names == ["count", "total"])
+    /// assert(totals.columns[1].toArray(of: Int.self) == [6, 20])
+    /// ```
+    public fn select(_ expressions: Expr[:]) throws(FrameError) -> DataFrame {
+        return try self.evaluated(expressions, rowCount: none)
+    }
+
+    /// The rows where the condition holds, not those where it is false or
+    /// null. Throws as `select` does, and `FrameError.NotACondition` for an
+    /// expression that is not Bool.
+    ///
+    /// ```sable
+    /// let people = try! DataFrame([Series("name", ["ann", "bob", "cyd"]), Series("age", [31, none, 27])])
+    /// let older = try! people.filter(col("age") > 30)
+    /// assert(older.columns[0].toArray(of: String.self) == ["ann"])
+    /// ```
+    public fn filter(_ condition: Expr) throws(FrameError) -> DataFrame {
+        let bound = try ExprBinder(schema).bindCondition(condition.node)
+        let holds = try ExprEvaluator(self).evaluate(bound)
+        if bound.isConstant {
+            return holds.value(at: 0, as: Bool.self) == true ? self : self.head(0)
+        }
+
+        var rows: Int[>..] = []
+        for (at, chunk) in holds.chunks.enumerated() {
+            let trues = trues(in: chunk)
+            for index in 0..<chunk.count {
+                if trues[index] {
+                    rows.append(holds.starts[at] + index)
+                }
+            }
+        }
+
+        if rows.count == rowCount {
+            return self
+        }
+
+        let kept = columns.map { Series($0.name, $0.column.taking(ascending: rows)) }
+        return DataFrame(kept, schema: schema, rowCount: rows.count)
+    }
+
+    /// The frame with the expressions' results: each in the place of the column
+    /// of its name, or after the others where there is none. They all see the
+    /// frame as it was, not each other's results. Throws as `select` does.
+    ///
+    /// ```sable
+    /// let items = try! DataFrame([Series("price", [2, 5]), Series("count", [3, 4])])
+    /// let dearer = try! items.withColumns([col("price") + 1, lit(true).renamed("raised")])
+    /// assert(dearer.schema.names == ["price", "count", "raised"])
+    /// assert(dearer.columns[0].toArray(of: Int.self) == [3, 6])
+    /// ```
+    public fn withColumns(_ expressions: Expr[:]) throws(FrameError) -> DataFrame {
+        let made = try self.evaluated(expressions, rowCount: columns.isEmpty ? none : rowCount)
+        var all = columns
+        for column in made.columns {
+            if let at = schema.index(of: column.name) {
+                all[at] = column
+            } else {
+                all.append(column)
+            }
+        }
+
+        return try DataFrame(all)
+    }
+
+    /// The frame with columns named anew, by the names they have; two may
+    /// change names with each other. Throws `FrameError.UnknownColumn` for one
+    /// that is not there, and `.RepeatedName` where two come to have one name.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1]), Series("b", [2])])
+    /// assert(try! frame.renamed(["a": "id"]).schema.names == ["id", "b"])
+    /// ```
+    public fn renamed(_ names: Dictionary<String, String>) throws(FrameError) -> DataFrame {
+        for (name, _) in names {
+            _ = try self.column(name)
+        }
+
+        return try DataFrame(columns.map { $0.renamed(names[$0.name] ?? $0.name) })
+    }
+
+    fn evaluated(_ expressions: Expr[:], rowCount: Int?) throws(FrameError) -> DataFrame {
+        let binder = ExprBinder(schema)
+        var bound: BoundExpr[>..] = []
+        var fields: Field[>..] = []
+        for expression in expressions {
+            let one = try binder.bind(expression.node)
+            bound.append(one)
+            fields.append(Field(expression.node.name ?? "literal", one.type))
+        }
+
+        let made = try Schema(fields)
+        let isConstant = bound.allSatisfy { $0.isConstant }
+        let count = rowCount ?? (bound.isEmpty ? 0 : isConstant ? 1 : self.rowCount)
+        let evaluator = ExprEvaluator(self)
+        var results: Series[>..] = []
+        for (at, one) in bound.enumerated() {
+            let column = try evaluator.evaluate(one)
+            results.append(Series(fields[at].name, one.isConstant && count != 1 ? column.repeated(count) : column))
+        }
+
+        return DataFrame(results, schema: made, rowCount: count)
+    }
+}

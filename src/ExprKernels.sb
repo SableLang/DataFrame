@@ -1,0 +1,386 @@
+module DataFrame
+
+// The loops of expressions over chunks: plain ones, until Sable has kernels for
+// them (Rikarin/Sable#607).
+
+/// A chunk of values as they lie.
+fn numbers<T: FixedWidthElement>(_ type: DataType, _ values: T[:], _ validity: Bitmap?) -> ColumnChunk {
+    return ColumnChunk(
+        type: type,
+        count: values.count,
+        validity: validity,
+        data: values.bytes,
+        bits: Bitmap(bytes: [], count: 0),
+        offsets: [],
+        dictionary: []
+    )
+}
+
+/// A chunk of Bools.
+fn bools(_ bits: Bitmap, _ validity: Bitmap?) -> ColumnChunk {
+    return ColumnChunk(type: .Bool, count: bits.count, validity: validity, data: [], bits: bits, offsets: [], dictionary: [])
+}
+
+/// The same values as another type that is laid out alike.
+fn relabelled(_ chunk: ColumnChunk, _ type: DataType) -> ColumnChunk {
+    return ColumnChunk(
+        type: type,
+        count: chunk.count,
+        validity: chunk.validity,
+        data: chunk.data,
+        bits: chunk.bits,
+        offsets: chunk.offsets,
+        dictionary: chunk.dictionary
+    )
+}
+
+fn relabelled(_ column: Column, _ type: DataType) -> Column => Column(type, ofChecked: column.chunks.map { relabelled($0, type) })
+
+/// A bit for each index.
+fn packed(_ count: Int, _ bit: (Int) -> Bool) -> Bitmap {
+    var bytes = U8[>..](repeating: 0, count: (count + 7) / 8)
+    for at in 0..<count {
+        if bit(at) {
+            bytes[at >> 3] |= 1 << (at & 7)
+        }
+    }
+
+    return Bitmap(bytes: bytes, count: count)
+}
+
+/// The operation on two chunks of numbers, where it always has a value.
+fn combined<T: FixedWidthElement>(_ group: ChunkGroup, _ type: DataType, _ zero: T, _ made: (T, T) -> T) -> ColumnChunk {
+    let left = group.chunks[0].values(as: T.self)
+    let right = group.chunks[1].values(as: T.self)
+    let (first, second) = (group.steps[0], group.steps[1])
+    var values = T[>..](repeating: zero, count: group.count)
+    for at in 0..<group.count {
+        values[at] = made(left[at * first], right[at * second])
+    }
+
+    return numbers(type, values, group.validity())
+}
+
+/// The operation on two chunks of numbers, where it may have no value or one
+/// past the type.
+fn combined<A: FixedWidthElement, B: FixedWidthElement, T: FixedWidthElement>(
+    _ group: ChunkGroup,
+    _ type: DataType,
+    _ a: A.Type,
+    _ b: B.Type,
+    _ zero: T,
+    _ made: (A, B) -> (T, Outcome)
+) throws(RowFailure) -> ColumnChunk {
+    let left = group.chunks[0].values(as: A.self)
+    let right = group.chunks[1].values(as: B.self)
+    let (first, second) = (group.steps[0], group.steps[1])
+    var validity = group.validity()
+    var values = T[>..](repeating: zero, count: group.count)
+    var isWhole = true
+    for at in 0..<group.count {
+        let (value, outcome) = made(left[at * first], right[at * second])
+        values[at] = value
+        isWhole = isWhole & (outcome == .Made)
+    }
+
+    // What lies in a null's place may be anything, and is no failure.
+    if !isWhole {
+        var valid = BitmapBuilder()
+        for at in 0..<group.count {
+            let isValid = validity?[at] ?? true
+            let (_, outcome) = made(left[at * first], right[at * second])
+            if isValid && outcome == .OutOfRange {
+                throw RowFailure { row: group.row + at, reason: "the result does not fit \(type)" }
+            }
+
+            valid.append(isValid && outcome == .Made)
+        }
+
+        validity = valid.finish()
+    }
+
+    return numbers(type, values, validity)
+}
+
+/// Arithmetic on integers: sums and the like checked, and both divisions
+/// rounded down.
+fn integers<T: FixedWidthElement & FixedWidthInteger>(_ operation: BinaryOperation, _ group: ChunkGroup, _ type: DataType, _ zero: T) throws(RowFailure) -> ColumnChunk {
+    return match operation {
+        case .Add => try combined(group, type, T.self, T.self, zero) {
+            let (value, isPast) = $0.overflowingAdd($1)
+            return (value, isPast ? .OutOfRange : .Made)
+        }
+        case .Subtract => try combined(group, type, T.self, T.self, zero) {
+            let (value, isPast) = $0.overflowingSub($1)
+            return (value, isPast ? .OutOfRange : .Made)
+        }
+        case .Multiply => try combined(group, type, T.self, T.self, zero) {
+            let (value, isPast) = $0.overflowingMul($1)
+            return (value, isPast ? .OutOfRange : .Made)
+        }
+        case .FloorDivide => try combined(group, type, T.self, T.self, zero) { floorQuotient($0, $1) }
+        default           => try combined(group, type, T.self, T.self, zero) { floorRemainder($0, $1) }
+    }
+}
+
+fn floorQuotient<T: FixedWidthInteger>(_ a: T, _ b: T) -> (T, Outcome) {
+    if b == T.zero {
+        return (T.zero, .Null)
+    }
+
+    guard let quotient = a.checkedDiv(b) else {
+        return (T.zero, .OutOfRange)
+    }
+
+    let isRounded = a.wrappingRem(b) != T.zero && (a < T.zero) != (b < T.zero)
+    return (isRounded ? quotient - T.one : quotient, .Made)
+}
+
+fn floorRemainder<T: FixedWidthInteger>(_ a: T, _ b: T) -> (T, Outcome) {
+    if b == T.zero {
+        return (T.zero, .Null)
+    }
+
+    // The least value by -1 leaves 0, though its quotient does not fit.
+    let rest = a.wrappingRem(b)
+    return (rest != T.zero && (rest < T.zero) != (b < T.zero) ? rest + b : rest, .Made)
+}
+
+fn floats<T: FixedWidthElement & FloatingPoint>(_ operation: BinaryOperation, _ group: ChunkGroup, _ type: DataType, _ zero: T) -> ColumnChunk {
+    return match operation {
+        case .Add         => combined(group, type, zero) { $0 + $1 }
+        case .Subtract    => combined(group, type, zero) { $0 - $1 }
+        case .Multiply    => combined(group, type, zero) { $0 * $1 }
+        case .Divide      => combined(group, type, zero) { $0 / $1 }
+        case .FloorDivide => combined(group, type, zero) { ($0 / $1).floor() }
+        default => combined(group, type, zero) {
+            let rest = $0.truncatingRemainder(dividingBy: $1)
+            return rest != T.zero && (rest < T.zero) != ($1 < T.zero) ? rest + $1 : rest
+        }
+    }
+}
+
+/// Comparison of numbers of one type, as both are laid out.
+fn compared<T: FixedWidthElement & Comparable>(_ operation: BinaryOperation, _ group: ChunkGroup, _ type: T.Type) -> ColumnChunk {
+    let left = group.chunks[0].values(as: T.self)
+    let right = group.chunks[1].values(as: T.self)
+    let (first, second) = (group.steps[0], group.steps[1])
+    let bits = compared(operation, group.count, { left[$0 * first] == right[$0 * second] }) {
+        $1 ? right[$0 * second] < left[$0 * first] : left[$0 * first] < right[$0 * second]
+    }
+    return bools(bits, group.validity())
+}
+
+/// As `compared`, with NaN equal to itself and after every number.
+fn comparedFloats<T: FixedWidthElement & FloatingPoint>(_ operation: BinaryOperation, _ group: ChunkGroup, _ type: T.Type) -> ColumnChunk {
+    let left = group.chunks[0].values(as: T.self)
+    let right = group.chunks[1].values(as: T.self)
+    let (first, second) = (group.steps[0], group.steps[1])
+    fn isLess(_ a: T, _ b: T) -> Bool => a < b || (b != b && a == a)
+
+    let bits = compared(operation, group.count, {
+        let (a, b) = (left[$0 * first], right[$0 * second])
+        return a == b || (a != a && b != b)
+    }) {
+        $1 ? isLess(right[$0 * second], left[$0 * first]) : isLess(left[$0 * first], right[$0 * second])
+    }
+
+    return bools(bits, group.validity())
+}
+
+/// As `compared`, of numbers that count in units of their own: Decimals of two
+/// scales, times of two units. Each is taken times its factor, a power of ten.
+fn comparedScaled<T: FixedWidthElement & FixedWidthInteger>(_ operation: BinaryOperation, _ group: ChunkGroup, _ type: T.Type, _ factors: (I128, I128)) -> ColumnChunk {
+    let left = group.chunks[0].values(as: T.self)
+    let right = group.chunks[1].values(as: T.self)
+    let (first, second) = (group.steps[0], group.steps[1])
+    let bits = compared(operation, group.count, { order(.truncating(left[$0 * first]), .truncating(right[$0 * second]), factors) == 0 }) {
+        let order = order(.truncating(left[$0 * first]), .truncating(right[$0 * second]), factors)
+        return $1 ? order > 0 : order < 0
+    }
+
+    return bools(bits, group.validity())
+}
+
+/// Below, at or above zero as the first is less, equal or greater. At most one
+/// of the factors is not 1.
+fn order(_ a: I128, _ b: I128, _ factors: (I128, I128)) -> Int {
+    // Past an I128, it is past anything the other can be.
+    guard let left = a.checkedMul(factors.0) else {
+        return a < 0 ? -1 : 1
+    }
+
+    guard let right = b.checkedMul(factors.1) else {
+        return b < 0 ? 1 : -1
+    }
+
+    return left < right ? -1 : left == right ? 0 : 1
+}
+
+fn comparedBytes(_ operation: BinaryOperation, _ group: ChunkGroup) -> ColumnChunk {
+    let (left, right) = (group.chunks[0], group.chunks[1])
+    let (first, second) = (group.steps[0], group.steps[1])
+    let bits = compared(operation, group.count, { U8[:].load(from: left, at: $0 * first) == U8[:].load(from: right, at: $0 * second) }) {
+        let a = U8[:].load(from: left, at: $0 * first)
+        let b = U8[:].load(from: right, at: $0 * second)
+        return $1 ? precedes(b, a) : precedes(a, b)
+    }
+
+    return bools(bits, group.validity())
+}
+
+fn precedes(_ a: U8[:], _ b: U8[:]) -> Bool {
+    let shared = smaller(a.count, b.count)
+    for at in 0..<shared {
+        if a[at] != b[at] {
+            return a[at] < b[at]
+        }
+    }
+
+    return a.count < b.count
+}
+
+fn comparedBools(_ operation: BinaryOperation, _ group: ChunkGroup) -> ColumnChunk {
+    let (left, right) = (group.chunks[0].bits, group.chunks[1].bits)
+    let (first, second) = (group.steps[0], group.steps[1])
+    let bits = compared(operation, group.count, { left[$0 * first] == right[$0 * second] }) {
+        $1 ? !right[$0 * second] && left[$0 * first] : !left[$0 * first] && right[$0 * second]
+    }
+    return bools(bits, group.validity())
+}
+
+/// Every comparison from two: whether the values at an index are equal, and
+/// whether the first is less, or with true the second.
+fn compared(_ operation: BinaryOperation, _ count: Int, _ isEqual: (Int) -> Bool, _ isLess: (Int, Bool) -> Bool) -> Bitmap {
+    return match operation {
+        case .Equal       => packed(count) { isEqual($0) }
+        case .NotEqual    => packed(count) { !isEqual($0) }
+        case .Less        => packed(count) { isLess($0, false) }
+        case .LessOrEqual => packed(count) { !isLess($0, true) }
+        case .Greater     => packed(count) { isLess($0, true) }
+        default           => packed(count) { !isLess($0, false) }
+    }
+}
+
+/// Two runs of bits, one for one, by the byte.
+fn combined(_ a: Bitmap, _ b: Bitmap, _ made: (U8, U8) -> U8) -> Bitmap {
+    let (left, right) = (a.bytes, b.bytes)
+    var bytes = U8[>..](repeating: 0, count: left.count)
+    for at in 0..<left.count {
+        bytes[at] = made(left[at], right[at])
+    }
+
+    return Bitmap(bytes: bytes, count: a.count)
+}
+
+/// Where a chunk of Bools holds: neither false nor null.
+fn trues(in chunk: ColumnChunk) -> Bitmap {
+    guard let validity = chunk.validity else {
+        return chunk.bits
+    }
+
+    return combined(chunk.bits, validity) { $0 & $1 }
+}
+
+/// Logic where a null is what is not known: false and anything is false, true
+/// or anything is true.
+fn logic(_ operation: BinaryOperation, _ group: ChunkGroup) -> ColumnChunk {
+    let (left, right) = (group.chunks[0], group.chunks[1])
+    let (first, second) = (group.steps[0], group.steps[1])
+    if operation == .Xor {
+        return bools(packed(group.count) { left.bits[$0 * first] != right.bits[$0 * second] }, group.validity())
+    }
+
+    if first == 1 && second == 1 && left.validity == none && right.validity == none {
+        return bools(operation == .And ? combined(left.bits, right.bits) { $0 & $1 } : combined(left.bits, right.bits) { $0 | $1 }, none)
+    }
+
+    // What decides alone: false for And, true for Or.
+    let deciding = operation == .Or
+    fn decides(_ chunk: ColumnChunk, _ at: Int) -> Bool => chunk.bits[at] == deciding && !chunk.isNull(at: at)
+
+    let decided = packed(group.count) { decides(left, $0 * first) || decides(right, $0 * second) }
+    let bits = packed(group.count) { decided[$0] == deciding }
+    guard let known = group.validity() else {
+        return bools(bits, none)
+    }
+
+    return bools(bits, packed(group.count) { decided[$0] || known[$0] })
+}
+
+/// Two texts joined.
+fn joined(_ group: ChunkGroup) -> ColumnChunk {
+    let (left, right) = (group.chunks[0], group.chunks[1])
+    let (first, second) = (group.steps[0], group.steps[1])
+    let validity = group.validity()
+    var builder = ColumnBuilder(.String)
+    for at in 0..<group.count {
+        if validity?[at] == false {
+            builder.appendNull()
+            continue
+        }
+
+        builder.data.write(bytes: U8[:].load(from: left, at: at * first))
+        builder.data.write(bytes: U8[:].load(from: right, at: at * second))
+        builder.endRun()
+        builder.added(isNull: false)
+    }
+
+    return builder.finish()
+}
+
+/// The second chunk's values where the first holds, and the third's elsewhere.
+fn chosen(_ group: ChunkGroup, _ type: DataType) -> ColumnChunk {
+    let condition = group.chunks[0]
+    let step = group.steps[0]
+    let held = trues(in: condition)
+    let holds = step == 1 ? held : packed(group.count) { _ in held[0] }
+    let (value, other) = (group.chunks[1], group.chunks[2])
+    let (first, second) = (group.steps[1], group.steps[2])
+    if type.physical == .Binary || type == .Categorical {
+        var builder = ColumnBuilder(type)
+        for at in 0..<group.count {
+            let from = holds[at] ? value : other
+            let index = at * (holds[at] ? first : second)
+            if from.isNull(at: index) {
+                builder.appendNull()
+            } else if type == .Binary {
+                builder.append(U8[:].load(from: from, at: index))
+            } else {
+                builder.append(String.load(from: from, at: index))
+            }
+        }
+
+        return builder.finish()
+    }
+
+    var validity: Bitmap? = none
+    if value.validity != none || other.validity != none {
+        validity = packed(group.count) { holds[$0] ? !value.isNull(at: $0 * first) : !other.isNull(at: $0 * second) }
+    }
+
+    if type == .Bool {
+        return bools(packed(group.count) { holds[$0] ? value.bits[$0 * first] : other.bits[$0 * second] }, validity)
+    }
+
+    fn pick<T: PlainData>(_ zero: T) -> U8[:] {
+        let values = value.data.reinterpreted(as: T.self)
+        let others = other.data.reinterpreted(as: T.self)
+        var made = T[>..](repeating: zero, count: group.count)
+        for at in 0..<group.count {
+            made[at] = holds[at] ? values[at * first] : others[at * second]
+        }
+
+        return made.bytes
+    }
+
+    let data = match type.physical.byteWidth! {
+        case 1  => pick(0 as U8)
+        case 2  => pick(0 as U16)
+        case 4  => pick(0 as U32)
+        case 8  => pick(0 as U64)
+        default => pick(0 as I128)
+    }
+
+    return ColumnChunk(type: type, count: group.count, validity: validity, data: data, bits: Bitmap(bytes: [], count: 0), offsets: [], dictionary: [])
+}

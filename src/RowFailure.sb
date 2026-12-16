@@ -1,0 +1,8 @@
+module DataFrame
+
+/// A value that could not be worked out, before it is known of which
+/// expression: the row it is in, and why.
+struct RowFailure: Error {
+    let row: Int
+    let reason: String
+}

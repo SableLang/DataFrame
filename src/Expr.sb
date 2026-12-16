@@ -1,0 +1,161 @@
+module DataFrame
+
+/// What to work out from a frame's columns, for each row: `col` names a column,
+/// a Sable value stands for itself, and the operators put them together. An
+/// expression is only a description. A frame runs it (`DataFrame.select`,
+/// `filter`, `withColumns`), and checks its types before it reads a row.
+///
+/// ```sable
+/// let items = try! DataFrame([
+///     Series("name", ["pen", "ink", "pad"]),
+///     Series("price", [1.5, 12, none]),
+///     Series("count", [10, 2, 4]),
+/// ])
+/// let total = (col("price") * col("count")).renamed("total")
+/// let dear = try! items.filter(col("price") > 5 | col("price").isNull).select([col("name"), total])
+/// assert(dear.columns[0].toArray(of: String.self) == ["ink", "pad"])
+/// assert(dear.columns[1].toArray(of: F64.self) == [24, none])
+/// ```
+///
+/// A null in is a null out, but for `isNull`, `&`, `|` and `when`, which say
+/// otherwise.
+///
+/// Two columns of unlike types are both made the type that holds either:
+///
+/// | Types | Become |
+/// |---|---|
+/// | two integers | the wider; a signed one of twice the width for U8 to U32 beside as wide a signed one; F64 for U64 beside a signed one, but compared exactly |
+/// | an integer and F32 | F32 up to 16 bits, else F64 |
+/// | a float and any other number | F64 |
+/// | a Decimal and an integer or Decimal | a Decimal that holds the exact result, of at most 38 digits; a quotient is rounded to the larger scale, at least 6 |
+/// | String and Categorical | String |
+/// | Date and a Datetime without a zone | that Datetime |
+/// | Datetimes or Durations of two units | the finer |
+///
+/// A value gives way to a column: `col("small") + 1` is an I8 where `small` is
+/// and 1 fits, and an F64 beside an F32 column is an F32. Any other mix is
+/// `FrameError.UnsupportedOperation`.
+///
+/// An integer, Decimal or time past what its type holds is an error that names
+/// the row; it does not wrap, as in Polars and pandas: cast to a wider type
+/// first.
+public struct Expr {
+    let node: ExprNode
+
+    init(_ node: ExprNode) {
+        self.node = node
+    }
+
+    /// A null, of the type of what it is used with; `cast` gives it one where
+    /// there is nothing.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, 2])])
+    /// let odd = when(col("a") % 2 == 1, then: col("a"), otherwise: Expr.null)
+    /// assert(try! frame.select([odd]).columns[0].toArray(of: Int.self) == [1, none])
+    /// ```
+    public static var null: Expr => Expr(.Null)
+
+    /// Whether the value is null; never null itself.
+    public var isNull: Expr => Expr(.Unary(.IsNull, node))
+
+    /// Whether the value is not null; never null itself.
+    public var isNotNull: Expr => Expr(.Unary(.IsNotNull, node))
+
+    /// The quotient rounded down: -7 by 2 is -4. Of integers it is an integer,
+    /// null by zero; of two Durations an I64; of a Duration and an integer a
+    /// Duration.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [7, -7]), Series("b", [2, 0])])
+    /// let quotient = col("a").floorDivided(by: col("b"))
+    /// assert(try! frame.select([quotient]).columns[0].toArray(of: Int.self) == [3, none])
+    /// ```
+    public fn floorDivided(by divisor: any ExprOperand) -> Expr => binary(.FloorDivide, self, divisor.toExpr())
+
+    /// The same values under another name. Without one, the result is named
+    /// after the first column in the expression, or `literal`.
+    public fn renamed(_ name: String) -> Expr => Expr(.Renamed(node, name: name))
+
+    /// The values as another type. One that the type cannot hold is an error
+    /// that names its row, or null with 'orNull'.
+    ///
+    /// - Numbers: a fraction is dropped toward zero for an integer, and rounded
+    ///   to even for a float or a Decimal. Bool is 1 or 0, and any number but
+    ///   zero is true.
+    /// - Text: everything is written as and read from text as Sable does it,
+    ///   dates and times in ISO 8601; Binary is its UTF-8.
+    /// - Times: to a coarser unit or a Date they are rounded down, a Duration
+    ///   toward zero. A Datetime without a zone becomes a Date and back. A
+    ///   Date's days and the others' counts of their unit are read as and made
+    ///   of integers. Nothing changes a zone: that is #14.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("text", ["12", "x"])])
+    /// let number = col("text").cast(to: .I64, orNull: true)
+    /// assert(try! frame.select([number]).columns[0].toArray(of: Int.self) == [12, none])
+    /// do {
+    ///     _ = try frame.select([col("text").cast(to: .I64)])
+    /// } catch {
+    ///     assert(error.description() == "col(\"text\").cast(to: I64), row 1: 'x' does not make I64")
+    /// }
+    /// ```
+    public fn cast(to type: DataType, orNull: Bool = false) -> Expr {
+        precondition(type.isValid, "there is no type \(type)")
+        return Expr(.Cast(node, type: type, orNull: orNull))
+    }
+
+    /// The name and type of the column the expression makes of a frame of the
+    /// schema. Throws as `DataFrame.select` does, but for what only values
+    /// show.
+    ///
+    /// ```sable
+    /// let schema = try! Schema([Field("a", .I32), Field("b", .F64)])
+    /// assert(try! (col("a") * col("b")).field(in: schema) == Field("a", .F64))
+    /// ```
+    public fn field(in schema: Schema) throws(FrameError) -> Field {
+        return Field(node.name ?? "literal", try ExprBinder(schema).bind(node).type)
+    }
+}
+
+extension Expr: Formattable {
+    /// The expression as source writes it. The spec's width and fill are
+    /// honoured, and nothing else of it means anything.
+    ///
+    /// ```sable
+    /// assert("\(!(col("a") > 1))" == "!(col(\"a\") > 1)")
+    /// ```
+    public fn format(_ spec: FormatSpec) -> String => spec.padded(node.text)
+}
+
+/// The column of the name.
+///
+/// ```sable
+/// let frame = try! DataFrame([Series("a", [1, 2]), Series("b", [3, 4])])
+/// assert(try! frame.select([col("b")]).schema.names == ["b"])
+/// ```
+public fn col(_ name: String) -> Expr => Expr(.Reference(name: name))
+
+/// The value in every row, for where a value alone is no expression.
+///
+/// ```sable
+/// let frame = try! DataFrame([Series("a", [1, 2])])
+/// let more = try! frame.withColumns([lit("new").renamed("state")])
+/// assert(more.columns[1].toArray(of: String.self) == ["new", "new"])
+/// ```
+public fn lit(_ value: any ExprOperand) -> Expr => value.toExpr()
+
+/// The one value where the condition holds and the other where it is false or
+/// null. Another `when` as the other makes a chain.
+///
+/// Both are worked out for every row, so a row that fails in one fails even
+/// where the other is taken: cast with 'orNull' there.
+///
+/// ```sable
+/// let frame = try! DataFrame([Series("age", [4, 70, none])])
+/// let fare = when(col("age") < 6, then: 0, otherwise: when(col("age") >= 65, then: 1, otherwise: 2))
+/// assert(try! frame.select([fare.renamed("fare")]).columns[0].toArray(of: Int.self) == [0, 1, 2])
+/// ```
+public fn when(_ condition: Expr, then value: any ExprOperand, otherwise other: any ExprOperand) -> Expr {
+    return Expr(.Conditional(condition: condition.node, value: value.toExpr().node, other: other.toExpr().node))
+}

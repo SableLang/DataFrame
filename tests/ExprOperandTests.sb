@@ -1,0 +1,38 @@
+module ExprOperandTests
+
+import DataFrame
+import Sable.Math
+import Sable.Testing
+import Sable.Time
+
+fn made(_ value: any ExprOperand) -> Column => try! DataFrame([]).select([lit(value)]).columns[0].column
+
+@test
+fn eachValueIsOfItsType() {
+    expect(made(1 as I8).type == .I8 && made(1 as I16).type == .I16 && made(1 as I32).type == .I32 && made(1 as I64).type == .I64)
+    expect(made(1 as U8).type == .U8 && made(1 as U16).type == .U16 && made(1 as U32).type == .U32 && made(1 as U64).type == .U64)
+    expect(made(1).type == .I64 && made(1.5).type == .F64 && made(1.5 as F32).type == .F32)
+    expect(made(true).type == .Bool && made("a").type == .String)
+    let bytes: U8[:] = [1, 171]
+    expect(made(bytes).type == .Binary && "\(lit(bytes))" == "0x01AB")
+    expect(made(Date.of(year: 2026, month: 1, day: 2)!).type == .Date)
+}
+
+@test
+fn decimalsAndTimesAreAsNarrowAsTheirValue() {
+    expect(made(Decimal(1250, scale: 2)).type == .Decimal(precision: 4, scale: 2))
+    expect(made(Decimal(5, scale: 3)).type == .Decimal(precision: 3, scale: 3))
+    expect(made(Decimal(0)).type == .Decimal(precision: 1, scale: 0))
+    expect(made(Duration.seconds(2)).type == .Duration(unit: .Second))
+    expect(made(Duration.milliseconds(2)).type == .Duration(unit: .Millisecond))
+    expect(made(Duration.microseconds(2)).type == .Duration(unit: .Microsecond))
+    expect(made(Duration.nanoseconds(2)).type == .Duration(unit: .Nanosecond))
+    expect(made(LocalDateTime.of(year: 3000, month: 1, day: 1, hour: 0, minute: 0, second: 0)!).type == .Datetime(unit: .Second, zone: none))
+    expect(made(UtcDateTime.unixEpoch).type == .Datetime(unit: .Second, zone: "UTC"))
+}
+
+@test
+fn aTimeNoColumnHoldsTraps() {
+    let far = LocalDateTime.of(year: 3000, month: 1, day: 1, hour: 0, minute: 0, second: 0)!.adding(Duration.nanoseconds(1))
+    expectPanic { _ = lit(far) }
+}

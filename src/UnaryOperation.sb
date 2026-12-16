@@ -1,0 +1,10 @@
+module DataFrame
+
+/// What an expression does with one value.
+@derive(Equatable)
+enum UnaryOperation {
+    Negate
+    Not
+    IsNull
+    IsNotNull
+}

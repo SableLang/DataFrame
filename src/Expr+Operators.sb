@@ -1,0 +1,146 @@
+module DataFrame
+
+// The operators of expressions. Each takes a value on either side, but not on
+// both: `1 + 2` is a number. The value is an `any ExprOperand` only until an
+// operator can be generic (Rikarin/Sable#1083, to undo in #36).
+
+extension Expr {
+    /// The sum. Text is joined, and a Date, Datetime or Duration is moved by a
+    /// Duration: a Date by whole days, others are an error. The types it and
+    /// the other operators take, and what they give, are at `Expr`.
+    public operator + (lhs: Expr, rhs: Expr) -> Expr => binary(.Add, lhs, rhs)
+
+    /// As of two expressions.
+    public operator + (lhs: Expr, rhs: any ExprOperand) -> Expr => binary(.Add, lhs, rhs.toExpr())
+
+    /// As of two expressions.
+    public operator + (lhs: any ExprOperand, rhs: Expr) -> Expr => binary(.Add, lhs.toExpr(), rhs)
+
+    /// The difference. Between two times it is a Duration.
+    public operator - (lhs: Expr, rhs: Expr) -> Expr => binary(.Subtract, lhs, rhs)
+
+    /// As of two expressions.
+    public operator - (lhs: Expr, rhs: any ExprOperand) -> Expr => binary(.Subtract, lhs, rhs.toExpr())
+
+    /// As of two expressions.
+    public operator - (lhs: any ExprOperand, rhs: Expr) -> Expr => binary(.Subtract, lhs.toExpr(), rhs)
+
+    /// The product. A Duration is multiplied by an integer.
+    public operator * (lhs: Expr, rhs: Expr) -> Expr => binary(.Multiply, lhs, rhs)
+
+    /// As of two expressions.
+    public operator * (lhs: Expr, rhs: any ExprOperand) -> Expr => binary(.Multiply, lhs, rhs.toExpr())
+
+    /// As of two expressions.
+    public operator * (lhs: any ExprOperand, rhs: Expr) -> Expr => binary(.Multiply, lhs.toExpr(), rhs)
+
+    /// The quotient: of integers an F64, as in Polars and pandas and not as in
+    /// Sable. By zero it is infinite, or NaN, but null for Decimals, which have
+    /// neither.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, 7])])
+    /// assert(try! frame.select([col("a") / 2]).columns[0].toArray(of: F64.self) == [0.5, 3.5])
+    /// ```
+    public operator / (lhs: Expr, rhs: Expr) -> Expr => binary(.Divide, lhs, rhs)
+
+    /// As of two expressions.
+    public operator / (lhs: Expr, rhs: any ExprOperand) -> Expr => binary(.Divide, lhs, rhs.toExpr())
+
+    /// As of two expressions.
+    public operator / (lhs: any ExprOperand, rhs: Expr) -> Expr => binary(.Divide, lhs.toExpr(), rhs)
+
+    /// What `floorDivided(by:)` leaves, with the divisor's sign, as in Polars
+    /// and pandas and not as in Sable: -7 % 2 is 1. By zero it is null, and NaN
+    /// for floats.
+    public operator % (lhs: Expr, rhs: Expr) -> Expr => binary(.Remainder, lhs, rhs)
+
+    /// As of two expressions.
+    public operator % (lhs: Expr, rhs: any ExprOperand) -> Expr => binary(.Remainder, lhs, rhs.toExpr())
+
+    /// As of two expressions.
+    public operator % (lhs: any ExprOperand, rhs: Expr) -> Expr => binary(.Remainder, lhs.toExpr(), rhs)
+
+    /// Whether the two are equal, null where either is: `isNull` finds nulls.
+    /// NaN equals NaN, as in Polars.
+    public operator == (lhs: Expr, rhs: Expr) -> Expr => binary(.Equal, lhs, rhs)
+
+    /// As of two expressions.
+    public operator == (lhs: Expr, rhs: any ExprOperand) -> Expr => binary(.Equal, lhs, rhs.toExpr())
+
+    /// As of two expressions.
+    public operator == (lhs: any ExprOperand, rhs: Expr) -> Expr => binary(.Equal, lhs.toExpr(), rhs)
+
+    /// Whether the two differ, null where either is.
+    public operator != (lhs: Expr, rhs: Expr) -> Expr => binary(.NotEqual, lhs, rhs)
+
+    /// As of two expressions.
+    public operator != (lhs: Expr, rhs: any ExprOperand) -> Expr => binary(.NotEqual, lhs, rhs.toExpr())
+
+    /// As of two expressions.
+    public operator != (lhs: any ExprOperand, rhs: Expr) -> Expr => binary(.NotEqual, lhs.toExpr(), rhs)
+
+    /// Whether the first is less, null where either is. Text is compared by its
+    /// code points, false comes before true, and NaN after every number.
+    public operator < (lhs: Expr, rhs: Expr) -> Expr => binary(.Less, lhs, rhs)
+
+    /// As of two expressions.
+    public operator < (lhs: Expr, rhs: any ExprOperand) -> Expr => binary(.Less, lhs, rhs.toExpr())
+
+    /// As of two expressions.
+    public operator < (lhs: any ExprOperand, rhs: Expr) -> Expr => binary(.Less, lhs.toExpr(), rhs)
+
+    /// Whether the first is less or equal, null where either is.
+    public operator <= (lhs: Expr, rhs: Expr) -> Expr => binary(.LessOrEqual, lhs, rhs)
+
+    /// As of two expressions.
+    public operator <= (lhs: Expr, rhs: any ExprOperand) -> Expr => binary(.LessOrEqual, lhs, rhs.toExpr())
+
+    /// As of two expressions.
+    public operator <= (lhs: any ExprOperand, rhs: Expr) -> Expr => binary(.LessOrEqual, lhs.toExpr(), rhs)
+
+    /// Whether the first is greater, null where either is.
+    public operator > (lhs: Expr, rhs: Expr) -> Expr => binary(.Greater, lhs, rhs)
+
+    /// As of two expressions.
+    public operator > (lhs: Expr, rhs: any ExprOperand) -> Expr => binary(.Greater, lhs, rhs.toExpr())
+
+    /// As of two expressions.
+    public operator > (lhs: any ExprOperand, rhs: Expr) -> Expr => binary(.Greater, lhs.toExpr(), rhs)
+
+    /// Whether the first is greater or equal, null where either is.
+    public operator >= (lhs: Expr, rhs: Expr) -> Expr => binary(.GreaterOrEqual, lhs, rhs)
+
+    /// As of two expressions.
+    public operator >= (lhs: Expr, rhs: any ExprOperand) -> Expr => binary(.GreaterOrEqual, lhs, rhs.toExpr())
+
+    /// As of two expressions.
+    public operator >= (lhs: any ExprOperand, rhs: Expr) -> Expr => binary(.GreaterOrEqual, lhs.toExpr(), rhs)
+
+    /// Whether both hold: false where either is false, even beside a null, and
+    /// otherwise null where either is.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [true, false, none])])
+    /// let both = try! frame.select([col("a") & Expr.null])
+    /// assert(both.columns[0].toArray(of: Bool.self) == [none, false, none])
+    /// ```
+    public operator & (lhs: Expr, rhs: Expr) -> Expr => binary(.And, lhs, rhs)
+
+    /// Whether either holds: true where either is true, even beside a null, and
+    /// otherwise null where either is.
+    public operator | (lhs: Expr, rhs: Expr) -> Expr => binary(.Or, lhs, rhs)
+
+    /// Whether just one holds, null where either is null.
+    public operator ^ (lhs: Expr, rhs: Expr) -> Expr => binary(.Xor, lhs, rhs)
+
+    /// Whether it does not hold, null for a null.
+    public prefix operator ! (operand: Expr) -> Expr => Expr(.Unary(.Not, operand.node))
+
+    /// The number or Duration with the other sign.
+    public prefix operator - (operand: Expr) -> Expr => Expr(.Unary(.Negate, operand.node))
+}
+
+fn binary(_ operation: BinaryOperation, _ left: Expr, _ right: Expr) -> Expr {
+    return Expr(.Binary(operation, left.node, right.node))
+}

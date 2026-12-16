@@ -12,8 +12,8 @@ Columns are in: typed, nullable values in Arrow's memory layout, in one or more
 chunks, with builders and slices that share storage. So are frames: a
 `DataFrame` of named `Series`, with its `Schema`, printed as a table, and made
 of rows of a `Serializable` struct and read back as them. Numeric columns share
-their memory with `Tensor`. Expressions and everything after them are not there
-yet.
+their memory with `Tensor`. Expressions are in: select, filter, columns added
+or replaced, rename and cast. Everything after them is not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -87,6 +87,33 @@ type than the field's own, which a `Decimal` needs (#35). A frame that does not
 match the type gives an error that names the column, before any row is read.
 Frames themselves have no row type: #7 says why, and #34 is to check single
 columns at compile time.
+
+## Expressions
+
+```sable
+import DataFrame
+
+let items = try! DataFrame([
+    Series("name", ["pen", "ink", "pad"]),
+    Series("price", [1.5, 12, none]),
+    Series("count", [10, 2, 4]),
+])
+let total = (col("price") * col("count")).renamed("total")
+let size = when(col("count") >= 10, then: "many", otherwise: "few").renamed("size")
+let known = try! items.filter(col("price").isNotNull).withColumns([total, size])
+assert(known.schema.names == ["name", "price", "count", "total", "size"])
+assert(try! known.column("total").toArray(of: F64.self) == [15, 24])
+```
+
+An expression is only a description; `select`, `filter` and `withColumns` run
+it. Its types are checked before a row is read, and an error names the
+expression and the types: `col("name") * 2: there is no such operation on String
+and I64`. A null in is a null out, but for `isNull`, `&`, `|` and `when`.
+
+Results are Polars's, except where it would lose something without a word. An
+integer past its type is an error that names the row and does not wrap, a
+Decimal product keeps every digit, and a Date moves only by whole days. `Expr`
+documents each type rule.
 
 ## Columns
 

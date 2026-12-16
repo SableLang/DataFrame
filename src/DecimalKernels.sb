@@ -1,0 +1,146 @@
+module DataFrame
+
+import Sable.Math
+
+// Arithmetic on Decimal columns' coefficients, which have more digits than
+// Sable's Decimal.
+
+/// The operation on two chunks of Decimals of the scales, into the type, whose
+/// scale `decimalResult` chose.
+fn decimals(_ operation: BinaryOperation, _ group: ChunkGroup, _ type: DataType, _ first: Int, _ second: Int) throws(RowFailure) -> ColumnChunk {
+    guard case .Decimal(let precision, let scale) = type else {
+        preconditionFailure("Decimals into \(type)")
+    }
+
+    let ten: I128 = 10
+    let limit = ten.pow(precision)
+    let common = larger(first, second)
+    let left = ten.pow(common - first)
+    let right = ten.pow(common - second)
+    fn bounded(_ value: I128?) -> (I128, Outcome) {
+        guard let value, value < limit && value > -limit else {
+            return (0, .OutOfRange)
+        }
+
+        return (value, .Made)
+    }
+
+    if operation == .Multiply {
+        return try combined(group, type, I128.self, I128.self, 0 as I128) { bounded($0.checkedMul($1)) }
+    }
+
+    return try combined(group, type, I128.self, I128.self, 0 as I128) { a, b in
+        if operation == .Divide {
+            return b == 0 ? (0, .Null) : bounded(quotient(a, b, places: scale + second - first))
+        }
+
+        guard let one = a.checkedMul(left), let other = b.checkedMul(right) else {
+            return (0, .OutOfRange)
+        }
+
+        match operation {
+            case .Add => {
+                return bounded(one.checkedAdd(other))
+            }
+            case .Subtract => {
+                return bounded(one.checkedSub(other))
+            }
+            default => {
+                let (value, outcome) = operation == .FloorDivide ? floorQuotient(one, other) : floorRemainder(one, other)
+                return outcome == .Made ? bounded(value) : (value, outcome)
+            }
+        }
+    }
+}
+
+/// a × 10^places / b, rounded to even; none past an I128. Places may be below
+/// zero.
+fn quotient(_ a: I128, _ b: I128, places: Int) -> I128? {
+    let ten: I128 = 10
+    let up = places > 0 ? ten.pow(places) : 1
+    let down = places < 0 ? ten.pow(-places) : 1
+    if let dividend = a.checkedMul(up), let divisor = b.checkedMul(down) {
+        return rounded(dividend, by: divisor)
+    }
+
+    // Digits past an I128 on the way to a result that may have fewer.
+    let dividend = BigInt(a) * BigInt(up)
+    let divisor = BigInt(b) * BigInt(down)
+    let (whole, rest) = dividend.divRem(divisor)
+    let twice = rest.magnitude + rest.magnitude
+    let isUp = divisor.magnitude < twice || (twice == divisor.magnitude && whole.isOdd)
+    let isNegative = (dividend.sign < 0) != (divisor.sign < 0)
+    return I128.exactly(isUp ? (isNegative ? whole - BigInt.one : whole + BigInt.one) : whole)
+}
+
+/// a / b, rounded to even; none past an I128. The divisor is not 0.
+fn rounded(_ a: I128, by b: I128) -> I128? {
+    guard let whole = a.checkedDiv(b) else {
+        return none
+    }
+
+    let rest = (a % b).magnitude
+    let left = b.magnitude - rest
+    if rest < left || (rest == left && whole % 2 == 0) {
+        return whole
+    }
+
+    return (a < 0) != (b < 0) ? whole - 1 : whole + 1
+}
+
+/// The coefficient at another scale, rounded to even; none past the
+/// precision.
+fn rescaled(_ coefficient: I128, from scale: Int, to other: Int, precision: Int) -> I128? {
+    let ten: I128 = 10
+    let made = other >= scale ? coefficient.checkedMul(ten.pow(other - scale)) : rounded(coefficient, by: ten.pow(scale - other))
+    return within(precision, made)
+}
+
+/// The coefficient a text of a Decimal has at the scale, rounded to even; none
+/// for a text of something else and a number past the precision.
+fn parsedDecimal(_ text: String, scale: Int, precision: Int) -> I128? {
+    var digits = text
+    var places = 0
+    if let point = text.indexOf(character: '.') {
+        let whole = text.slice(from: 0, to: point)
+        let fraction = text.slice(from: point + 1, to: text.count)
+        if whole.isEmpty || fraction.isEmpty || !isDigits(fraction) {
+            return none
+        }
+
+        digits = whole + fraction
+        places = fraction.count
+    }
+
+    guard let coefficient = try? BigInt.parse(digits) else {
+        return none
+    }
+
+    // Through a quotient, as a long text's digits may be past an I128.
+    let up = BigInt(10).pow(scale)
+    let down = BigInt(10).pow(places)
+    let (whole, rest) = (coefficient * up).divRem(down)
+    let twice = rest.magnitude + rest.magnitude
+    let isUp = down < twice || (twice == down && whole.isOdd)
+    let made = I128.exactly(isUp ? (coefficient.sign < 0 ? whole - BigInt.one : whole + BigInt.one) : whole)
+    return within(precision, made)
+}
+
+/// The coefficient, where it has no more digits than the precision.
+fn within(_ precision: Int, _ coefficient: I128?) -> I128? {
+    guard let coefficient, coefficient.magnitude < (10 as I128).pow(precision).magnitude else {
+        return none
+    }
+
+    return coefficient
+}
+
+fn isDigits(_ text: String) -> Bool {
+    for digit in text {
+        if digit < '0' || digit > '9' {
+            return false
+        }
+    }
+
+    return true
+}

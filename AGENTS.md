@@ -85,6 +85,10 @@ sable fmt --check
   `Series`.
 - In a property's accessors `field` is the property's stored value: name a loop
   over a schema's fields something else there.
+- `switch` takes no union whose cases have payloads: `match`, with
+  `case .A(let x) => { ... }` where an arm is several statements.
+- An operator takes no type parameters (Rikarin/Sable#1083): a side that may be
+  of several types is an `any P` (#36).
 - A local function's parameters lose `@autoclosure`, `@escaping` and
   `@Sendable` in Sable 0.17.0 (Rikarin/Sable#1077): declare a function that
   needs one at file level (#30).

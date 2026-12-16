@@ -36,6 +36,20 @@ public union FrameError: Error {
     /// row: the row's index, and why.
     InvalidValue(name: String, row: Int, reason: String)
 
+    /// No operation of an expression takes values of these types, or a cast does
+    /// not go from the one; the expression as written.
+    UnsupportedOperation(expression: String, types: DataType[>..])
+
+    /// An expression used as a condition is not Bool, but this.
+    NotACondition(expression: String, type: DataType)
+
+    /// Nothing says what type a null in an expression is.
+    UntypedNull(expression: String)
+
+    /// A value of an expression could not be worked out: for which row, none
+    /// where it is the same for every one, and why.
+    EvaluationFailed(expression: String, row: Int?, reason: String)
+
     /// What went wrong, for a person.
     public fn description() -> String {
         return match self {
@@ -48,8 +62,23 @@ public union FrameError: Error {
             case .UnsupportedField(let name, let reason)      => "field '\(name)' makes no column: it is \(reason)"
             case .WrongType(let name, let type, let field)    => "column '\(name)' is \(type), but the field is \(field)"
             case .InvalidValue(let name, let row, let reason) => "column '\(name)', row \(row): \(reason)"
+            case .UnsupportedOperation(let expression, let types) =>
+                "\(expression): there is no such operation on \(typeNames(types))"
+            case .NotACondition(let expression, let type) => "\(expression): a condition is Bool, and this is \(type)"
+            case .UntypedNull(let expression)             => "\(expression): nothing says what type the null is: cast it to one"
+            case .EvaluationFailed(let expression, let row, let reason) =>
+                row == none ? "\(expression): \(reason)" : "\(expression), row \(row!): \(reason)"
         }
     }
+}
+
+fn typeNames(_ types: DataType[:]) -> String {
+    var text = ""
+    for (at, type) in types.enumerated() {
+        text += at == 0 ? "\(type)" : " and \(type)"
+    }
+
+    return text
 }
 
 // A frame can have thousands of columns, so only the first few are named.

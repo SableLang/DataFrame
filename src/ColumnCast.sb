@@ -1,0 +1,390 @@
+module DataFrame
+
+import Sable.Text
+import Sable.Time
+
+// Casts: `Expr.cast` says what becomes of what.
+
+/// Whether there is a cast between the types.
+fn canCast(_ from: DataType, to type: DataType) -> Bool {
+    if from == type || isText(from) || isText(type) {
+        return true
+    }
+
+    if isNumeric(from) || from == .Bool {
+        // A count is a time's only as an integer.
+        return isNumeric(type) || type == .Bool || (isInteger(from) && isTime(type))
+    }
+
+    return match (from, type) {
+        case (.Date, .Datetime(_, let zone))                   => zone == none
+        case (.Datetime(_, let zone), .Date)                   => zone == none
+        case (.Datetime(_, let zone), .Datetime(_, let other)) => zone == other
+        case (.Duration(_), .Duration(_))                      => true
+        default                                                => isTime(from) && isInteger(type)
+    }
+}
+
+fn isTime(_ type: DataType) -> Bool {
+    return match type {
+        case .Date | .Datetime(_, _) | .Duration(_) => true
+        default                                     => false
+    }
+}
+
+/// The values as another type that `canCast` allows. One that it cannot hold
+/// is a failure, or a null with 'orNull'.
+fn castColumn(_ column: Column, to type: DataType, orNull: Bool) throws(RowFailure) -> Column {
+    if column.type == type {
+        return column
+    }
+
+    var chunks: ColumnChunk[>..] = []
+    for (at, chunk) in column.chunks.enumerated() {
+        chunks.append(try castChunk(CastSource { chunk: chunk, row: column.starts[at], type: type, orNull: orNull }))
+    }
+
+    return Column(type, ofChecked: chunks)
+}
+
+/// The value as text, as a cast writes it, for errors and for an expression's
+/// own text; `null` for a null.
+fn valueText(_ column: Column, at index: Int) -> String {
+    // Bytes may be no text.
+    if column.type == .Binary {
+        if let bytes = column.value(at: index, as: U8[:].self) {
+            return binaryText(bytes, 32)
+        }
+
+        return "null"
+    }
+
+    let text = try! castColumn(column.sliced(index..<index + 1), to: .String, orNull: true)
+    return text.value(at: 0, as: String.self) ?? (column.isNull(at: index) ? "null" : "a value")
+}
+
+/// A chunk to cast, and how.
+struct CastSource {
+    let chunk: ColumnChunk
+    let row: Int
+    let type: DataType
+    let orNull: Bool
+
+    /// The chunk of what each value becomes; a none is one that the type
+    /// cannot hold.
+    fn mapped<T: FixedWidthElement>(_ zero: T, _ made: (Int) -> T?) throws(RowFailure) -> ColumnChunk {
+        var values = T[>..](repeating: zero, count: chunk.count)
+        var isWhole = true
+        for at in 0..<chunk.count {
+            if let value = made(at) {
+                values[at] = value
+            } else {
+                isWhole = false
+            }
+        }
+
+        let validity = isWhole ? chunk.validity : try self.validity { made($0) != none }
+        return numbers(type, values, validity)
+    }
+
+    /// The rows that are neither null nor failed, which is only right with
+    /// 'orNull'.
+    fn validity(_ isMade: (Int) -> Bool) throws(RowFailure) -> Bitmap {
+        var valid = BitmapBuilder()
+        for at in 0..<chunk.count {
+            let isNull = chunk.isNull(at: at)
+            let made = !isNull && isMade(at)
+            if !isNull && !made && !orNull {
+                throw self.failure(at)
+            }
+
+            valid.append(made)
+        }
+
+        return valid.finish()
+    }
+
+    fn failure(_ at: Int) -> RowFailure {
+        return RowFailure { row: row + at, reason: "'\(valueText(Column(chunk), at: at))' does not make \(type)" }
+    }
+
+    /// A chunk built of what each value becomes, where a null is none.
+    fn built(_ add: (Int, inout ColumnBuilder) -> Bool) throws(RowFailure) -> ColumnChunk {
+        var builder = ColumnBuilder(type)
+        for at in 0..<chunk.count {
+            if chunk.isNull(at: at) {
+                builder.appendNull()
+            } else if !add(at, &builder) {
+                if !orNull {
+                    throw self.failure(at)
+                }
+
+                builder.appendNull()
+            }
+        }
+
+        return builder.finish()
+    }
+
+    fn with(_ chunk: ColumnChunk, _ type: DataType) -> CastSource => CastSource { chunk: chunk, row: row, type: type, orNull: orNull }
+}
+
+fn castChunk(_ source: CastSource) throws(RowFailure) -> ColumnChunk {
+    let from = source.chunk.type
+    let type = source.type
+    if from == type {
+        return source.chunk
+    }
+
+    if isText(type) {
+        return try castToText(source)
+    }
+
+    if isText(from) || from == .Binary {
+        return try castFromText(source)
+    }
+
+    // Days and counts are integers under another name.
+    if isInteger(from) && isTime(type) {
+        let count = type == .Date ? DataType.I32 : .I64
+        return relabelled(try castChunk(source.with(source.chunk, count)), type)
+    }
+
+    if isTime(from) {
+        if isTime(type) {
+            return try castTime(source)
+        }
+
+        return try castChunk(source.with(relabelled(source.chunk, from == .Date ? .I32 : .I64), type))
+    }
+
+    if from == .Bool {
+        let bits = source.chunk.bits
+        let ones = numbers(.U8, (0..<source.chunk.count).map { bits[$0] ? 1 as U8 : 0 }, source.chunk.validity)
+        return try castChunk(source.with(ones, type))
+    }
+
+    return match from {
+        case .I8                    => try castInteger(source, I8.self)
+        case .I16                   => try castInteger(source, I16.self)
+        case .I32                   => try castInteger(source, I32.self)
+        case .I64                   => try castInteger(source, I64.self)
+        case .U8                    => try castInteger(source, U8.self)
+        case .U16                   => try castInteger(source, U16.self)
+        case .U32                   => try castInteger(source, U32.self)
+        case .U64                   => try castInteger(source, U64.self)
+        case .F32                   => try castFloat(source, F32.self)
+        case .F64                   => try castFloat(source, F64.self)
+        case .Decimal(_, let scale) => try castDecimal(source, scale)
+        default                     => preconditionFailure("no cast from \(from) to \(type)")
+    }
+}
+
+fn castInteger<S: FixedWidthElement & FixedWidthInteger>(_ source: CastSource, _ from: S.Type) throws(RowFailure) -> ColumnChunk {
+    let values = source.chunk.values(as: S.self)
+    return match source.type {
+        case .I8   => try source.mapped(0 as I8) { I8.exactly(values[$0]) }
+        case .I16  => try source.mapped(0 as I16) { I16.exactly(values[$0]) }
+        case .I32  => try source.mapped(0 as I32) { I32.exactly(values[$0]) }
+        case .I64  => try source.mapped(0 as I64) { I64.exactly(values[$0]) }
+        case .U8   => try source.mapped(0 as U8) { U8.exactly(values[$0]) }
+        case .U16  => try source.mapped(0 as U16) { U16.exactly(values[$0]) }
+        case .U32  => try source.mapped(0 as U32) { U32.exactly(values[$0]) }
+        case .U64  => try source.mapped(0 as U64) { U64.exactly(values[$0]) }
+        case .F32  => try source.mapped(0 as F32) { F32.converting(values[$0]) }
+        case .F64  => try source.mapped(0 as F64) { F64.converting(values[$0]) }
+        case .Bool => bools(packed(values.count) { values[$0] != S.zero }, source.chunk.validity)
+        case .Decimal(let precision, let scale) =>
+            try source.mapped(0 as I128) { rescaled(.truncating(values[$0]), from: 0, to: scale, precision: precision) }
+        default => preconditionFailure("no cast from an integer to \(source.type)")
+    }
+}
+
+fn castFloat<S: FixedWidthElement & FloatingPoint>(_ source: CastSource, _ from: S.Type) throws(RowFailure) -> ColumnChunk {
+    let values = source.chunk.values(as: S.self)
+    return match source.type {
+        case .I8   => try source.mapped(0 as I8) { I8.exactly(values[$0].truncated()) }
+        case .I16  => try source.mapped(0 as I16) { I16.exactly(values[$0].truncated()) }
+        case .I32  => try source.mapped(0 as I32) { I32.exactly(values[$0].truncated()) }
+        case .I64  => try source.mapped(0 as I64) { I64.exactly(values[$0].truncated()) }
+        case .U8   => try source.mapped(0 as U8) { U8.exactly(values[$0].truncated()) }
+        case .U16  => try source.mapped(0 as U16) { U16.exactly(values[$0].truncated()) }
+        case .U32  => try source.mapped(0 as U32) { U32.exactly(values[$0].truncated()) }
+        case .U64  => try source.mapped(0 as U64) { U64.exactly(values[$0].truncated()) }
+        case .F32  => try source.mapped(0 as F32) { F32.rounding(wideValue: values[$0].wideValue) }
+        case .F64  => try source.mapped(0 as F64) { values[$0].wideValue }
+        case .Bool => bools(packed(values.count) { values[$0] != S.zero }, source.chunk.validity)
+        case .Decimal(let precision, let scale) =>
+            try source.mapped(0 as I128) { coefficient(values[$0].wideValue, scale: scale, precision: precision) }
+        default => preconditionFailure("no cast from a float to \(source.type)")
+    }
+}
+
+fn castDecimal(_ source: CastSource, _ scale: Int) throws(RowFailure) -> ColumnChunk {
+    let values = source.chunk.values(as: I128.self)
+    let one = (10 as I128).pow(scale)
+    return match source.type {
+        case .I8   => try source.mapped(0 as I8) { I8.exactly(values[$0] / one) }
+        case .I16  => try source.mapped(0 as I16) { I16.exactly(values[$0] / one) }
+        case .I32  => try source.mapped(0 as I32) { I32.exactly(values[$0] / one) }
+        case .I64  => try source.mapped(0 as I64) { I64.exactly(values[$0] / one) }
+        case .U8   => try source.mapped(0 as U8) { U8.exactly(values[$0] / one) }
+        case .U16  => try source.mapped(0 as U16) { U16.exactly(values[$0] / one) }
+        case .U32  => try source.mapped(0 as U32) { U32.exactly(values[$0] / one) }
+        case .U64  => try source.mapped(0 as U64) { U64.exactly(values[$0] / one) }
+        case .F32  => try source.mapped(0 as F32) { F32.rounding(wideValue: decimalFloat(values[$0], scale)) }
+        case .F64  => try source.mapped(0 as F64) { decimalFloat(values[$0], scale) }
+        case .Bool => bools(packed(values.count) { values[$0] != 0 }, source.chunk.validity)
+        case .Decimal(let precision, let other) =>
+            try source.mapped(0 as I128) { rescaled(values[$0], from: scale, to: other, precision: precision) }
+        default => preconditionFailure("no cast from a Decimal to \(source.type)")
+    }
+}
+
+/// The coefficient of the Decimal nearest a float, rounded to even.
+fn coefficient(_ value: F64, scale: Int, precision: Int) -> I128? {
+    return within(precision, I128.exactly((value * F64.converting((10 as I128).pow(scale))).roundedToNearestOrEven()))
+}
+
+/// The float nearest a Decimal's value.
+fn decimalFloat(_ coefficient: I128, _ scale: Int) -> F64 {
+    // Both are exact in an F64 up to here, so the quotient is rounded once.
+    if coefficient.magnitude <= 1 << 53 && scale <= 22 {
+        return F64.converting(coefficient) / F64.converting((10 as I128).pow(scale))
+    }
+
+    return try! F64.parse(decimalText(coefficient, scale: scale, places: scale))
+}
+
+/// Dates, Datetimes and Durations in another unit.
+fn castTime(_ source: CastSource) throws(RowFailure) -> ColumnChunk {
+    let from = source.chunk.type
+    if from == .Date {
+        let each = I64(unit(of: source.type).perSecond) * 86400
+        let days = source.chunk.values(as: I32.self)
+        return try source.mapped(0 as I64) { I64(days[$0]).checkedMul(each) }
+    }
+
+    let counts = source.chunk.values(as: I64.self)
+    let own = I64(unit(of: from).perSecond)
+    if source.type == .Date {
+        let day = own * 86400
+        return try source.mapped(0 as I32) { I32.exactly(floorQuotient(counts[$0], day).0) }
+    }
+
+    let other = I64(unit(of: source.type).perSecond)
+    if other >= own {
+        return try source.mapped(0 as I64) { counts[$0].checkedMul(other / own) }
+    }
+
+    let down = own / other
+    let isLength = match from {
+        case .Duration(_) => true
+        default           => false
+    }
+
+    return try source.mapped(0 as I64) { isLength ? counts[$0] / down : floorQuotient(counts[$0], down).0 }
+}
+
+fn castToText(_ source: CastSource) throws(RowFailure) -> ColumnChunk {
+    let chunk = source.chunk
+    fn written<T: ColumnElement>(_ type: T.Type, _ text: (T) -> String) throws(RowFailure) -> ColumnChunk {
+        return try source.built { at, builder in
+            builder.append(text(T.load(from: chunk, at: at)))
+            return true
+        }
+    }
+
+    return match chunk.type {
+        case .I8                    => try written(I8.self) { "\($0)" }
+        case .I16                   => try written(I16.self) { "\($0)" }
+        case .I32                   => try written(I32.self) { "\($0)" }
+        case .I64                   => try written(I64.self) { "\($0)" }
+        case .U8                    => try written(U8.self) { "\($0)" }
+        case .U16                   => try written(U16.self) { "\($0)" }
+        case .U32                   => try written(U32.self) { "\($0)" }
+        case .U64                   => try written(U64.self) { "\($0)" }
+        case .F32                   => try written(F32.self) { "\($0)" }
+        case .F64                   => try written(F64.self) { "\($0)" }
+        case .Bool                  => try written(Bool.self) { "\($0)" }
+        case .String | .Categorical => try written(String.self) { $0 }
+        case .Date                  => try written(Date.self) { $0.toString() }
+        case .Binary => try source.built { at, builder in
+            guard let text = try? String.fromUtf8(U8[:].load(from: chunk, at: at)) else {
+                return false
+            }
+
+            builder.append(text)
+            return true
+        }
+        case .Decimal(_, let scale) => try source.built { at, builder in
+            builder.append(decimalText(chunk.values(as: I128.self)[at], scale: scale, places: scale))
+            return true
+        }
+        case .Datetime(_, let zone) => try source.built { at, builder in
+            // Sable.Time overflows further out (Rikarin/Sable#1080, to undo in
+            // #33).
+            let moment = moment(in: chunk, at: at)
+            if moment.secondsSinceEpoch.magnitude >= 1 << 60 {
+                return false
+            }
+
+            builder.append(zone == none ? moment.local.toString() : moment.toString())
+            return true
+        }
+        case .Duration(let unit) => try source.built { at, builder in
+            guard let nanoseconds = Int.load(from: chunk, at: at).checkedMul(unit.nanoseconds) else {
+                return false
+            }
+
+            builder.append(Duration.nanoseconds(nanoseconds).toString())
+            return true
+        }
+    }
+}
+
+fn castFromText(_ source: CastSource) throws(RowFailure) -> ColumnChunk {
+    let chunk = source.chunk
+    fn text(_ at: Int) -> String => .load(from: chunk, at: at)
+
+    fn parsed<T: FixedWidthElement & Parsable>(_ zero: T) throws(RowFailure) -> ColumnChunk {
+        // A null's place has no text to read.
+        return try source.mapped(zero) { chunk.isNull(at: $0) ? zero : try? T.parse(text($0)) }
+    }
+
+    fn stored<T: ColumnElement & Parsable>(_ type: T.Type) throws(RowFailure) -> ColumnChunk {
+        return try source.built { at, builder in
+            guard let value = try? T.parse(text(at)) else {
+                return false
+            }
+
+            do {
+                try builder.append(value)
+                return true
+            } catch {
+                return false
+            }
+        }
+    }
+
+    return match source.type {
+        case .I8     => try parsed(0 as I8)
+        case .I16    => try parsed(0 as I16)
+        case .I32    => try parsed(0 as I32)
+        case .I64    => try parsed(0 as I64)
+        case .U8     => try parsed(0 as U8)
+        case .U16    => try parsed(0 as U16)
+        case .U32    => try parsed(0 as U32)
+        case .U64    => try parsed(0 as U64)
+        case .F32    => try parsed(0 as F32)
+        case .F64    => try parsed(0 as F64)
+        case .Bool   => try stored(Bool.self)
+        case .Date   => try stored(Date.self)
+        case .Binary => relabelled(try castToText(source.with(chunk, .String)), .Binary)
+        case .Decimal(let precision, let scale) =>
+            try source.mapped(0 as I128) { chunk.isNull(at: $0) ? 0 : parsedDecimal(text($0), scale: scale, precision: precision) }
+        case .Datetime(_, let zone) => zone == none ? try stored(LocalDateTime.self) : try stored(UtcDateTime.self)
+        case .Duration(_)           => try stored(Duration.self)
+        default                     => preconditionFailure("text to \(source.type) is no parsing")
+    }
+}

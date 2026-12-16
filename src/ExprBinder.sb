@@ -1,0 +1,302 @@
+module DataFrame
+
+/// Finds the columns and types of an expression for a schema, and what is wrong
+/// with it, without reading a value.
+struct ExprBinder {
+    let schema: Schema
+
+    init(_ schema: Schema) {
+        self.schema = schema
+    }
+
+    fn bind(_ node: ExprNode) throws(FrameError) -> BoundExpr {
+        match node {
+            case .Reference(let name) => {
+                guard let index = schema.index(of: name) else {
+                    throw .UnknownColumn(name: name, known: schema.names)
+                }
+
+                return BoundExpr { node: .Column(index: index), type: schema.fields[index].type, source: node, isConstant: false }
+            }
+            case .Value(let value) => {
+                return BoundExpr { node: .Value(value), type: value.type, source: node, isConstant: true }
+            }
+            case .Null => {
+                throw .UntypedNull(expression: node.text)
+            }
+            case .Unary(let operation, let inner) => {
+                return try self.unary(operation, try self.bind(inner), node)
+            }
+            case .Binary(let operation, let left, let right) => {
+                let (left, right) = try self.bindPair(left, right, node)
+                if let bound = self.binary(operation, left, right, node) {
+                    return bound
+                }
+
+                throw .UnsupportedOperation(expression: node.text, types: [left.type, right.type])
+            }
+            case .Conditional(let condition, let value, let other) => {
+                let condition = try self.bindCondition(condition)
+                let (value, other) = try self.bindPair(value, other, node)
+                guard let type = commonType(value.type, other.type) else {
+                    throw .UnsupportedOperation(expression: node.text, types: [value.type, other.type])
+                }
+
+                return BoundExpr {
+                    node: .Conditional(condition: condition, value: cast(value, type), other: cast(other, type)),
+                    type: type,
+                    source: node,
+                    isConstant: condition.isConstant && value.isConstant && other.isConstant,
+                }
+            }
+            case .Cast(let inner, let type, let orNull) => {
+                if case .Null = inner {
+                    return null(of: type, node)
+                }
+
+                let bound = try self.bind(inner)
+                if !canCast(bound.type, to: type) {
+                    throw .UnsupportedOperation(expression: node.text, types: [bound.type])
+                }
+
+                return BoundExpr { node: .Cast(bound, orNull: orNull), type: type, source: node, isConstant: bound.isConstant }
+            }
+            case .Renamed(let inner, _) => {
+                return try self.bind(inner)
+            }
+        }
+    }
+
+    /// A Bool expression; a null is one that never holds.
+    fn bindCondition(_ node: ExprNode) throws(FrameError) -> BoundExpr {
+        if case .Null = node {
+            return null(of: .Bool, node)
+        }
+
+        let bound = try self.bind(node)
+        if bound.type != .Bool {
+            throw .NotACondition(expression: node.text, type: bound.type)
+        }
+
+        return bound
+    }
+
+    /// Two expressions used together: a null is of the other's type, and a
+    /// value gives way to a column's where it can.
+    fn bindPair(_ left: ExprNode, _ right: ExprNode, _ whole: ExprNode) throws(FrameError) -> (BoundExpr, BoundExpr) {
+        if case .Null = left {
+            if case .Null = right {
+                throw .UntypedNull(expression: whole.text)
+            }
+
+            let bound = try self.bind(right)
+            return (null(of: bound.type, left), bound)
+        }
+
+        let boundLeft = try self.bind(left)
+        if case .Null = right {
+            return (boundLeft, null(of: boundLeft.type, right))
+        }
+
+        let boundRight = try self.bind(right)
+        return (adapted(boundLeft, to: boundRight), adapted(boundRight, to: boundLeft))
+    }
+
+    fn unary(_ operation: UnaryOperation, _ operand: BoundExpr, _ node: ExprNode) throws(FrameError) -> BoundExpr {
+        var type = DataType.Bool
+        var isKnown = true
+        if operation == .Negate {
+            type = operand.type
+            isKnown = match type {
+                case .I8 | .I16 | .I32 | .I64 | .F32 | .F64 | .Decimal(_, _) | .Duration(_) => true
+                default                                                                     => false
+            }
+        } else if operation == .Not {
+            isKnown = operand.type == .Bool
+        }
+
+        if !isKnown {
+            throw .UnsupportedOperation(expression: node.text, types: [operand.type])
+        }
+
+        return BoundExpr { node: .Unary(operation, operand), type: type, source: node, isConstant: operand.isConstant }
+    }
+
+    /// The operation with its operands cast to what it works on; none where
+    /// there is none on such types.
+    fn binary(_ operation: BinaryOperation, _ left: BoundExpr, _ right: BoundExpr, _ node: ExprNode) -> BoundExpr? {
+        fn made(_ left: BoundExpr, _ right: BoundExpr, _ type: DataType) -> BoundExpr {
+            return BoundExpr {
+                node: .Binary(operation, left, right),
+                type: type,
+                source: node,
+                isConstant: left.isConstant && right.isConstant,
+            }
+        }
+
+        if operation.isLogic {
+            return left.type == .Bool && right.type == .Bool ? made(left, right, .Bool) : none
+        }
+
+        if operation.isComparison {
+            guard let (first, second) = comparedTypes(left.type, right.type) else {
+                return none
+            }
+
+            return made(cast(left, first), cast(right, second), .Bool)
+        }
+
+        if isText(left.type) && isText(right.type) {
+            return operation == .Add ? made(cast(left, .String), cast(right, .String), .String) : none
+        }
+
+        if isNumeric(left.type) && isNumeric(right.type) {
+            let common = commonType(left.type, right.type)
+            if isDecimal(left.type) || isDecimal(right.type) {
+                // Of a Decimal and a float the common type is F64.
+                if common == .F64 {
+                    return made(cast(left, .F64), cast(right, .F64), .F64)
+                }
+
+                let first = asDecimal(left.type)
+                let second = asDecimal(right.type)
+                guard let type = decimalResult(operation, first, second) else {
+                    return none
+                }
+
+                return made(cast(left, first), cast(right, second), type)
+            }
+
+            let type = operation == .Divide && common != .F32 ? .F64 : common!
+            return made(cast(left, type), cast(right, type), type)
+        }
+
+        return self.temporal(operation, left, right, made)
+    }
+
+    fn temporal(_ operation: BinaryOperation, _ left: BoundExpr, _ right: BoundExpr, _ made: (BoundExpr, BoundExpr, DataType) -> BoundExpr) -> BoundExpr? {
+        match (left.type, right.type) {
+            case (.Duration(let a), .Duration(let b)) => {
+                let type = DataType.Duration(unit: finer(a, b))
+                let first = cast(left, type)
+                let second = cast(right, type)
+                return match operation {
+                    case .Add | .Subtract | .Remainder => made(first, second, type)
+                    case .FloorDivide                  => made(first, second, .I64)
+                    case .Divide                       => made(cast(cast(first, .I64), .F64), cast(cast(second, .I64), .F64), .F64)
+                    default                            => none
+                }
+            }
+            case (.Duration(_), _) => {
+                if isInteger(right.type) && (operation == .Multiply || operation == .FloorDivide) {
+                    return made(left, cast(right, .I64), left.type)
+                }
+
+                // Moving a time is the same either way round.
+                return operation == .Add && !isInteger(right.type) ? self.temporal(operation, right, left, made) : none
+            }
+            case (_, .Duration(let unit)) => {
+                if isInteger(left.type) && operation == .Multiply {
+                    return made(cast(left, .I64), right, right.type)
+                }
+
+                if operation != .Add && operation != .Subtract {
+                    return none
+                }
+
+                if left.type == .Date {
+                    return made(left, right, .Date)
+                }
+
+                if case .Datetime(let own, let zone) = left.type {
+                    let unit = finer(own, unit)
+                    let type = DataType.Datetime(unit: unit, zone: zone)
+                    return made(cast(left, type), cast(right, .Duration(unit: unit)), type)
+                }
+
+                return none
+            }
+            default => {
+                if operation != .Subtract {
+                    return none
+                }
+
+                if left.type == .Date && right.type == .Date {
+                    let moment = DataType.Datetime(unit: .Millisecond, zone: none)
+                    return made(cast(left, moment), cast(right, moment), .Duration(unit: .Millisecond))
+                }
+
+                // The time between two moments is the same in any zone.
+                if case .Datetime(let a, let zone) = left.type {
+                    if case .Datetime(let b, let other) = right.type {
+                        if (zone == none) == (other == none) {
+                            let unit = finer(a, b)
+                            return made(
+                                cast(left, .Datetime(unit: unit, zone: zone)),
+                                cast(right, .Datetime(unit: unit, zone: other)),
+                                .Duration(unit: unit)
+                            )
+                        }
+                    }
+                }
+
+                guard let type = commonType(left.type, right.type), case .Datetime(let unit, _) = type else {
+                    return none
+                }
+
+                return made(cast(left, type), cast(right, type), .Duration(unit: unit))
+            }
+        }
+    }
+}
+
+/// The expression as a type that holds all its values, or nearly so.
+fn cast(_ bound: BoundExpr, _ type: DataType) -> BoundExpr {
+    if bound.type == type {
+        return bound
+    }
+
+    return BoundExpr { node: .Cast(bound, orNull: false), type: type, source: bound.source, isConstant: bound.isConstant }
+}
+
+fn null(of type: DataType, _ node: ExprNode) -> BoundExpr {
+    var builder = ColumnBuilder(type)
+    builder.appendNull()
+    return BoundExpr { node: .Value(Column(builder.finish())), type: type, source: node, isConstant: true }
+}
+
+/// A value written in an expression, as the type of what it is beside where
+/// that type holds it; anything else as it is.
+fn adapted(_ bound: BoundExpr, to other: BoundExpr) -> BoundExpr {
+    guard case .Value(let value) = bound.source else {
+        return bound
+    }
+
+    var type = other.type
+    if isInteger(bound.type) {
+        if isDecimal(type) {
+            // As many digits as it has, not as its type may have.
+            let digits = valueText(value, at: 0).count
+            type = .Decimal(precision: digits, scale: 0)
+        } else if !isInteger(type) && !isFloat(type) {
+            return bound
+        }
+    } else if bound.type == .F64 && type == .F32 || bound.type == .String && type == .Categorical {
+        // As it is there: F32 columns hold no 0.1 but the nearest F32.
+    } else if case .Datetime(let unit, let zone) = bound.type, case .Datetime(_, let there) = type, zone != none && there != none {
+        return BoundExpr { node: .Value(relabelled(value, .Datetime(unit: unit, zone: there))), type: .Datetime(unit: unit, zone: there), source: bound.source, isConstant: true }
+    } else {
+        return bound
+    }
+
+    if type == bound.type {
+        return bound
+    }
+
+    let column = try! castColumn(value, to: type, orNull: true)
+    if column.nullCount > 0 {
+        return bound
+    }
+
+    return BoundExpr { node: .Value(column), type: type, source: bound.source, isConstant: true }
+}

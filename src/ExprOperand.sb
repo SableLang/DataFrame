@@ -1,0 +1,127 @@
+module DataFrame
+
+import Sable.Math
+import Sable.Time
+
+/// What an expression is written with: another expression, or a value, which
+/// stands for itself in every row. The integers, floats, Bool, String, bytes,
+/// Decimal, Date, LocalDateTime, UtcDateTime and Duration are.
+///
+/// ```sable
+/// let total = col("price") * 3 + col("fee")
+/// assert("\(total)" == "(col(\"price\") * 3) + col(\"fee\")")
+/// ```
+public protocol ExprOperand {
+    /// The expression it is.
+    fn toExpr() -> Expr
+}
+
+extension Expr: ExprOperand {
+    public fn toExpr() -> Expr => self
+}
+
+extension I8: ExprOperand {
+    public fn toExpr() -> Expr => Expr(.Value(Column([self])))
+}
+
+extension I16: ExprOperand {
+    public fn toExpr() -> Expr => Expr(.Value(Column([self])))
+}
+
+extension I32: ExprOperand {
+    public fn toExpr() -> Expr => Expr(.Value(Column([self])))
+}
+
+extension I64: ExprOperand {
+    public fn toExpr() -> Expr => Expr(.Value(Column([self])))
+}
+
+extension Int: ExprOperand {
+    public fn toExpr() -> Expr => Expr(.Value(Column([self])))
+}
+
+extension U8: ExprOperand {
+    public fn toExpr() -> Expr => Expr(.Value(Column([self])))
+}
+
+extension U16: ExprOperand {
+    public fn toExpr() -> Expr => Expr(.Value(Column([self])))
+}
+
+extension U32: ExprOperand {
+    public fn toExpr() -> Expr => Expr(.Value(Column([self])))
+}
+
+extension U64: ExprOperand {
+    public fn toExpr() -> Expr => Expr(.Value(Column([self])))
+}
+
+extension F32: ExprOperand {
+    public fn toExpr() -> Expr => Expr(.Value(Column([self])))
+}
+
+extension F64: ExprOperand {
+    public fn toExpr() -> Expr => Expr(.Value(Column([self])))
+}
+
+extension Bool: ExprOperand {
+    public fn toExpr() -> Expr => Expr(.Value(Column([self])))
+}
+
+extension String: ExprOperand {
+    public fn toExpr() -> Expr => Expr(.Value(Column([self])))
+}
+
+extension U8[:]: ExprOperand {
+    public fn toExpr() -> Expr => Expr(.Value(Column([self])))
+}
+
+extension Decimal: ExprOperand {
+    /// The value, of the least precision that holds it.
+    public fn toExpr() -> Expr {
+        let digits = "\(self.coefficient.magnitude)".count
+        let type = DataType.Decimal(precision: digits > scale ? digits : scale > 0 ? scale : 1, scale: scale)
+        return Expr(.Value(literal(self, type)))
+    }
+}
+
+extension Date: ExprOperand {
+    public fn toExpr() -> Expr => Expr(.Value(literal(self, .Date)))
+}
+
+extension LocalDateTime: ExprOperand {
+    /// The value, in the coarsest unit that holds it. Traps for one finer
+    /// than a microsecond and further than 292 years from 1970, which no
+    /// column holds.
+    public fn toExpr() -> Expr {
+        return Expr(.Value(literal(self, .Datetime(unit: coarsestUnit(of: self.time.nanosecond), zone: none))))
+    }
+}
+
+extension UtcDateTime: ExprOperand {
+    /// The value, as a LocalDateTime's; beside a column of another zone, it
+    /// is of that zone.
+    public fn toExpr() -> Expr {
+        return Expr(.Value(literal(self, .Datetime(unit: coarsestUnit(of: nanosecond), zone: "UTC"))))
+    }
+}
+
+extension Duration: ExprOperand {
+    /// The value, in the coarsest unit that holds it.
+    public fn toExpr() -> Expr {
+        return Expr(.Value(literal(self, .Duration(unit: coarsestUnit(of: totalNanoseconds % 1000000000)))))
+    }
+}
+
+fn literal<T: ColumnElement>(_ value: T, _ type: DataType) -> Column {
+    do {
+        return try Column([value], type: type)
+    } catch {
+        preconditionFailure("a value that no \(type) column holds")
+    }
+}
+
+/// The coarsest unit that so many nanoseconds of a second are whole in.
+fn coarsestUnit(of nanoseconds: Int) -> TimeUnit {
+    return nanoseconds == 0 ? .Second : nanoseconds % 1000000 == 0 ? .Millisecond : nanoseconds % 1000 == 0 ? .Microsecond : .Nanosecond
+}

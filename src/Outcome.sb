@@ -1,0 +1,12 @@
+module DataFrame
+
+/// What came of working out one value.
+enum Outcome {
+    Made
+
+    /// There is no value, as there is none of a number divided by zero.
+    Null
+
+    /// The value is past what its type holds.
+    OutOfRange
+}

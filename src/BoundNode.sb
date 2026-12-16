@@ -1,0 +1,23 @@
+module DataFrame
+
+/// What a bound expression does. What the operands' types may be is
+/// `ExprBinder`'s to know.
+///
+/// The cases say '@indirect' only until Sable boxes them itself
+/// (Rikarin/Sable#1084, to undo in #37).
+union BoundNode {
+    Column(index: Int)
+    Value(Column)
+
+    @indirect
+    Unary(UnaryOperation, BoundExpr)
+
+    @indirect
+    Binary(BinaryOperation, BoundExpr, BoundExpr)
+
+    @indirect
+    Conditional(condition: BoundExpr, value: BoundExpr, other: BoundExpr)
+
+    @indirect
+    Cast(BoundExpr, orNull: Bool)
+}

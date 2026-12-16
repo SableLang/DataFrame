@@ -1,0 +1,137 @@
+module ColumnCastTests
+
+import DataFrame
+import Sable.Math
+import Sable.Testing
+import Sable.Time
+
+fn cast(_ column: Column, _ type: DataType, orNull: Bool = false) throws(FrameError) -> Column {
+    return try DataFrame([Series("a", column)]).select([col("a").cast(to: type, orNull: orNull)]).columns[0].column
+}
+
+fn reason(_ column: Column, _ type: DataType) -> String {
+    do {
+        _ = try cast(column, type)
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+let numbers: DataType[>..] = [.I8, .I16, .I32, .I64, .U8, .U16, .U32, .U64, .F32, .F64, .Decimal(precision: 5, scale: 2)]
+
+@test
+fn everyNumberBecomesEveryOther() throws {
+    let start = Column([0, 100, none, 3])
+    for from in numbers {
+        let one = try cast(start, from)
+        for to in numbers {
+            expect(try cast(cast(one, to), .I64).toArray(of: Int.self) == [0, 100, none, 3], "\(from) to \(to)")
+        }
+
+        expect(try cast(one, .Bool).toArray(of: Bool.self) == [false, true, none, true], "\(from)")
+        expect(try cast(Column([true, none, false]), from).nullCount == 1)
+    }
+}
+
+@test
+fn everyTypeIsReadBackFromItsText() throws {
+    let noon = LocalDateTime.of(year: 2026, month: 3, day: 1, hour: 12, minute: 30, second: 1)!
+    let bytes: U8[:] = [0x68, 0xC3, 0xA9]
+    var columns: Column[>..] = [
+        Column([true, none, false]),
+        Column(["a", none, ""]),
+        Column([bytes, none]),
+        Column([0.1, -1e300, none, F64.infinity]),
+        try Column([noon.date, none]),
+        try Column([noon.adding(Duration.nanoseconds(5)), none]),
+        try Column([noon.assumingUtc(), none]),
+        try Column([Duration.milliseconds(-90500), none]),
+        try Column([Decimal(-5, scale: 2), none], type: .Decimal(precision: 4, scale: 2)),
+    ]
+    for type in numbers {
+        columns.append(try cast(Column([7, none]), type))
+    }
+
+    for column in columns {
+        let text = try cast(column, .Categorical)
+        expect(text.type == .Categorical && text.nullCount == column.nullCount)
+        let back = try DataFrame([Series("a", column), Series("b", try cast(cast(text, .String), column.type))])
+        expect(try back.filter(col("a") == col("b")).rowCount == column.count - column.nullCount, "\(column.type)")
+    }
+
+    expect(try cast(columns[8], .String).value(at: 0, as: String.self) == "-0.05")
+}
+
+@test
+fn whatDoesNotFitNamesTheRow() throws {
+    expect(reason(Column([1, none, 300]), .I8) == "col(\"a\").cast(to: I8), row 2: '300' does not make I8")
+    expect(reason(Column([-1]), .U64).hasSuffix("'-1' does not make U64"))
+    expect(reason(Column([F64.nan]), .I32).hasSuffix("'nan' does not make I32"))
+    expect(reason(Column(["1", "1.5"]), .I64).hasSuffix("row 1: '1.5' does not make I64"))
+    expect(reason(Column(["yes"]), .Bool).hasSuffix("'yes' does not make Bool"))
+    expect(reason(Column(["2026-02-30"]), .Date).hasSuffix("does not make Date"))
+    expect(reason(Column([1000]), .Decimal(precision: 4, scale: 2)).hasSuffix("'1000' does not make Decimal(4, 2)"))
+    let chunked = try Column([1, 2]).appending(Column([3, 999]))
+    expect(reason(chunked, .U8).contains("row 3:"))
+    let bytes: U8[:] = [0xFF]
+    expect(reason(Column([bytes]), .String).hasSuffix("'0xFF' does not make String"))
+    expect(try cast(Column([1, 300, none, 2]), .I8, orNull: true).toArray(of: I8.self) == [1, none, none, 2])
+    expect(try cast(Column([bytes]), .String, orNull: true).nullCount == 1)
+    expect(try cast(Column(["x", "2026-01-01"]), .Date, orNull: true).nullCount == 1)
+
+    // As text it is read, and is finer than the column's unit.
+    expect(try cast(Column(["2026-01-01T00:00:00.5"]), .Datetime(unit: .Second, zone: none), orNull: true).nullCount == 1)
+}
+
+@test
+fn fractionsAreCutOrRounded() throws {
+    expect(try cast(Column([2.9, -2.9]), .I64).toArray(of: Int.self) == [2, -2])
+    let cents = DataType.Decimal(precision: 6, scale: 2)
+    expect(try cast(Column([1.125, 2.5]), cents).toArray(of: Decimal.self) == [Decimal(112, scale: 2), Decimal(250, scale: 2)])
+    let fine = try Column([Decimal(1125, scale: 3), Decimal(1135, scale: 3), Decimal(-1126, scale: 3)], type: .Decimal(precision: 6, scale: 3))
+    expect(try cast(fine, cents).toArray(of: Decimal.self) == [Decimal(112, scale: 2), Decimal(114, scale: 2), Decimal(-113, scale: 2)])
+    expect(try cast(fine, .I8).toArray(of: I8.self) == [1, 1, -1])
+    expect(try cast(Column(["1.125", "1.1350001", "-7", "+3.5", "1.", ".5", "1e3", "", "1.-2", "99999"]), cents, orNull: true).toArray(of: Decimal.self)
+        == [Decimal(112, scale: 2), Decimal(114, scale: 2), Decimal(-7), Decimal(35, scale: 1), none, none, none, none, none, none])
+}
+
+@test
+fn longDecimalsBecomeTheNearestFloat() throws {
+    let wide = DataType.Decimal(precision: 38, scale: 10)
+    let column = try cast(Column(["1234567890123456789.0123456789", "0.1"]), wide)
+    expect(try cast(column, .F64).toArray(of: F64.self) == [1234567890123456789.0123456789, 0.1])
+}
+
+@test
+fn timesChangeUnits() throws {
+    let before = LocalDateTime.of(year: 1969, month: 12, day: 31, hour: 23, minute: 59, second: 59)!.adding(Duration.milliseconds(500))
+    let column = try Column([before, none], type: .Datetime(unit: .Millisecond, zone: none))
+    expect(try cast(column, .Datetime(unit: .Second, zone: none)).toArray(of: LocalDateTime.self)[0]!.time.second == 59)
+    expect(try cast(column, .Datetime(unit: .Nanosecond, zone: none)).toArray(of: LocalDateTime.self) == [before, none])
+    expect(try cast(column, .Date).toArray(of: Date.self) == [before.date, none])
+    expect(try cast(column, .I64).toArray(of: Int.self) == [-500, none])
+    expect(try cast(Column([before.date]), .Datetime(unit: .Second, zone: none)).chunks[0].values(as: I64.self) == [-86400])
+    expect(try cast(Column([before.date]), .I16).toArray(of: I16.self) == [-1])
+    expect(try cast(Column([-1 as I8]), .Date).toArray(of: Date.self) == [before.date])
+    expect(try cast(Column([5]), .Duration(unit: .Second)).toArray(of: Duration.self) == [Duration.seconds(5)])
+    let span = try Column([Duration.milliseconds(-1500)], type: .Duration(unit: .Millisecond))
+    expect(try cast(span, .Duration(unit: .Second)).toArray(of: Duration.self) == [Duration.seconds(-1)])
+    expect(reason(try cast(Column([Int.max]), .Duration(unit: .Second)), .Duration(unit: .Nanosecond)).hasSuffix("does not make Duration(ns)"))
+    expect(reason(try cast(Column([Int.max]), .Duration(unit: .Second)), .String).hasSuffix("does not make String"))
+    expect(reason(try cast(Column([Int.min]), .Datetime(unit: .Second, zone: none)), .String).hasSuffix("does not make String"))
+}
+
+@test
+fn someTypesHaveNoCast() throws {
+    let noon = LocalDateTime.of(year: 2026, month: 3, day: 1, hour: 12, minute: 0, second: 0)!
+    let bytes: U8[:] = [1]
+    expect(reason(Column([bytes]), .I64) == "col(\"a\").cast(to: I64): there is no such operation on Binary")
+    expect(reason(Column([1.5]), .Date).contains("no such operation on F64"))
+    expect(reason(Column([true]), .Date).contains("no such operation on Bool"))
+    expect(reason(try Column([noon.assumingUtc()]), .Date).contains("no such operation"))
+    expect(reason(try Column([noon.date]), .F64).contains("no such operation"))
+    expect(reason(try Column([noon.date]), .Datetime(unit: .Second, zone: "UTC")).contains("no such operation"))
+    expect(reason(try Column([noon]), .Datetime(unit: .Second, zone: "UTC")).contains("no such operation"))
+    expectPanic { _ = col("a").cast(to: .Decimal(precision: 40, scale: 0)) }
+}
