@@ -1,0 +1,18 @@
+module DataFrame
+
+// Tabular data analysis: what pandas and Polars are to Python, built as
+// Polars is — typed, nullable columns in Apache Arrow's memory layout, an
+// expression API over them, and a lazy query engine that runs in parallel.
+//
+// What belongs here: columns (#3), DataFrame, Series and Schema (#4), the
+// expressions and operations on them (#8 to #18), the lazy engine (#19,
+// #20), and reading and writing frames (#21 to #27).
+//
+// What does not: what Sable's standard library already has (tensors,
+// statistics, CSV and JSON parsing, the Parquet page codecs, dates and time
+// zones), which is used, not copied; plotting, distributed execution, a SQL
+// front end and GPU execution, which are out of scope at first (#1); and
+// machine learning, which is SableLang/MachineLearning's.
+//
+// This file is the module's index and declares nothing: each type has a file
+// of its own, named after it.

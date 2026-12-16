@@ -1,0 +1,27 @@
+import Sable.Build
+
+// DataFrame as a package: columnar data frames, an expression API and a lazy
+// query engine, built on the Sable toolchain and nothing else (#1). Every
+// module is listed with its tier, so the compiler reports a core module that
+// imports an extension one (S3239).
+//
+// `publish` stays false until there is something to publish.
+
+let manifest = Package {
+    name: "dataframe",
+    version: "0.1.0",
+    edition: 2027,
+    description: "Columnar data frames in Sable: Arrow's memory layout, an expression API and a lazy, parallel query engine.",
+    license: "Apache-2.0",
+    repository: "https://github.com/SableLang/DataFrame",
+    readme: "README.md",
+    keywords: ["dataframe", "data", "arrow", "parquet", "analysis"],
+    publish: false,
+    targets: [
+        .library(path: "src/lib.sb"),
+    ],
+    modules: [
+        .core("DataFrame"),
+    ],
+    dependencies: [],
+}

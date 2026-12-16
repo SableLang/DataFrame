@@ -1,0 +1,69 @@
+# Contributing to DataFrame
+
+## The layout
+
+| Where | What |
+|---|---|
+| `package.sb` | the manifest: the modules and their tiers |
+| `sable-toolchain` | the toolchain version this repository is built with |
+| `src/lib.sb` | the `DataFrame` module's index: its comment, and no declarations |
+| `src/<Type>.sb` | one file per type, named after it |
+| `tests/<Type>Tests.sb` | one per type, its module `<Type>Tests` |
+| `tools/` | the checks CI runs that the toolchain does not have |
+
+**One public type per file, named after it**, and nothing else in it: see
+[AGENTS.md](AGENTS.md).
+
+## The commands
+
+```bash
+sable check --deny-warnings
+```
+
+```bash
+sable test --affected origin/master
+```
+
+```bash
+sable test --doc --affected origin/master
+```
+
+```bash
+sable fmt
+```
+
+```bash
+python3 -I tools/check-type-files.py
+```
+
+`--affected origin/master` runs only the tests a change since master can reach
+(`--list` says which and why). A pull request's CI runs the same, and master's
+CI runs every test.
+
+Coverage is measured over every test, and CI fails below 85% of lines or 70%
+of branches:
+
+```bash
+sable test --coverage
+```
+
+```bash
+python3 -I tools/check-coverage.py
+```
+
+## Adding a module
+
+Everything is in the one module `DataFrame` until a part earns its own.
+
+1. Make `src/<Name>/` with an index file `src/<Name>/<Name>.sb` holding the
+   comment of the module `DataFrame.<Name>` and no declarations.
+2. Give each type its own file beside it, named after the type.
+3. Add the module to `modules:` in `package.sb` with its tier, `.core` or
+   `.extension`. A core module may not import an extension one.
+
+`tests/PackageLayoutTests.sb` checks the listing and the index files.
+
+## Before opening a pull request
+
+- The commands above pass.
+- Anything not run or not verified is said plainly in the description.

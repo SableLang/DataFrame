@@ -1,0 +1,7 @@
+/target
+/sable.lock
+/examples/*/target
+/examples/*/sable.lock
+
+# What Python leaves beside a script.
+__pycache__/

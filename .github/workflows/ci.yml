@@ -1,0 +1,119 @@
+# Checks the package is formatted, type-checks without a warning, and passes
+# its tests and its doc examples, on Linux, macOS and Windows, and that the
+# tests cover enough of it — on every push to master and every pull request.
+# A pull request runs only the tests and doc examples its change reaches;
+# master runs them all. Coverage is always measured over every test.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      # On a pull request, only what its change since the target branch can
+      # reach (sable test --affected, Sable docs/05 §5.2.17). A change to the
+      # manifest, the lock file or the toolchain pin selects every test. On
+      # master, and when dispatched, every test.
+      AFFECTED: ${{ github.event_name == 'pull_request' && format('--affected origin/{0}', github.base_ref) || '' }}
+    steps:
+      # The whole history: --affected needs the merge base with the target.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+
+      # The version comes from the sable-toolchain pin at the root.
+      - uses: Rikarin/Sable@v0.17.0
+
+      # Every step runs in bash, Git Bash on Windows, which does not run the
+      # action's bin\sable.cmd as `sable`: a script that runs the toolchain
+      # it would, on the path ahead of it.
+      - name: sable in Git Bash
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p "$RUNNER_TEMP/bash-bin"
+          cat > "$RUNNER_TEMP/bash-bin/sable" <<'SCRIPT'
+          #!/bin/sh
+          exec "$SABLE_HOME/toolchains/$(tr -d '\r\n' < "$SABLE_HOME/default-toolchain")/sable.exe" "$@"
+          SCRIPT
+          echo "$RUNNER_TEMP/bash-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bash-bin/sable" --version
+
+      # A type declared in another type's file and named from elsewhere
+      # (AGENTS.md: one public type per file).
+      - name: one type per file
+        # Windows runners name the interpreter python, not python3.
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I tools/check-type-files.py
+
+      - name: format
+        run: sable fmt --check
+
+      # The compiler's warnings and the lints: any of them fails here.
+      - name: check and lint
+        run: sable check --deny-warnings
+
+      # What was selected and why, for the log. A file under tests/ that it
+      # lists as unmapped is one a test reads that package.sb does not name
+      # (`tests: TestSelection`), so that a change to it alone would run
+      # nothing: it fails here until it is mapped.
+      - name: the tests the change reaches
+        if: github.event_name == 'pull_request'
+        run: |
+          list=$(sable test $AFFECTED --list)
+          echo "$list"
+          unmapped=$(sed -n '/^unmapped/,$p' <<<"$list" | grep -E '^  tests/' || true)
+          if [ -n "$unmapped" ]; then
+            echo "::error::a file the tests read is not in package.sb's tests: TestSelection:"
+            echo "$unmapped"
+            exit 1
+          fi
+
+      - name: test
+        run: sable test $AFFECTED
+
+      - name: doc examples
+        run: sable test --doc $AFFECTED
+
+  # Every test, on one platform: a share of the whole package means nothing
+  # over the few tests a change reaches.
+  coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Rikarin/Sable@v0.17.0
+
+      - name: test with coverage
+        run: sable test --coverage
+
+      - name: at least 85% of lines and 70% of branches
+        run: python3 -I tools/check-coverage.py
+
+      - name: the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: target/coverage/lcov.info
+          if-no-files-found: ignore
