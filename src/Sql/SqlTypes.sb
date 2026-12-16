@@ -1,0 +1,43 @@
+module DataFrame
+
+import Sable.Text
+
+/// The type of a column by what its database calls it, none for a name that says nothing
+/// certain. One that databases mean different things by is the wider: an `integer` has 64
+/// bits in SQLite, and a `real` too.
+fn sqlType(_ name: String) -> DataType? {
+    let text = name.trimmed().lowercased()
+    var base = text
+    var sizes: Int[>..] = []
+    // "timestamp(3) with time zone", "numeric(10, 2)", "int(11) unsigned".
+    if let open = text.utf8.firstIndex(of: 0x28), let close = text.utf8.firstIndex(of: 0x29), open < close {
+        let bytes = text.utf8.toArray()
+        sizes = textOf(bytes[(open + 1)..<close]).split(",").compactMap { try? Int.parse("\($0)".trimmed()) }
+        base = (textOf(bytes[..<open]).trimmed() + " " + textOf(bytes[(close + 1)...]).trimmed()).trimmed()
+    }
+
+    return match base {
+        case "smallint" | "int2" | "smallserial" | "tinyint" | "tinyint unsigned"                      => .I16
+        case "int4" | "serial" | "mediumint" | "mediumint unsigned" | "smallint unsigned"              => .I32
+        case "int" | "integer" | "int8" | "bigint" | "bigserial" | "int unsigned" | "integer unsigned" => .I64
+        case "float4" | "binary_float"                                                                 => .F32
+        case "float8" | "double precision" | "double" | "float" | "real" | "binary_double"             => .F64
+        case "bool" | "boolean"                                                                        => .Bool
+        case "bit" where sizes.isEmpty || sizes == [1]                                                 => .Bool
+        case "text" | "varchar" | "char" | "character" | "character varying" | "nchar" | "nvarchar" | "ntext" | "bpchar" | "name" | "citext" | "clob"
+            | "tinytext" | "mediumtext" | "longtext" | "varchar2" | "nvarchar2" | "uuid" | "uniqueidentifier" | "json" | "jsonb" | "xml" => .String
+        case "bytea" | "blob" | "binary" | "varbinary" | "image" | "tinyblob" | "mediumblob" | "longblob" | "raw" => .Binary
+        case "date"                                                                                               => .Date
+        case "time" | "time without time zone" | "interval"                                                       => .Duration(unit: .Microsecond)
+        case "timestamp" | "timestamp without time zone" | "datetime" | "datetime2" | "smalldatetime"             => .Datetime(unit: .Microsecond, zone: none)
+        case "timestamptz" | "timestamp with time zone" | "datetimeoffset"                                        => .Datetime(unit: .Microsecond, zone: "UTC")
+        // Without its digits nothing says how many are after the point.
+        case "numeric" | "decimal" | "dec" | "number" where !sizes.isEmpty && sizes.count <= 2 => {
+            let made = DataType.Decimal(precision: sizes[0], scale: sizes.count == 2 ? sizes[1] : 0)
+            return made.isValid ? made : none
+        }
+        default => none
+    }
+}
+
+private fn textOf(_ bytes: U8[:]) -> String => try! .fromUtf8(bytes)

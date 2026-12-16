@@ -1,0 +1,209 @@
+module DataFrameSqlTests
+
+import DataFrame
+import Sable.Data
+import Sable.Math
+import Sable.Testing
+import Sable.Time
+import TypedDriver
+
+let micro: DataType = .Datetime(unit: .Microsecond, zone: none)
+let nano: DataType = .Datetime(unit: .Nanosecond, zone: none)
+
+/// The column that the values make where the database calls its type so.
+async fn column(_ typeName: String, _ values: DataValue[>..]) throws -> Series {
+    let frame = try await DataFrame.readSql(try await TypedDriver([("v", typeName)], values.map { [$0] as DataValue[>..] }).query())
+    return frame.columns[0]
+}
+
+fn texts(_ series: Series) throws -> String?[>..] {
+    return try DataFrame([series]).select([col("v").cast(to: .String)]).columns[0].toArray(of: String.self)
+}
+
+fn moment(_ text: String) -> LocalDateTime => try! .parse(text)
+
+@suite
+class DataFrameSqlTests {
+    @test
+    async fn everyKindOfValue() throws {
+        let day = Date.of(year: 2026, month: 12, day: 17)!
+        let id = try UUID.parse("00112233-4455-6677-8899-aabbccddeeff")
+        let frame = try await DataFrame.readSql(
+            try await TypedDriver([
+                ("ok", ""), ("int", ""), ("float", ""), ("exact", ""), ("text", ""), ("bytes", ""), ("id", ""), ("day", ""), ("time", ""), ("at", ""),
+                ("moment", ""), ("long", ""), ("nothing", ""), ("", ""),
+            ], [
+                DataValue[>..](repeating: .Null, count: 14),
+                [
+                    .Bool(true), .Int(-7), .Float(0.5), .Decimal(Decimal(1999, scale: 2)), .Text("漢字"), .Bytes([0, 255]), .Uuid(id), .Date(day),
+                    .Time(TimeOfDay.of(hour: 6, minute: 30)!), .DateTime(moment("2026-12-17T13:45:30.25")),
+                    .Timestamp(moment("2026-12-17T13:45:30").assumingUtc()), .Interval(Duration.hours(36)), .Null, .Int(1),
+                ],
+            ]).query()
+        )
+        let expected: DataType[>..] = [
+            .Bool, .I64, .F64, .Decimal(precision: 38, scale: 2), .String, .Binary, .String, .Date, .Duration(unit: .Microsecond), micro,
+            .Datetime(unit: .Microsecond, zone: "UTC"), .Duration(unit: .Microsecond), .String, .I64,
+        ]
+        expect(frame.schema.fields.map { $0.type } == expected)
+        expect(frame.schema.names[13] == "column_14")
+        expect(frame.rowCount == 2)
+        for series in frame.columns {
+            expect(series.column.isNull(at: 0))
+        }
+
+        expect(frame.columns[0].column.value(at: 1, as: Bool.self) == true)
+        expect(frame.columns[1].column.value(at: 1, as: Int.self) == -7)
+        expect(frame.columns[2].column.value(at: 1, as: F64.self) == 0.5)
+        expect(frame.columns[3].column.value(at: 1, as: Decimal.self) == Decimal(1999, scale: 2))
+        expect(frame.columns[4].column.value(at: 1, as: String.self) == "漢字")
+        expect(frame.columns[5].column.value(at: 1, as: U8[:].self)!.toArray() == [0, 255])
+        expect(frame.columns[6].column.value(at: 1, as: String.self) == "00112233-4455-6677-8899-aabbccddeeff")
+        expect(frame.columns[7].column.value(at: 1, as: Date.self) == day)
+        expect(frame.columns[8].column.value(at: 1, as: Duration.self) == Duration.minutes(390))
+        expect(frame.columns[9].column.value(at: 1, as: LocalDateTime.self) == moment("2026-12-17T13:45:30.25"))
+        expect(frame.columns[10].column.value(at: 1, as: UtcDateTime.self) == moment("2026-12-17T13:45:30").assumingUtc())
+        expect(frame.columns[11].column.value(at: 1, as: Duration.self) == Duration.hours(36))
+    }
+
+    /// What a column is when there is nothing in it, or only nulls.
+    @test(arguments: [
+        ("int2", DataType.I16), ("INT4", .I32), ("INTEGER", .I64), ("int(11) unsigned", .I64), ("smallint unsigned", .I32), ("float4", .F32), ("REAL", .F64),
+        ("bool", .Bool), ("bit", .Bool), ("bit(8)", .String), ("character varying(20)", .String), ("bytea", .Binary), ("date", .Date), ("interval", .Duration(unit: .Microsecond)),
+        ("timestamp(3) without time zone", .Datetime(unit: .Microsecond, zone: none)), ("timestamp(3) with time zone", .Datetime(unit: .Microsecond, zone: "UTC")),
+        ("timestamptz", .Datetime(unit: .Microsecond, zone: "UTC")), ("numeric(10, 2)", .Decimal(precision: 10, scale: 2)), ("DECIMAL(5)", .Decimal(precision: 5, scale: 0)),
+        ("numeric", .String), ("numeric(100, 2)", .String), ("numeric(2, 5)", .String), ("geometry", .String), (")x(", .String), ("", .String),
+    ])
+    async fn typesByName(_ name: String, _ type: DataType) throws {
+        expect(try await column(name, []).type == type)
+        let nulls = try await column(name, [.Null, .Null])
+        expect(nulls.type == type && nulls.column.isNull(at: 1) && nulls.column.count == 2)
+    }
+
+    /// The database's type, where the values are the same in it.
+    @test
+    async fn valuesOfANamedType() throws {
+        let narrow = try await column("int4", [.Int(1), .Null, .Int(-2_147_483_648)])
+        expect(narrow.type == .I32 && narrow.toArray(of: I32.self) == [1, none, -2_147_483_648])
+        expect(try await column("int4", [.Int(1), .Int(2_147_483_648)]).type == .I64)
+        expect(try await column("float4", [.Float(0.1)]).toArray(of: F32.self) == [0.1])
+
+        let price = try await column("numeric(10, 2)", [.Decimal(Decimal(15, scale: 1)), .Decimal(Decimal(199, scale: 2))])
+        expect(price.type == .Decimal(precision: 10, scale: 2))
+        expect(try texts(price) == ["1.50", "1.99"])
+        expect(try await column("numeric(10, 2)", [.Decimal(Decimal(1001, scale: 3))]).type == .Decimal(precision: 38, scale: 3))
+        // Binary ones where a driver has no others.
+        expect(try texts(try await column("DECIMAL(10, 2)", [.Float(0.1), .Float(2)])) == ["0.10", "2.00"])
+        expect(try await column("DECIMAL(10, 2)", [.Float(0.125)]).type == .F64)
+        expect(try await column("double", [.Int(3)]).type == .F64)
+        expect(try await column("INTEGER", [.Int(3), .Float(1.5)]).toArray(of: F64.self) == [3, 1.5])
+
+        // A day that has a time, and a time with more digits.
+        expect(try await column("DATE", [.DateTime(moment("2026-12-17T10:00:00"))]).type == micro)
+        expect(try await column("datetime2", [.DateTime(moment("2026-12-17T10:00:00.1234567"))]).type == nano)
+        expect(try await column("time", [.Time(TimeOfDay.of(hour: 1, minute: 0, second: 0, nanosecond: 100)!)]).type == .Duration(unit: .Nanosecond))
+    }
+
+    /// As of SQLite, where a column's type is only what it would like.
+    @test
+    async fn valuesOfNoTypeOfTheirOwn() throws {
+        expect(try await column("DATE", [.Text("2026-12-17"), .Null]).toArray(of: Date.self) == [Date.of(year: 2026, month: 12, day: 17), none])
+        expect(try await column("DATETIME", [.Text("2026-12-17 10:00:00"), .Text("2026-12-17T10:00:00.5")]).toArray(of: LocalDateTime.self) == [
+            moment("2026-12-17T10:00:00"), moment("2026-12-17T10:00:00.5"),
+        ])
+        expect(try await column("DATETIME", [.Text("2026-12-17 10:00:00"), .Text("soon")]).type == .String)
+        // Seconds or days, or since when, no one says.
+        expect(try await column("DATETIME", [.Int(1_797_500_000)]).type == .I64)
+        expect(try await column("BOOLEAN", [.Int(1), .Int(0), .Null]).toArray(of: Bool.self) == [true, false, none])
+        expect(try await column("BOOLEAN", [.Int(2)]).type == .I64)
+        expect(try await column("TEXT", [.Int(2), .Text("a")]).toArray(of: String.self) == ["2", "a"])
+        expect(try await column("TEXT", [.Int(2)]).toArray(of: String.self) == ["2"])
+        expect(try await column("INTEGER", [.Text("2")]).type == .String)
+        expect(try await column("TEXT", [.Bytes([0xFF])]).type == .Binary)
+        expect(try await column("BLOB", [.Text("a")]).type == .String)
+        expect(try await column("date", [.Bool(true)]).type == .Bool)
+        expect(try await column("interval", [.Date(Date.of(year: 2026, month: 1, day: 1)!)]).type == .Date)
+    }
+
+    /// A column that no type is said of holds what comes.
+    @test
+    async fn typesThatMeet() throws {
+        async fn met(_ values: DataValue[>..]) throws -> (DataType, String?[>..]) {
+            let series = try await column("", values)
+            return (series.type, try texts(series))
+        }
+
+        let day = Date.of(year: 2026, month: 12, day: 17)!
+        expect(try await met([.Null, .Int(1), .Float(2.5), .Int(3)]) == (.F64, ["-", "1.0", "2.5", "3.0"].map { $0 == "-" ? none : $0 }))
+        // An F64 does not have it.
+        expect(try await met([.Int(9_007_199_254_740_993), .Float(0.5)]) == (.String, ["9007199254740993", "0.5"]))
+        expect(try await met([.Float(0.5), .Int(9_007_199_254_740_993)]) == (.String, ["0.5", "9007199254740993"]))
+        expect(try await met([.Decimal(Decimal(15, scale: 1)), .Decimal(Decimal(1234, scale: 3)), .Int(2)]) == (.Decimal(precision: 38, scale: 3), ["1.500", "1.234", "2.000"]))
+        expect(try await met([.Int(2), .Decimal(Decimal(15, scale: 1))]) == (.Decimal(precision: 38, scale: 1), ["2.0", "1.5"]))
+        // 29 digits before the point and 28 after it are past 38.
+        let wide = try await met([.Decimal(Decimal.max), .Decimal(Decimal(1, scale: 28))])
+        expect(wide == (.String, ["79228162514264337593543950335", "0.0000000000000000000000000001"]))
+        expect(try await met([.Date(day), .DateTime(day.at(TimeOfDay.of(hour: 10, minute: 0)!))]).0 == micro)
+        expect(try await met([.DateTime(moment("2026-12-17T10:00:00")), .Date(day), .DateTime(moment("2026-12-17T10:00:00.000000001"))]).0 == nano)
+        // Nanoseconds do not reach the year 1.
+        expect(try await met([.DateTime(moment("0001-01-01T00:00:00")), .DateTime(moment("2026-12-17T10:00:00.000000001"))]).0 == .String)
+        expect(try await met([.Bool(true), .Int(1), .Date(day), .Uuid(try UUID.parse("00112233-4455-6677-8899-aabbccddeeff"))]) == (
+            .String, ["true", "1", "2026-12-17", "00112233-4455-6677-8899-aabbccddeeff"]
+        ))
+        expect(try await column("", [.Int(1), .Bytes([0xFF]), .Text("a")]).column.value(at: 0, as: U8[:].self)!.toArray() == [0x31])
+    }
+
+    /// More rows than a chunk has, with another type in the last of them.
+    @test
+    async fn rowsInChunks() throws {
+        let count = 140_000
+        let driver = TypedDriver([("id", "bigint"), ("late", ""), ("more", "")], (0..<count).map { at in
+            [.Int(at), at < 135_000 ? .Null : .Text("x"), at < 139_999 ? .Int(at) : .Float(0.5)] as DataValue[>..]
+        })
+
+        let frame = try await DataFrame.readSql(try await driver.query())
+        expect(frame.rowCount == count)
+        expect(frame.schema.fields.map { $0.type } == [.I64, .String, .F64])
+        expect(frame.columns[0].column.chunks.count == 3)
+        for at in [0, 65_535, 65_536, 134_999, 135_000, 139_998] {
+            expect(frame.columns[0].column.value(at: at, as: Int.self) == at)
+            expect(frame.columns[1].column.value(at: at, as: String.self) == (at < 135_000 ? none : "x"))
+            expect(frame.columns[2].column.value(at: at, as: F64.self) == F64(at))
+        }
+    }
+
+    @test
+    async fn whatAConnectionGives() throws {
+        let driver = TestDriver()
+        driver.on("SELECT id FROM parts WHERE id > $1", columns: ["id"], rows: [[.Int(7)], [.Int(8)]])
+        driver.on("SELECT a.id, b.id FROM a, b", columns: ["id", "id"], rows: [[.Int(7), .Int(8)]])
+        driver.fail("SELECT broken", DataError(.Connection, "gone"))
+        driver.on("SELECT late", columns: ["id"], rows: [[.Int(7)], [.Int(8)]])
+        driver.fail("SELECT late", DataError(.Connection, "gone"), afterRows: 1)
+        let connection = try await Connection.open(driver, ConnectionString())
+        let frame = try await DataFrame.readSql(try await connection.query("SELECT id FROM parts WHERE id > $1", [.Int(6)]))
+        expect(frame.columns[0].toArray(of: Int.self) == [7, 8])
+        expect(!connection.isReading)
+
+        let prepared = try await connection.prepare("SELECT id FROM parts WHERE id > $1")
+        expect(try await DataFrame.readSql(try await prepared.query([.Int(6)])).rowCount == 2)
+
+        let changed = try await DataFrame.readSql(try await connection.query("UPDATE parts SET id = 1"))
+        expect(changed.columnCount == 0 && changed.rowCount == 0)
+
+        let twice = try await connection.query("SELECT a.id, b.id FROM a, b")
+        expect(await text { _ = try await DataFrame.readSql(twice) } == "columns 0 and 1 are both named 'id'")
+        try await twice.close()
+        let late = try await connection.query("SELECT late")
+        expect(await text { _ = try await DataFrame.readSql(late) } == "gone")
+    }
+}
+
+async fn text(of body: async () throws -> Void) -> String {
+    do {
+        try await body()
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}

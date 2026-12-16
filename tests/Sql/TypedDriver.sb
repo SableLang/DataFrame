@@ -1,0 +1,72 @@
+module TypedDriver
+
+import Sable.Data
+
+/// A driver in memory that says the types of its columns, as a database does and
+/// Sable's TestDriver does not. Any statement gives the same.
+@immutable
+public final class TypedDriver: DataDriver {
+    public let name: String = "typed"
+    private let columns: Sable.Data.Column[>..]
+    private let rows: DataValue[>..][>..]
+
+    public init(_ columns: (String, String)[>..], _ rows: DataValue[>..][>..]) {
+        self.columns = columns.map { Sable.Data.Column($0.0, typeName: $0.1) }
+        self.rows = rows
+    }
+
+    public async fn connect(_ settings: ConnectionString) throws -> any DriverConnection => TypedConnection(columns, rows)
+
+    /// What a statement gives.
+    public async fn query() throws -> RowStream {
+        return try await Connection.open(self, ConnectionString()).query("SELECT")
+    }
+}
+
+private final class TypedConnection: DriverConnection {
+    let serverVersion: String = "1"
+    private let columns: Sable.Data.Column[>..]
+    private let rows: DataValue[>..][>..]
+
+    init(_ columns: Sable.Data.Column[>..], _ rows: DataValue[>..][>..]) {
+        self.columns = columns
+        self.rows = rows
+    }
+
+    async fn execute(_ statement: Statement) throws -> any DriverResult => TypedResult(columns, rows)
+
+    async fn prepare(_ sql: String) throws -> any DriverStatement {
+        throw DataError(.Usage, "nothing is prepared")
+    }
+
+    async fn begin(_ options: TransactionOptions) throws { }
+
+    async fn commit() throws { }
+
+    async fn rollback() throws { }
+
+    fn cancel() { }
+
+    async fn ping() -> Bool => true
+
+    async fn close() { }
+}
+
+private final class TypedResult: DriverResult {
+    let columns: Sable.Data.Column[>..]
+    let rowsAffected: Int = 0
+    private let rows: DataValue[>..][>..]
+    private var at: Int = 0
+
+    init(_ columns: Sable.Data.Column[>..], _ rows: DataValue[>..][>..]) {
+        self.columns = columns
+        self.rows = rows
+    }
+
+    async fn next() throws -> DataValue[>..]? {
+        at += 1
+        return at <= rows.count ? rows[at - 1] : none
+    }
+
+    async fn close() throws { }
+}

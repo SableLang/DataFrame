@@ -1,0 +1,35 @@
+module DataFrame
+
+/// How a query's rows are made a frame, by `DataFrame.readSql`.
+///
+/// ```sable
+/// import Sable.Data
+///
+/// let driver = TestDriver()
+/// driver.on("SELECT id FROM parts", columns: ["id"], rows: [[.Int(1)], [.Int(2)], [.Int(3)]])
+/// let connection = try! await Connection.open(driver, ConnectionString())
+/// var options = SqlOptions()
+/// options.types = ["id": .U8]
+/// options.rowLimit = 2
+/// let rows = try! await connection.query("SELECT id FROM parts")
+/// while !rows.isClosed {
+///     assert(try! await DataFrame.readSql(rows, options).rowCount <= 2)
+/// }
+/// ```
+public struct SqlOptions {
+    /// The types of the columns that are not to be what the database says, by name.
+    public var types: Dictionary<String, DataType> = [:]
+
+    /// Whether a value that does not make the type that `types` gives its column is a
+    /// null, rather than an error.
+    public var invalidAsNull: Bool = false
+
+    /// How many rows are read at most; none for all that are left. The others stay to be
+    /// read, so that a result larger than memory is gone through some rows at a time,
+    /// until `RowStream.isClosed`: the last frame may have no rows. What the database does
+    /// not say the types of should have them given then, so that each frame has the same.
+    public var rowLimit: Int? = none
+
+    /// The defaults: all rows, as the database has them.
+    public init() { }
+}

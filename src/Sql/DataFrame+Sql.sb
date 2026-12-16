@@ -1,0 +1,95 @@
+module DataFrame
+
+import Sable.Data
+
+// Frames of what a database's query gives, by any driver of Sable.Data's.
+
+extension DataFrame {
+    /// The rows of a query as a frame: those not read yet, of a connection, a transaction
+    /// or a prepared statement. All of them, unless there is a `SqlOptions.rowLimit`.
+    ///
+    /// A column is of the type that the database says, where that is certain and each of
+    /// its values is the same in it, and else of the least one that holds all of them:
+    ///
+    /// | Values | Type |
+    /// |---|---|
+    /// | integers | I64, or I16 or I32 where the database's type is as narrow |
+    /// | floats | F64, or F32 for `float4` |
+    /// | exact numbers | Decimal, of the digits that the database says, or else of 38 with as many after the point as any value has |
+    /// | texts, UUIDs | String |
+    /// | bytes | Binary |
+    /// | dates | Date |
+    /// | dates with a time | Datetime in microseconds, or nanoseconds where a value has them; in UTC where the database has moments |
+    /// | times of day, intervals | Duration likewise, of a time of day since midnight |
+    ///
+    /// So a database that takes any value in any column, as SQLite does, has text that is
+    /// a date in a column declared as one read as Dates. Values that nothing else holds
+    /// together are String. A column of nothing but nulls is what the database says, or
+    /// String. One without a name is `column_1`, `column_2` and so on, by its place.
+    ///
+    /// Throws what the driver does, as `DataError`, and `CancellationError` where its task
+    /// is cancelled; `FrameError.RepeatedName` where two columns have one name, before any
+    /// row is read: name them apart with `AS`; and for `SqlOptions.types` `.UnknownColumn`
+    /// for a name that there is not, `.InvalidValue` for a value that does not make the
+    /// type, and `.UnsupportedOperation` for a type that none does.
+    ///
+    /// ```sable
+    /// import Sable.Data
+    /// import Sable.Math
+    ///
+    /// let driver = TestDriver()
+    /// driver.on("SELECT id, price FROM parts WHERE id > $1", columns: ["id", "price"], rows: [
+    ///     [.Int(7), .Decimal(Decimal(1999, scale: 2))],
+    ///     [.Int(8), .Null],
+    /// ])
+    /// let connection = try! await Connection.open(driver, ConnectionString())
+    /// let rows = try! await connection.query("SELECT id, price FROM parts WHERE id > $1", [.Int(6)])
+    /// let frame = try! await DataFrame.readSql(rows)
+    /// assert(frame.schema == (try! Schema([Field("id", .I64), Field("price", .Decimal(precision: 38, scale: 2))])))
+    /// assert(frame.rowCount == 2)
+    /// ```
+    public static fn readSql(_ rows: RowStream, _ options: SqlOptions = SqlOptions()) async throws -> DataFrame {
+        let limit = options.rowLimit ?? .max
+        precondition(limit > 0, "frames of \(limit) rows")
+        var columns: SqlColumn[>..] = []
+        for (at, column) in rows.columns.enumerated() {
+            columns.append(SqlColumn(column.name.isEmpty ? "column_\(at + 1)" : column.name, typeName: column.typeName))
+        }
+
+        let names = columns.map { $0.name }
+        _ = try Schema(names.map { Field($0, .String) })
+        for name in options.types.map({ $0.0 }).sorted() {
+            if !names.contains(name) {
+                throw FrameError.UnknownColumn(name: name, known: names)
+            }
+        }
+
+        var count = 0
+        while count < limit, let row = try await rows.next() {
+            for at in 0..<columns.count {
+                columns[at].add(row[at])
+            }
+
+            count += 1
+            if count % rowsInChunk == 0 {
+                for at in 0..<columns.count {
+                    columns[at].cut()
+                }
+            }
+        }
+
+        var made: Series[>..] = []
+        for at in 0..<columns.count {
+            if count % rowsInChunk != 0 {
+                columns[at].cut()
+            }
+
+            made.append(try columns[at].finish(options.types[names[at]], orNull: options.invalidAsNull))
+        }
+
+        return try DataFrame(made)
+    }
+}
+
+/// How many rows make a chunk, so that no buffer has to grow to all of them.
+private let rowsInChunk: Int = 1 << 16

@@ -1,0 +1,72 @@
+module SqlOptionsTests
+
+import DataFrame
+import Sable.Data
+import Sable.Math
+import Sable.Testing
+import TypedDriver
+
+@suite
+class SqlOptionsTests {
+    /// What the values make with the options, as text, or what went wrong.
+    private async fn read(_ values: DataValue[>..], _ type: DataType, orNull: Bool = false) -> String {
+        var options = SqlOptions()
+        options.types = ["v": type]
+        options.invalidAsNull = orNull
+        do {
+            let frame = try await DataFrame.readSql(try await TypedDriver([("v", "")], values.map { [$0] as DataValue[>..] }).query(), options)
+            expect(frame.columns[0].type == type)
+            return try frame.toCsv(nullText: "-").replacing("\r\n", with: " ")
+        } catch {
+            return error.description()
+        }
+    }
+
+    @test
+    async fn typesThatAreGiven() {
+        expect(await self.read([.Int(1), .Null, .Int(2)], .U8) == "v 1 - 2 ")
+        expect(await self.read([.Float(1), .Float(-2)], .I32) == "v 1 -2 ")
+        expect(await self.read([.Decimal(Decimal(200, scale: 2)), .Decimal(Decimal(3))], .I16) == "v 2 3 ")
+        expect(await self.read([.Text("1.5"), .Text("2")], .F64) == "v 1.5 2.0 ")
+        expect(await self.read([.Text("a"), .Text("b")], .Categorical) == "v a b ")
+        expect(await self.read([.Null], .Date) == "v - ")
+        expect(await self.read([.Decimal(Decimal(1255, scale: 3))], .Decimal(precision: 8, scale: 1)) == "v 1.3 ")
+    }
+
+    @test
+    async fn whatDoesNotMakeAType() {
+        expect(await self.read([.Int(1), .Int(300)], .U8) == "column 'v', row 1: '300' does not make U8")
+        expect(await self.read([.Int(1), .Int(300)], .U8, orNull: true) == "v 1 - ")
+        expect(await self.read([.Float(1), .Float(1.5)], .I32) == "column 'v', row 1: '1.5' does not make I32")
+        expect(await self.read([.Float(1), .Float(1.5)], .I32, orNull: true) == "v 1 - ")
+        expect(await self.read([.Decimal(Decimal(15, scale: 1))], .I32).contains("'1.5' does not make I32"))
+        expect(await self.read([.Int(1)], .List(.I64)).contains("col(\"v\") of a query as List(I64)"))
+        var options = SqlOptions()
+        options.types = ["w": .I64]
+        do {
+            _ = try await DataFrame.readSql(try await TypedDriver([("v", "")], []).query(), options)
+            expect(false)
+        } catch {
+            expect(error.description() == "there is no column 'w': there is only 'v'")
+        }
+    }
+
+    /// Some rows at a time, from one result.
+    @test(arguments: [(1, 6), (2, 3), (5, 2), (6, 1), (100, 1)])
+    async fn someRowsAtATime(_ limit: Int, _ least: Int) throws {
+        let rows = try await TypedDriver([("v", "int4")], (0..<6).map { [.Int($0)] as DataValue[>..] }).query()
+        var options = SqlOptions()
+        options.rowLimit = limit
+        var found: I32?[>..] = []
+        var count = 0
+        while !rows.isClosed {
+            let frame = try await DataFrame.readSql(rows, options)
+            expect(frame.rowCount <= limit && frame.columns[0].type == .I32)
+            found.append(contentsOf: frame.columns[0].toArray(of: I32.self))
+            count += 1
+        }
+
+        expect(found == [0, 1, 2, 3, 4, 5])
+        expect(count == least || count == least + 1)
+    }
+}

@@ -1,0 +1,320 @@
+module DataFrame
+
+import Sable.Data
+import Sable.Math
+import Sable.Time
+
+/// A column of a query's result as its rows come, of the type that holds all of its values
+/// so far: a database, as SQLite, may have values of several in one.
+struct SqlColumn {
+    let name: String
+
+    /// By what the database calls its type, where that says one.
+    private let named: DataType?
+    private var kind: SqlKind = .Nothing
+    private var builder: ColumnBuilder = ColumnBuilder(.String)
+    private var chunks: ColumnChunk[>..] = []
+
+    /// How many nulls there are in the chunk, and how many chunks of them, while nothing
+    /// else has come.
+    private var nullCount: Int = 0
+    private var nullChunks: Int[>..] = []
+
+    init(_ name: String, typeName: String) {
+        self.name = name
+        named = sqlType(typeName)
+    }
+
+    mutating fn add(_ value: DataValue) {
+        match value {
+            case .Null => {
+                if kind == .Nothing {
+                    nullCount += 1
+                } else {
+                    builder.appendNull()
+                }
+            }
+            case .Int(let value) where kind == .Int     => builder.append(value)
+            case .Text(let value) where kind == .Text   => builder.append(value)
+            case .Float(let value) where kind == .Float => builder.append(value)
+            case .Bool(let value) where kind == .Bool   => builder.append(value)
+            case .Bytes(let value) where kind == .Bytes => builder.append(value[0...])
+            case .Uuid(let value) where kind == .Text   => builder.append(value.toString())
+            default                                     => self.addOther(value)
+        }
+    }
+
+    /// Ends a chunk of it.
+    mutating fn cut() {
+        if kind == .Nothing {
+            nullChunks.append(nullCount)
+            nullCount = 0
+        } else {
+            chunks.append(builder.finish())
+        }
+    }
+
+    /// All of it, as the type that is given, if one is.
+    mutating fn finish(_ given: DataType?, orNull: Bool) throws(FrameError) -> Series {
+        if kind == .Nothing {
+            let type = given ?? named ?? .String
+            return Series(name, Column(type, ofChecked: nullChunks.map { nulls(of: type, $0) }))
+        }
+
+        // Of chunks before it became what it is now.
+        var type = builder.type
+        if let same = exactly(chunks, type) {
+            chunks = same
+        } else {
+            type = .String
+            chunks = chunks.map { asText($0, .String) }
+        }
+
+        let own = Column(type, ofChecked: chunks)
+        if let given {
+            return Series(name, try self.converted(own, given, orNull))
+        }
+
+        if let named, named != type, canCast(type, to: named), mayBe(type, named), let made = exactly(chunks, named) {
+            return Series(name, Column(named, ofChecked: made))
+        }
+
+        return Series(name, own)
+    }
+
+    private fn converted(_ own: Column, _ type: DataType, _ orNull: Bool) throws(FrameError) -> Column {
+        if !canCast(own.type, to: type) {
+            throw .UnsupportedOperation(expression: "\(Expr(.Reference(name: name))) of a query as \(type)", types: [own.type])
+        }
+
+        do {
+            // A fraction is not cut off.
+            let isCut = isInteger(type) && (own.type == .F64 || isDecimal(own.type))
+            return try castColumn(isCut ? try wholes(own, type, orNull) : own, to: type, orNull: orNull)
+        } catch {
+            throw .InvalidValue(name: name, row: error.row, reason: error.reason)
+        }
+    }
+
+    /// Adds a value of another type than those before it, or of one that has more to it.
+    private mutating fn addOther(_ value: DataValue) {
+        let type = sqlType(of: value)
+        if kind == .Nothing {
+            self.begin(type)
+        }
+
+        let common = widened(builder.type, type)
+        if common != builder.type {
+            self.turn(to: common)
+        }
+
+        if !self.store(value) {
+            // Both ends of what a type holds are in the column.
+            self.turn(to: .String)
+            _ = self.store(value)
+        }
+    }
+
+    private mutating fn begin(_ type: DataType) {
+        chunks = nullChunks.map { nulls(of: type, $0) }
+        builder = ColumnBuilder(type)
+        kind = kindOf(type)
+        for _ in 0..<nullCount {
+            builder.appendNull()
+        }
+    }
+
+    /// Goes on as another type, or as text where that does not hold what there is.
+    private mutating fn turn(to type: DataType) {
+        let made = builder.finish()
+        let chunk = exactly([made], type).map { $0[0] } ?? asText(made, .String)
+        builder = ColumnBuilder(chunk.type)
+        kind = kindOf(chunk.type)
+        try! builder.append(contentsOf: chunk)
+    }
+
+    /// Whether the type that it is now holds the value, which is added then.
+    private mutating fn store(_ value: DataValue) -> Bool {
+        do {
+            match (value, kind) {
+                case (.Decimal(let value), .Decimal)       => try builder.append(value)
+                case (.Date(let value), .Date)             => try builder.append(value)
+                case (.Time(let value), .Length)           => try builder.append(Duration.nanoseconds(value.nanosecondOfDay))
+                case (.Interval(let value), .Length)       => try builder.append(value)
+                case (.DateTime(let value), .Moment)       => try builder.append(value)
+                case (.Timestamp(let value), .ZonedMoment) => try builder.append(value)
+                default => {
+                    var one = ColumnBuilder(sqlType(of: value))
+                    try append(value, to: &one)
+                    guard let made = exactly([one.finish()], builder.type) else {
+                        return false
+                    }
+
+                    try builder.append(contentsOf: made[0])
+                }
+            }
+
+            return true
+        } catch {
+            return false
+        }
+    }
+}
+
+/// What a column's values are, in short.
+private enum SqlKind {
+    Nothing
+    Bool
+    Int
+    Float
+    Decimal
+    Text
+    Bytes
+    Date
+    Moment
+    ZonedMoment
+    Length
+}
+
+private fn kindOf(_ type: DataType) -> SqlKind {
+    return match type {
+        case .Bool                  => .Bool
+        case .I64                   => .Int
+        case .F64                   => .Float
+        case .Decimal(_, _)         => .Decimal
+        case .Binary                => .Bytes
+        case .Date                  => .Date
+        case .Datetime(_, let zone) => zone == none ? .Moment : .ZonedMoment
+        case .Duration(_)           => .Length
+        default                     => .Text
+    }
+}
+
+/// Adds the value of a database, which is of the builder's type.
+private fn append(_ value: DataValue, to builder: inout ColumnBuilder) throws(ColumnError) {
+    match value {
+        case .Null                 => builder.appendNull()
+        case .Bool(let value)      => builder.append(value)
+        case .Int(let value)       => builder.append(value)
+        case .Float(let value)     => builder.append(value)
+        case .Decimal(let value)   => try builder.append(value)
+        case .Text(let value)      => builder.append(value)
+        case .Bytes(let value)     => builder.append(value[0...])
+        case .Uuid(let value)      => builder.append(value.toString())
+        case .Date(let value)      => try builder.append(value)
+        case .Time(let value)      => try builder.append(Duration.nanoseconds(value.nanosecondOfDay))
+        case .DateTime(let value)  => try builder.append(value)
+        case .Timestamp(let value) => try builder.append(value)
+        case .Interval(let value)  => try builder.append(value)
+        // What a later Sable may add.
+        default => builder.append(value.description())
+    }
+}
+
+/// The least type that holds a value that is no null, of those that a result has.
+private fn sqlType(of value: DataValue) -> DataType {
+    fn unit(_ nanoseconds: Int) -> TimeUnit => nanoseconds % 1000 == 0 ? .Microsecond : .Nanosecond
+
+    return match value {
+        case .Bool(_)              => .Bool
+        case .Int(_)               => .I64
+        case .Float(_)             => .F64
+        case .Decimal(let value)   => .Decimal(precision: 38, scale: value.scale)
+        case .Bytes(_)             => .Binary
+        case .Date(_)              => .Date
+        case .Time(let value)      => .Duration(unit: unit(value.nanosecondOfDay))
+        case .DateTime(let value)  => .Datetime(unit: unit(value.time.nanosecondOfDay), zone: none)
+        case .Timestamp(let value) => .Datetime(unit: unit(value.nanosecond), zone: "UTC")
+        case .Interval(let value)  => .Duration(unit: unit(value.totalNanoseconds))
+        default                    => .String
+    }
+}
+
+/// What holds the values of both, if each is the same in it; text does in any case.
+private fn widened(_ a: DataType, _ b: DataType) -> DataType {
+    if a == .Binary || b == .Binary {
+        return .Binary
+    }
+
+    return match (a, b) {
+        case (.Decimal(_, let scale), .Decimal(_, let other)) => .Decimal(precision: 38, scale: larger(scale, other))
+        case (.Decimal(_, _), .I64)                           => a
+        case (.I64, .Decimal(_, _))                           => b
+        default                                               => commonType(a, b) ?? .String
+    }
+}
+
+/// Whether values of the type may be what a database means by the other. A time may be
+/// text in one that has no times, but a number does not say what it counts; and a day
+/// of some has a time, which is not cut off.
+private fn mayBe(_ type: DataType, _ named: DataType) -> Bool {
+    if type == .String || type == .Date {
+        return isTime(named) || (named == .String && type == .Date)
+    }
+
+    return (isNumeric(type) && (isNumeric(named) || named == .Bool)) || (named == .String && type != .Binary)
+}
+
+/// The chunks as another type, none where a value is not the same in it.
+private fn exactly(_ chunks: ColumnChunk[>..], _ type: DataType) -> ColumnChunk[>..]? {
+    var made: ColumnChunk[>..] = []
+    for chunk in chunks {
+        if chunk.type == type {
+            made.append(chunk)
+            continue
+        }
+
+        if isText(type) || type == .Binary {
+            made.append(asText(chunk, type))
+            continue
+        }
+
+        guard let other = try? castChunk(CastSource { chunk: chunk, row: 0, type: type, orNull: false }) else {
+            return none
+        }
+
+        // A float of 32 bits is given as the nearest of 64, or by its shortest digits.
+        if !isText(chunk.type) && type != .F32 && chunk.type != .Date {
+            guard let back = try? castChunk(CastSource { chunk: other, row: 0, type: chunk.type, orNull: false }), back.data.elementsEqual(chunk.data) else {
+                return none
+            }
+        }
+
+        made.append(other)
+    }
+
+    return made
+}
+
+/// Any chunk as text, or as the bytes of it. Bytes that are no text are never made one.
+private fn asText(_ chunk: ColumnChunk, _ type: DataType) -> ColumnChunk {
+    if chunk.type == type || chunk.type == .Binary {
+        return chunk
+    }
+
+    let text = try! castChunk(CastSource { chunk: chunk, row: 0, type: .String, orNull: true })
+    return type == .Binary ? relabelled(text, .Binary) : text
+}
+
+/// Floats and Decimals without a fraction, so that a cast to the integer type cuts nothing off.
+private fn wholes(_ column: Column, _ type: DataType, _ orNull: Bool) throws(RowFailure) -> Column {
+    let whole = DataType.Decimal(precision: 38, scale: 0)
+    var chunks: ColumnChunk[>..] = []
+    for (at, chunk) in column.chunks.enumerated() {
+        let source = CastSource { chunk: chunk, row: column.starts[at], type: whole, orNull: orNull }
+        do {
+            if case .Decimal(_, let scale) = chunk.type {
+                let one = (10 as I128).pow(scale)
+                let values = chunk.values(as: I128.self)
+                chunks.append(try source.mapped(0 as I128) { values[$0] % one == 0 ? values[$0] / one : none })
+            } else {
+                let values = chunk.values(as: F64.self)
+                chunks.append(try source.mapped(0 as I128) { values[$0] == values[$0].truncated() ? I128.exactly(values[$0]) : none })
+            }
+        } catch {
+            throw source.with(chunk, type).failure(error.row - column.starts[at])
+        }
+    }
+
+    return Column(whole, ofChecked: chunks)
+}

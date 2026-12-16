@@ -20,7 +20,8 @@ statistics. Columns may hold Lists and Structs, one in the other too. All of it
 runs lazily as well: a `LazyFrame` makes the whole query one with less work
 before it runs, and runs it in parallel, some rows at a time. CSV, JSON, JSON
 Lines, Parquet, Arrow and xlsx are read and written. CSV, Parquet and Arrow are read
-lazily too, where a file may be larger than memory. What comes after is not there yet.
+lazily too, where a file may be larger than memory. The rows of a database's query make
+a frame as well. What comes after is not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -562,6 +563,32 @@ too; and columns without a name are `column_2` and so on, by their places.
 What a sheet would change without a word is an error: integers and Decimals past 2^53,
 days before 1900, and texts that are too long. Old `.xls` files, `.xlsb` and those with a
 password are not read, and there is no lazy scan: a sheet can only be read whole.
+
+## SQL
+
+```sable
+import DataFrame
+import Sable.Data
+
+let driver = TestDriver()
+driver.on("SELECT id, name FROM parts WHERE id > $1", columns: ["id", "name"], rows: [[.Int(7), .Text("bolt")], [.Int(8), .Null]])
+
+let connection = try! await Connection.open(driver, ConnectionString())
+let rows = try! await connection.query("SELECT id, name FROM parts WHERE id > $1", [.Int(6)])
+let parts = try! await DataFrame.readSql(rows)
+assert(parts.schema == (try! Schema([Field("id", .I64), Field("name", .String)])))
+```
+
+`readSql` makes a frame of a query's rows, by any driver of `Sable.Data`'s, whether a
+connection, a transaction or a prepared statement ran it. `TestDriver` is Sable's own, in
+memory. The types are what the database calls them, where that is certain and every value
+is the same in it: an `int4` is I32, a `numeric(10, 2)` a Decimal of 10 digits. Else they
+are what holds the values: so in SQLite, where a column may have anything in it, nothing is
+lost or refused. `SqlOptions.types` says otherwise. With a `SqlOptions.rowLimit` a result
+is read some rows at a time, and may be larger than memory.
+
+`Sable.Data` has a `Column` and a `Row` too. Where both are imported, its own are
+`Sable.Data.Column` and `Sable.Data.Row`. Frames are not written to databases.
 
 ## Lists and Structs
 
