@@ -93,7 +93,9 @@ fn fractionsAreCutOrRounded() throws {
     expect(try cast(fine, cents).toArray(of: Decimal.self) == [Decimal(112, scale: 2), Decimal(114, scale: 2), Decimal(-113, scale: 2)])
     expect(try cast(fine, .I8).toArray(of: I8.self) == [1, 1, -1])
     expect(try cast(Column(["1.125", "1.1350001", "-7", "+3.5", "1.", ".5", "1e3", "", "1.-2", "99999"]), cents, orNull: true).toArray(of: Decimal.self)
-        == [Decimal(112, scale: 2), Decimal(114, scale: 2), Decimal(-7), Decimal(35, scale: 1), none, none, none, none, none, none])
+        == [Decimal(112, scale: 2), Decimal(114, scale: 2), Decimal(-7), Decimal(35, scale: 1), none, none, Decimal(1000), none, none, none])
+    expect(try cast(Column(["-15.5E-1", "1e+2", "1e", "e3", "1e2.5", "1e4", "0e99999999", "7e99999999", "7e-99999999"]), cents, orNull: true).toArray(of: Decimal.self)
+        == [Decimal(-155, scale: 2), Decimal(100), none, none, none, none, Decimal(0), none, Decimal(0)])
 }
 
 @test

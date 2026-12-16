@@ -1,0 +1,15 @@
+module DataFrame
+
+/// How a column's values are written as JSON.
+enum JsonCellKind {
+    Integer
+    Unsigned
+    Single
+    Float
+    Decimal
+    Bool
+    Text
+    Binary
+    List
+    Struct
+}

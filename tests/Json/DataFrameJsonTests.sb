@@ -1,0 +1,365 @@
+module DataFrameJsonTests
+
+import DataFrame
+import Sable.IO
+import Sable.Testing
+import Sable.Time
+
+fn error(_ body: () throws(FrameError) -> Void) -> String {
+    do {
+        try body()
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+/// The types and values as text, every digit of a float.
+fn written(_ frame: DataFrame) -> String {
+    var text = "\(frame.rowCount) rows of \(frame.schema)\n"
+    for column in frame.columns where column.type == .F64 {
+        text += "\(column.name): \(column.toArray(of: F64.self))\n"
+    }
+
+    return text + frame.table(TableFormat { width: none, rows: 10_000, valueWidth: 400 })
+}
+
+fn texts(_ frame: DataFrame, _ at: Int) -> String?[>..] => frame.columns[at].toArray(of: String.self)
+
+fn options(_ change: (inout JsonOptions) -> Void) -> JsonOptions {
+    var options = JsonOptions()
+    change(&options)
+    return options
+}
+
+/// The type inferred for a column of the values.
+fn inferred(_ values: String, _ change: (inout JsonOptions) -> Void = { _ in }) -> DataType {
+    let rows = values.split(separator: ';').map { "{\"a\":\($0)}" }
+    let frame = try! DataFrame.parseJsonLines(rows.joined(separator: "\n"), options(change))
+    expect(written(try! DataFrame.parseJson("[\(rows.joined(separator: ",\n"))]", options(change))) == written(frame))
+    return frame.schema.type(of: "a")!
+}
+
+/// Runs the body with the path of a file, and removes it.
+fn withFile(_ name: String, _ body: (String) throws -> Void) throws {
+    let directory = try Temp.directory()
+    defer {
+        try! directory.remove()
+    }
+
+    try body("\(directory.path.appending(name))")
+}
+
+@test
+fn typesAreInferred() {
+    expect(inferred("true;null;false") == .Bool)
+    expect(inferred("1;-9223372036854775808;9223372036854775807") == .I64)
+    expect(inferred("1;18446744073709551615") == .U64)
+    expect(inferred("-1;18446744073709551615") == .Decimal(precision: 38, scale: 0))
+    expect(inferred("99999999999999999999999999999999999999") == .Decimal(precision: 38, scale: 0))
+    expect(inferred("-100000000000000000000000000000000000000") == .String)
+    expect(inferred("1;1.5") == .F64 && inferred("1e3") == .F64 && inferred("18446744073709551616;0.5") == .F64)
+    expect(inferred("\"x\";\"1\"") == .String)
+    expect(inferred("null;null") == .String)
+    expect(inferred("1;\"x\"") == .String && inferred("true;1") == .String && inferred("[1];1") == .String && inferred("{};{}") == .String)
+    expect(inferred("[1,null];[];[2.5]") == .List(.F64))
+    expect(inferred("[];null") == .List(.String))
+    expect(inferred("[[1],[\"x\"]]") == .List(.List(.String)))
+    expect(inferred("{\"x\":1};{\"y\":[{\"z\":true}]};{\"y\":null,\"x\":2}")
+        == .Struct([Field("x", .I64), Field("y", .List(.Struct([Field("z", .Bool)])))]))
+}
+
+@test
+fn timesAreInferredWhenAsked() {
+    expect(inferred("\"2024-01-02\"") == .String)
+    let asked = { (options: inout JsonOptions) in options.infersTimes = true }
+    expect(inferred("\"2024-01-02\";null", asked) == .Date)
+    expect(inferred("\"2024-01-02T03:04:05\";\"2024-01-02T03:04:05.25\"", asked) == .Datetime(unit: .Microsecond, zone: none))
+    expect(inferred("[\"2024-01-02T03:04:05Z\"]", asked) == .List(.Datetime(unit: .Microsecond, zone: "UTC")))
+    expect(inferred("\"2024-01-02\";\"x\"", asked) == .String)
+}
+
+@test
+fn valuesAreExact() throws {
+    let text = """
+    {"i": 9223372036854775807, "u": 18446744073709551615, "d": 12345678901234567890123456789012345678, "f": 0.1}
+    {"i": -9223372036854775808, "u": 0, "d": -1, "f": -0.0}
+    """
+    let frame = try DataFrame.parseJsonLines(text)
+    expect(frame.columns[0].toArray(of: I64.self) == [I64.max, I64.min])
+    expect(frame.columns[1].toArray(of: U64.self) == [U64.max, 0])
+    expect(frame.columns[2].column.chunks[0].values(as: I128.self)[0] == 12345678901234567890123456789012345678)
+    expect(try frame.toJsonLines() == text.replacing(" ", with: "") + "\n")
+
+    // A Decimal from its digits, not by way of a float.
+    let decimals = options { $0.types = ["a": .Decimal(precision: 38, scale: 20)] }
+    let exact = try DataFrame.parseJson("[{\"a\":123456789012345678.12345678901234567890},{\"a\":\"0.1\"},{\"a\":1.5e3},{\"a\":25E-1},{\"a\":0e999999999},{\"a\":1e-999999999}]", decimals)
+    expect(texts(try exact.select([col("a").cast(to: .String)]), 0) == [
+        "123456789012345678.12345678901234567890", "0.10000000000000000000", "1500.00000000000000000000", "2.50000000000000000000",
+        "0.00000000000000000000", "0.00000000000000000000",
+    ])
+    expect(error { _ = try DataFrame.parseJson("[{\"a\":1e999999999}]", decimals) } == "column 'a', row 0: '1e999999999' does not make Decimal(38, 20), on line 1 of JSON")
+}
+
+@test
+fn mixedValuesAreKeptAsTheyAreWritten() throws {
+    let frame = try DataFrame.parseJson(#"[{"a": "x\n"}, {"a": 1.50}, {"a": {"b" : [1, "]"]}}, {"a": [ ]}, {"a": true}, {"a": null}, {"a": "null"}]"#)
+    expect(texts(frame, 0) == ["x\n", "1.50", #"{"b" : [1, "]"]}"#, "[ ]", "true", none, "null"])
+}
+
+@test
+fn keysMayBeLackingAndInAnyOrder() throws {
+    let text = "{\"a\":1,\"b\":\"x\"}\n{\"b\":\"y\",\"a\":2}\n{\"c\":true}\n{}\n"
+    let frame = try DataFrame.parseJsonLines(text)
+    expect(frame.schema.names == ["a", "b", "c"] && frame.rowCount == 4)
+    expect(frame.columns[0].toArray(of: Int.self) == [1, 2, none, none])
+    expect(texts(frame, 1) == ["x", "y", none, none])
+    expect(frame.columns[2].toArray(of: Bool.self) == [none, none, true, none])
+
+    // A key written with escapes is the same key.
+    expect(try DataFrame.parseJson("[{\"\\u0061\":1},{\"a\":2}]").columns[0].toArray(of: Int.self) == [1, 2])
+    expect(try DataFrame.parseJson("[{},{}]").rowCount == 2)
+    expect(try DataFrame.parseJson("[]").schema.count == 0)
+    expect(try DataFrame.parseJsonLines("\u{FEFF}\r\n \n{\"a\":1}\r\n\n").columns[0].toArray(of: Int.self) == [1])
+    expect(try DataFrame.parseJsonLines("").rowCount == 0)
+    expect(try DataFrame.parseJson("\u{FEFF} [ {\"a\":1} ] ").rowCount == 1)
+}
+
+@test
+fn aSchemaIsGiven() throws {
+    let schema = try Schema([Field("b", .I8), Field("a", .Struct([Field("x", .F32)])), Field("c", .Date)])
+    let given = options { $0.schema = schema }
+    let frame = try DataFrame.parseJson("[{\"a\":{\"x\":0.1,\"z\":1},\"b\":5,\"other\":[{}]},{\"c\":\"2024-01-02\",\"a\":null}]", given)
+    expect(frame.schema == schema)
+    expect(frame.columns[0].toArray(of: I8.self) == [5, none])
+    expect(frame.columns[1].nullCount == 1)
+    expect(try frame.toJson() == "[{\"b\":5,\"a\":{\"x\":0.1},\"c\":null},{\"b\":null,\"a\":null,\"c\":\"2024-01-02\"}]")
+    expect(try DataFrame.parseJson("[]", given).schema == schema)
+
+    expect(error { _ = try DataFrame.parseJson("[{\"b\":300}]", given) } == "column 'b', row 0: '300' does not make I8, on line 1 of JSON")
+    expect(error { _ = try DataFrame.parseJson("[{\"b\":1.0}]", given) } == "column 'b', row 0: '1.0' does not make I8, on line 1 of JSON")
+    expect(error { _ = try DataFrame.parseJson("[{\"a\":{\"x\":1e39}}]", given) } == "column 'a', row 0: in \"x\", '1e39' does not make F32, on line 1 of JSON")
+    expect(error { _ = try DataFrame.parseJson("[{\"a\":[]}]", given) } == "column 'a', row 0: an array does not make Struct(x: F32), on line 1 of JSON")
+    expect(error { _ = try DataFrame.parseJson("[{\"c\":true}]", given) } == "column 'c', row 0: 'true' does not make Date, on line 1 of JSON")
+    expect(error { _ = try DataFrame.parseJson("[{\"b\":{}}]", given) } == "column 'b', row 0: an object does not make I8, on line 1 of JSON")
+    expect(error { _ = try DataFrame.parseJson("[{\"a\":1}]", options { $0.types = ["b": .I8] }) } == "there is no column 'b': there is only 'a'")
+}
+
+@test
+fn textsMakeNumbersWhereTheTypeIsGiven() throws {
+    // Many write integers past a float's 53 bits so.
+    let given = options { $0.types = ["i": .I64, "u": .U64, "f": .F64] }
+    let frame = try DataFrame.parseJson("[{\"i\":\"9223372036854775807\",\"u\":\"18446744073709551615\",\"f\":\"NaN\"},{\"i\":1,\"u\":2,\"f\":\"-Infinity\"}]", given)
+    expect(frame.columns[0].toArray(of: I64.self) == [I64.max, 1] && frame.columns[1].toArray(of: U64.self) == [U64.max, 2])
+    expect(frame.columns[2].value(at: 0, as: F64.self)!.isNaN && frame.columns[2].value(at: 1, as: F64.self) == -F64.infinity)
+}
+
+@test
+fn typesComeFromTheFirstRows() throws {
+    let text = "{\"a\":1}\n{\"a\":2}\n\n{\"a\":2.5}\n"
+    let few = options { $0.inferredRows = 2 }
+    expect(error { _ = try DataFrame.parseJsonLines(text, few) }
+        == "column 'a', row 2: '2.5' does not make I64, on line 4 of JSON Lines; the type is inferred from the first 2 rows, and may be given")
+    expect(try DataFrame.parseJsonLines(text, options { $0.inferredRows = none }).schema.type(of: "a") == .F64)
+    expect(try DataFrame.parseJsonLines(text, options {
+        $0.inferredRows = 2;
+        $0.types = ["a": .F64]
+    }).columns[0].toArray(of: F64.self) == [1, 2, 2.5])
+
+    // No value is lost of a key that comes late, within a Struct too.
+    expect(error { _ = try DataFrame.parseJson("[{\"a\":1},{\"a\":1},\n{\"b\":1}]", few) }
+        == "cannot read JSON: line 2: the key \"b\" is in none of the first 2 rows, which the columns are inferred from")
+    expect(error { _ = try DataFrame.parseJson("[{\"a\":{\"x\":1}},{},\n{\"a\":{\"y\":1}}]", few) }
+        .hasPrefix("column 'a', row 2: the key \"y\" is in none of the first 2 rows, which the columns are inferred from, on line 2 of JSON"))
+    expect(error { _ = try DataFrame.parseJson("[{\"a\":1}]", options { $0.inferredRows = 0 }) }.hasPrefix("cannot read JSON: line 1: the key \"a\" is in none"))
+}
+
+@test
+fn valuesThatAreWrongAreNullsWhenAsked() throws {
+    let schema = try Schema([
+        Field("a", .I64), Field("b", .F64), Field("c", .Date), Field("d", .Bool), Field("e", .List(.I8)), Field("f", .Binary),
+    ])
+    let text = """
+    {"a":1,"b":2,"c":"2024-01-02","d":true,"e":[1,2],"f":"aGk="}
+    {"a":1.5,"b":1e999,"c":"x","d":1,"e":[1,"x",{"y":[]},300],"f":"!"}
+    {"a":[1,{"a":2}],"b":"x","c":5,"d":"yes","e":{"a":[1]},"f":[]}
+    """
+    let frame = try DataFrame.parseJsonLines(text, options {
+        $0.schema = schema;
+        $0.invalidAsNull = true
+    })
+
+    expect(try frame.toJsonLines() == """
+    {"a":1,"b":2.0,"c":"2024-01-02","d":true,"e":[1,2],"f":"aGk="}
+    {"a":null,"b":null,"c":null,"d":null,"e":[1,null,null,null],"f":null}
+    {"a":null,"b":null,"c":null,"d":null,"e":null,"f":null}
+
+    """)
+    expect(error { _ = try DataFrame.parseJsonLines(text, options { $0.schema = schema }) } == "column 'a', row 1: '1.5' does not make I64, on line 2 of JSON Lines")
+    // Of several the first is told of, whatever is wrong with it.
+    let times = options { $0.schema = try! Schema([Field("a", .Date), Field("b", .I8)]) }
+    expect(error { _ = try DataFrame.parseJson("[{\"a\":\"x\"},{\"a\":[]}]", times) }.hasPrefix("column 'a', row 0: 'x' does not make Date"))
+    expect(error { _ = try DataFrame.parseJson("[{\"b\":300},{\"b\":[]}]", times) }.hasPrefix("column 'b', row 0: '300' does not make I8"))
+    // In a list, the row is that of the list.
+    let lists = options { $0.types = ["a": .List(.List(.I8))] }
+    expect(error { _ = try DataFrame.parseJson("[{\"a\":[]},{\"a\":[[1,2],[3]]},\n{\"a\":[[],[4,300]]}]", lists) } == "column 'a', row 2: '300' does not make I8, on line 2 of JSON")
+}
+
+@test
+fn whatIsNoJsonIsRefusedWithItsLine() {
+    fn array(_ text: String) -> String => error { _ = try DataFrame.parseJson(text) }
+    fn lines(_ text: String) -> String => error { _ = try DataFrame.parseJsonLines(text) }
+
+    expect(array("") == "cannot read JSON: line 1, column 1: the text ends where a value was expected")
+    expect(array("{\"a\":1}") == "cannot read JSON: line 1, column 1: found '{' where an array of rows was expected")
+    expect(array("[1]") == "cannot read JSON: line 1, column 2: found '1' where a row, which is an object, was expected")
+    expect(array("[\n\"x\"]") == "cannot read JSON: line 2, column 1: found '\"' where a row, which is an object, was expected")
+    expect(array("[{\"a\":1},\n{\"a\":}]") == "cannot read JSON: line 2, column 6: found '}' where a value was expected")
+    expect(array("[{\"a\":1}") == "cannot read JSON: line 1, column 9: the text ends where ',' or ']' was expected")
+    expect(array("[{\"a\":1}] 2") == "cannot read JSON: line 1, column 11: text after the value")
+    expect(array("[{\"a\":1},{\"a\":1,\"a\":1}]") == "cannot read JSON: line 1: the key \"a\" is there twice")
+    expect(lines("{\"a\":1}\n\n[1]\n") == "cannot read JSON Lines: line 3, column 1: found '[' where a row, which is an object, was expected")
+    expect(lines("{\"a\":1}\n{\"a\":1} {}\n").hasPrefix("cannot read JSON Lines: line 2, column 9: "))
+    expect(lines("{\"a\":1}\n{\"a\":\n1}\n") == "cannot read JSON Lines: line 2, column 6: the text ends where a value was expected")
+    expect(error { _ = try DataFrame.parseJsonLines(bytes: [0x7B, 0x22, 0xFF, 0x22, 0x3A, 0x31, 0x7D]) }.hasPrefix("cannot read JSON Lines: line 1, column 3: "))
+}
+
+/// Of every type, nested ones too, with nulls at every level.
+fn everything() throws -> DataFrame {
+    let numbers = try DataFrame([Series("n", [0, 1, none, -3, 250])])
+    var columns: Expr[>..] = []
+    let small = when(col("n") > 100, then: 7, otherwise: col("n"))
+    for type in [DataType.I8, .I16, .I32, .I64, .F32, .F64, .Bool, .Decimal(precision: 38, scale: 3), .Date, .Duration(unit: .Millisecond)] {
+        columns.append(small.cast(to: type).renamed("\(type)"))
+    }
+
+    for type in [DataType.U8, .U16, .U32, .U64] {
+        columns.append(when(small < 0, then: 9, otherwise: small).cast(to: type).renamed("\(type)"))
+    }
+
+    for unit in [TimeUnit.Second, .Millisecond, .Microsecond, .Nanosecond] {
+        for zone in [none, "UTC", "Europe/Prague"] as String?[>..] {
+            let type = DataType.Datetime(unit: unit, zone: zone)
+            columns.append((col("n") * 1_234_567_891).cast(to: type).renamed("\(type)"))
+        }
+    }
+
+    let frame = try numbers.select(columns)
+    let floats: F64?[>..] = [0.1, -0.0, F64.nan, none, -F64.infinity]
+    let singles: F32?[>..] = [0.1, F32.infinity, 3.4e38, none, 1e-30]
+    let words: String?[>..] = ["", none, "a,\"b\"\r\n\\c", "\u{1}\u{7F}", "#日本"]
+    var bytes = ColumnBuilder(.Binary)
+    for part in [[0xFF, 0], [], [1], [2, 3, 4], [5]] as U8[>..][>..] {
+        bytes.append(part as U8[:])
+    }
+
+    let others = try DataFrame([
+        Series("floats", floats), Series("singles", singles), Series("a \"key\"", words), Series("kinds", words, type: .Categorical),
+        Series("bytes", Column(bytes.finish())),
+    ])
+    let all = try DataFrame.concatenated([frame, others], kind: .Horizontal)
+    let nested = try DataFrame.parseJson(#"[{"l":[1,null],"s":{"x":[{"y":"a"},null],"z":1}},{"l":[],"s":null},{"l":null,"s":{"x":null,"z":null}},{},{"l":[3],"s":{"x":[]}}]"#)
+    return try DataFrame.concatenated([all, nested], kind: .Horizontal)
+}
+
+@test
+fn framesRoundTrip() throws {
+    let frame = try everything()
+    let given = options { $0.schema = frame.schema }
+    expect(written(try DataFrame.parseJson(frame.toJson(), given)) == written(frame))
+    expect(written(try DataFrame.parseJsonLines(frame.toJsonLines(), given)) == written(frame))
+    // Of a part of it, whose lists do not begin where their values do.
+    let part = frame.sliced(1..<5)
+    expect(written(try DataFrame.parseJson(part.toJson(), given)) == written(part))
+
+    let rows = try DataFrame.parseJson("[{},{}]")
+    expect(try rows.toJson() == "[{},{}]" && rows.toJsonLines() == "{}\n{}\n")
+    expect(try DataFrame([]).toJson() == "[]" && DataFrame([]).toJsonLines() == "")
+}
+
+@test
+fn filesAreReadAndWritten() throws {
+    let frame = try everything()
+    let given = options { $0.schema = frame.schema }
+    try withFile("round.json") { path in
+        try frame.writeJson(to: path)
+        expect(written(try DataFrame.readJson(path, given)) == written(frame))
+        // Over what was there, however long.
+        try frame.writeJsonLines(to: path)
+        try frame.head(1).writeJsonLines(to: path)
+        expect(written(try DataFrame.readJsonLines(path, given)) == written(frame.head(1)))
+        try File.write(path, "")
+        expect(try DataFrame.readJsonLines(path).rowCount == 0)
+    }
+
+    expect(error { _ = try DataFrame.readJson("no/such/a.json") }.hasPrefix("cannot read no/such/a.json: "))
+    expect(error { try frame.writeJson(to: "no/such/a.json") }.hasPrefix("cannot write no/such/a.json: "))
+
+    // More rows than are written at once.
+    let long = try DataFrame([Series("n", (0..<40_000).map { $0 })])
+    expect(try DataFrame.parseJson(long.toJson()).columns[0].toArray(of: Int.self).enumerated().allSatisfy { $0.1 == $0.0 })
+    expect(try DataFrame.parseJsonLines(long.toJsonLines()).columns[0].toArray(of: Int.self).enumerated().allSatisfy { $0.1 == $0.0 })
+}
+
+@test
+fn whatHasNoTextIsNotWritten() throws {
+    let far = try DataFrame([Series("n", [0, 1, Int.max])]).select([col("n").cast(to: .Duration(unit: .Second)).renamed("far")])
+    expect(error { _ = try far.toJson() }.hasPrefix("column 'far', row 2: "))
+    let groups = try DataFrame([Series("at", [0, 0, 1])])
+    let lists = try DataFrame.concatenated([groups, far], kind: .Horizontal).grouped(by: [col("at")]).aggregated([col("far").list()])
+    expect(error { _ = try lists.toJson() }.hasPrefix("column 'far', row 1: "))
+}
+
+@test
+fn threadsAndPiecesChangeNothing() {
+    forAll(Gen<Int>.number(in: 0...1_000_000)) { (seed: Int) in
+        var random = SeededRandomNumberGenerator(seed: U64(seed))
+        fn value(_ depth: Int) -> String {
+            let parts: String[>..] = ["1", "-7", "2.5", "\"x\\n\\\"\"", "\"日\"", "null", "true", "18446744073709551615", "\"2024-01-02\"", " [ ] ", "{}"]
+            let at = Int.random(in: 0..<(depth == 0 ? parts.count : parts.count + 4), using: &random)
+            if at < parts.count {
+                return parts[at]
+            }
+
+            let inner = (0..<Int.random(in: 0...2, using: &random)).map { _ in value(depth - 1) }
+            return at % 2 == 0 ? "[\(inner.joined(separator: ", "))]" : "{\(inner.enumerated().map { "\"k\($0.0)\": \($0.1)" }.joined(separator: ","))}"
+        }
+
+        var lines: String[>..] = []
+        for _ in 0..<Int.random(in: 0...25, using: &random) {
+            let keys = ["a", "b", "c"].filter { _ in Bool.random(using: &random) }
+            lines.append("{\(keys.map { "\"\($0)\":\(value(2))" }.joined(separator: " , "))}")
+        }
+
+        // Some of them no rows, for the errors to be compared.
+        if Int.random(in: 0..<4, using: &random) == 0 {
+            lines.insert(["{\"a\":1", "[]", "{\"a\":1,\"a\":2}", "{} {}", "{\"b\":\"x}"][Int.random(in: 0..<5, using: &random)], at: Int.random(in: 0...lines.count, using: &random))
+        }
+
+        let text = lines.joined(separator: "\n\n")
+        fn read(_ size: Int, _ degree: Int, _ rows: Int?) -> String {
+            do {
+                return written(try DataFrame.parseJsonLines(text, options {
+                    $0.inferredRows = rows;
+                    $0.pieceSize = size;
+                    $0.degree = degree
+                }))
+            } catch {
+                return error.description()
+            }
+        }
+
+        let whole = read(1 << 20, 1, none)
+        for size in [1, 7, 60, 1 << 20] {
+            expect(read(size, 4, none) == whole, "\(size) \(text)")
+        }
+
+        expect(read(30, 4, 3) == read(1 << 20, 1, 3) || text.isEmpty, text)
+        if let frame = try? DataFrame.parseJsonLines(text) {
+            expect(written(try! DataFrame.parseJson("[\(lines.joined(separator: ","))]")) == written(frame))
+            let given = options { $0.schema = frame.schema }
+            expect(written(try! DataFrame.parseJsonLines(frame.toJsonLines(), given)) == written(frame))
+            expect(written(try! DataFrame.parseJson(frame.toJson(), given)) == written(frame))
+        }
+    }
+}

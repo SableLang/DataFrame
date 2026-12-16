@@ -161,7 +161,11 @@ public struct ColumnChunk {
     /// values, and where the chunk's type is not read as a T
     /// (`T.isStored(in:)`).
     public fn value<T: ColumnElement>(at index: Int, as type: T.Type) -> T? {
-        precondition(T.isStored(in: self.type), "a column of \(self.type) is not read as \(T.self)")
+        // As in `values`.
+        if !T.isStored(in: self.type) {
+            preconditionFailure("a column of \(self.type) is not read as \(T.self)")
+        }
+
         return self.isNull(at: index) ? none : T.load(from: self, at: index)
     }
 
@@ -177,7 +181,12 @@ public struct ColumnChunk {
     /// assert(chunk.values(as: I64.self) == [2000])
     /// ```
     public fn values<T: FixedWidthElement>(as type: T.Type) -> T[:] {
-        precondition(T.physicalType == self.type.physical, "a column of \(self.type) is not laid out as \(T.self)")
+        // The message of a precondition would hold a copy of the chunk, made at every
+        // call (Rikarin/Sable#1108, to undo in #40).
+        if T.physicalType != self.type.physical {
+            preconditionFailure("a column of \(self.type) is not laid out as \(T.self)")
+        }
+
         return data.reinterpreted(as: T.self)
     }
 

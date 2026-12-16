@@ -1,0 +1,126 @@
+module DataFrame
+
+import Sable.Serialize.Json
+
+/// A chunk's values, to be written as JSON.
+struct JsonCells {
+    private let kind: JsonCellKind
+
+    /// The chunk, or what it is cast to to be written.
+    private let chunk: ColumnChunk
+    private let children: JsonCells[>..]
+    private let names: String[>..]
+
+    // Of a List, the place in its child of the first of its values that are here.
+    private let start: Int
+
+    /// Throws for a value that has no text.
+    init(_ chunk: ColumnChunk) throws(RowFailure) {
+        var made = chunk
+        var children: JsonCells[>..] = []
+        var names: String[>..] = []
+        var start = 0
+        match chunk.type {
+            case .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 => {
+                kind = .Integer
+                made = try castChunk(CastSource { chunk: chunk, row: 0, type: .I64, orNull: false })
+            }
+            case .U64           => kind = .Unsigned
+            case .F32           => kind = .Single
+            case .F64           => kind = .Float
+            case .Bool          => kind = .Bool
+            case .Binary        => kind = .Binary
+            case .Decimal(_, _) => kind = .Decimal
+            case .List(_) => {
+                kind = .List
+                start = Int(chunk.offsets[0])
+                let ends = chunk.offsets[1...]
+                do {
+                    children.append(try JsonCells(chunk.children[0].sliced(start..<Int(chunk.offsets[chunk.count]))))
+                } catch {
+                    let place = I64(start + error.row)
+                    throw RowFailure { row: ends.firstIndex { $0 > place }!, reason: error.reason }
+                }
+            }
+            case .Struct(let fields) => {
+                kind = .Struct
+                names = fields.map { $0.name }
+                for at in 0..<fields.count {
+                    // Null where the Struct is, so that what is there is no error.
+                    children.append(try JsonCells(chunk.field(at: at)))
+                }
+            }
+            default => {
+                kind = .Text
+                made = try castChunk(CastSource { chunk: chunk, row: 0, type: .String, orNull: false })
+            }
+        }
+
+        self.chunk = made
+        self.children = children
+        self.names = names
+        self.start = start
+    }
+
+    /// Writes the value at the index.
+    fn write(_ at: Int, to writer: inout JsonWriter) {
+        if let validity = chunk.validity, !validity[at] {
+            writer.writeNull()
+            return
+        }
+
+        match kind {
+            case .Integer  => writer.writeInt(Int(chunk.values(as: I64.self)[at]))
+            case .Unsigned => writer.writeUInt(chunk.values(as: U64.self)[at])
+            case .Single => {
+                // By itself: as an F64 it has more digits.
+                let value = chunk.values(as: F32.self)[at]
+                if value.isFinite {
+                    writer.writeRaw("\(value)")
+                } else {
+                    writer.writeString(nonFiniteText(value.wideValue))
+                }
+            }
+            case .Float => {
+                let value = chunk.values(as: F64.self)[at]
+                if value.isFinite {
+                    try! writer.writeFloat(value)
+                } else {
+                    writer.writeString(nonFiniteText(value))
+                }
+            }
+            case .Decimal => {
+                guard case .Decimal(_, let scale) = chunk.type else {
+                    return
+                }
+
+                writer.writeRaw(decimalText(chunk.values(as: I128.self)[at], scale: scale, places: scale))
+            }
+            case .Bool   => writer.writeBool(chunk.bits[at])
+            case .Text   => writer.writeString(utf8: U8[:].load(from: chunk, at: at))
+            case .Binary => writer.writeBase64(U8[:].load(from: chunk, at: at))
+            case .List => {
+                writer.writeBeginArray()
+                for place in chunk.run(at: at) {
+                    children[0].write(place - start, to: &writer)
+                }
+
+                writer.writeEndArray()
+            }
+            case .Struct => {
+                writer.writeBeginObject()
+                for place in 0..<children.count {
+                    writer.writeKey(names[place])
+                    children[place].write(at, to: &writer)
+                }
+
+                writer.writeEndObject()
+            }
+        }
+    }
+}
+
+/// What Protocol Buffers' JSON has for a float that JSON has no number for.
+private fn nonFiniteText(_ value: F64) -> String {
+    return value.isNaN ? "NaN" : value < 0 ? "-Infinity" : "Infinity"
+}

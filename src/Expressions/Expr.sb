@@ -95,7 +95,8 @@ public struct Expr {
     ///   to even for a float or a Decimal. Bool is 1 or 0, and any number but
     ///   zero is true.
     /// - Text: everything is written as and read from text as Sable does it,
-    ///   dates and times in ISO 8601; Binary is its UTF-8.
+    ///   dates and times in ISO 8601; Binary is its UTF-8. A number may have an
+    ///   exponent where it is no integer.
     /// - Times: to a coarser unit or a Date they are rounded down, a Duration
     ///   toward zero. A Datetime without a zone becomes a Date and back. A
     ///   Date's days and the others' counts of their unit are read as and made

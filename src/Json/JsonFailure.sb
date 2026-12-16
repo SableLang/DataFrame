@@ -1,0 +1,13 @@
+module DataFrame
+
+/// Why a piece of JSON makes no rows. Lines are counted in the piece, from 1.
+union JsonFailure: Error {
+    /// The text is not JSON, or not rows.
+    Syntax(line: Int, column: Int, reason: String)
+
+    /// A row has a key that it may not have.
+    Key(line: Int, reason: String)
+
+    /// A value does not make the type of the column.
+    Value(column: Int, row: Int, line: Int, reason: String)
+}

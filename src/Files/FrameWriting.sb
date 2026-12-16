@@ -1,0 +1,54 @@
+module DataFrame
+
+import Sable.IO
+import Sable.Text
+
+/// A frame being written as text, some of it at a time.
+protocol FrameWriting {
+    /// The bytes that come next, one part after another; none at the end.
+    mutating fn next() throws(FrameError) -> U8[>..][>..]
+}
+
+extension FrameWriting {
+    /// Writes all of it to a file, over what is there.
+    mutating fn write(to path: FilePath) throws(FrameError) {
+        // What cannot be written is found before the file is touched, if it is
+        // among the first rows.
+        var parts = try self.next()
+        let file = try onDisk(path) { () throws(IoError) in try File.open(path, options: .writing) }
+        while !parts.isEmpty {
+            for part in parts {
+                try onDisk(path) { () throws(IoError) in try file.write(part) }
+            }
+
+            parts = try self.next()
+        }
+    }
+
+    /// All of it.
+    mutating fn text() throws(FrameError) -> String {
+        var text: U8[>..] = []
+        while true {
+            let parts = try self.next()
+            if parts.isEmpty {
+                break
+            }
+
+            for part in parts {
+                text.append(contentsOf: part)
+            }
+        }
+
+        // Texts, and what is put around them, are UTF-8.
+        return try! .fromUtf8(text)
+    }
+}
+
+/// What the body gives, its error that the file could not be written.
+private fn onDisk<T>(_ path: FilePath, _ body: () throws(IoError) -> T) throws(FrameError) -> T {
+    do {
+        return try body()
+    } catch {
+        throw .Unwritable(path: "\(path)", reason: error.description())
+    }
+}

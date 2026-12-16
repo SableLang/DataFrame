@@ -100,10 +100,20 @@ fn rescaled(_ coefficient: I128, from scale: Int, to other: Int, precision: Int)
 /// for a text of something else and a number past the precision.
 fn parsedDecimal(_ text: String, scale: Int, precision: Int) -> I128? {
     var digits = text
+    var exponent = 0
+    if let mark = text.indexOf(character: 'e') ?? text.indexOf(character: 'E') {
+        guard let power = try? Int.parse(text.slice(from: mark + 1, to: text.count)) else {
+            return none
+        }
+
+        digits = text.slice(from: 0, to: mark)
+        exponent = power
+    }
+
     var places = 0
-    if let point = text.indexOf(character: '.') {
-        let whole = text.slice(from: 0, to: point)
-        let fraction = text.slice(from: point + 1, to: text.count)
+    if let point = digits.indexOf(character: '.') {
+        let whole = digits.slice(from: 0, to: point)
+        let fraction = digits.slice(from: point + 1, to: digits.count)
         if whole.isEmpty || fraction.isEmpty || !isDigits(fraction) {
             return none
         }
@@ -116,9 +126,18 @@ fn parsedDecimal(_ text: String, scale: Int, precision: Int) -> I128? {
         return none
     }
 
+    // No power of ten is made that no Decimal has room for.
+    if coefficient.sign == 0 || exponent < -(digits.count + 40) {
+        return 0
+    }
+
+    if exponent > places + 40 {
+        return none
+    }
+
     // Through a quotient, as a long text's digits may be past an I128.
-    let up = BigInt(10).pow(scale)
-    let down = BigInt(10).pow(places)
+    let up = BigInt(10).pow(scale + larger(exponent - places, 0))
+    let down = BigInt(10).pow(larger(places - exponent, 0))
     let (whole, rest) = (coefficient * up).divRem(down)
     let twice = rest.magnitude + rest.magnitude
     let isUp = down < twice || (twice == down && whole.isOdd)

@@ -1,0 +1,169 @@
+module DataFrame
+
+import Sable.Serialize.Json
+
+/// What the values of a column, or within one, are, as far as they were seen.
+struct JsonInference {
+    private let infersTimes: Bool
+    private var hasBool: Bool = false
+    private var hasText: Bool = false
+    private var hasList: Bool = false
+    private var hasObject: Bool = false
+
+    // Of numbers: with a fraction or an exponent, without, and of those without
+    // what is past which type.
+    private var hasFraction: Bool = false
+    private var hasInteger: Bool = false
+    private var hasNegative: Bool = false
+    private var isPastI64: Bool = false
+    private var isPastU64: Bool = false
+    private var isPastDecimal: Bool = false
+
+    // What every text makes.
+    private var times: DataType[>..]
+
+    // Of the lists' values, if there are lists.
+    private var elements: JsonInference[>..] = []
+
+    // Of the objects' keys, as they were first seen.
+    private var names: String[>..] = []
+    private var fields: JsonInference[>..] = []
+    private var places: Dictionary<String, Int> = [:]
+
+    init(infersTimes: Bool) {
+        self.infersTimes = infersTimes
+        times = infersTimes ? [.Date, .Datetime(unit: .Microsecond, zone: none), .Datetime(unit: .Microsecond, zone: "UTC")] : []
+    }
+
+    /// Takes the value whose first token the reader is at into account, and goes
+    /// to its last.
+    mutating fn look(_ reader: inout JsonReader) throws(JsonError) {
+        match reader.token! {
+            case .True | .False => hasBool = true
+            case .Number        => self.lookAtNumber(reader.rawValue)
+            case .String => {
+                hasText = true
+                if !times.isEmpty {
+                    let text = Column([try reader.string()]).chunks[0]
+                    times = times.filter { (try? castChunk(CastSource { chunk: text, row: 0, type: $0, orNull: false })) != none }
+                }
+            }
+            case .BeginArray => {
+                hasList = true
+                if elements.isEmpty {
+                    elements.append(JsonInference(infersTimes: infersTimes))
+                }
+
+                while try reader.next() != .EndArray {
+                    try elements[0].look(&reader)
+                }
+            }
+            case .BeginObject => {
+                hasObject = true
+                var expected = 0
+                while try reader.next() == .Key {
+                    if expected >= names.count || !reader.valueEquals(names[expected]) {
+                        expected = self.place(of: try reader.string())
+                    }
+
+                    _ = try reader.next()
+                    try fields[expected].look(&reader)
+                    expected += 1
+                }
+            }
+            default => { }
+        }
+    }
+
+    private mutating fn lookAtNumber(_ digits: U8[:]) {
+        if digits.contains(where: { $0 == 0x2E || $0 == 0x65 || $0 == 0x45 }) {
+            hasFraction = true
+            return
+        }
+
+        hasInteger = true
+        let isNegative = digits[0] == 0x2D
+        hasNegative = hasNegative || isNegative
+        if digits.count > 18 {
+            isPastI64 = isPastI64 || (try? I64.parse(utf8: digits, radix: 10)) == none
+            isPastU64 = isPastU64 || (try? U64.parse(utf8: digits, radix: 10)) == none
+            isPastDecimal = isPastDecimal || digits.count - (isNegative ? 1 : 0) > 38
+        }
+    }
+
+    private mutating fn place(of name: String) -> Int {
+        if let place = places[name] {
+            return place
+        }
+
+        places[name] = names.count
+        names.append(name)
+        fields.append(JsonInference(infersTimes: infersTimes))
+        return names.count - 1
+    }
+
+    /// What the values of both are, the other's after these.
+    fn joined(with other: JsonInference) -> JsonInference {
+        var joined = self
+        joined.hasBool = hasBool || other.hasBool
+        joined.hasText = hasText || other.hasText
+        joined.hasList = hasList || other.hasList
+        joined.hasObject = hasObject || other.hasObject
+        joined.hasFraction = hasFraction || other.hasFraction
+        joined.hasInteger = hasInteger || other.hasInteger
+        joined.hasNegative = hasNegative || other.hasNegative
+        joined.isPastI64 = isPastI64 || other.isPastI64
+        joined.isPastU64 = isPastU64 || other.isPastU64
+        joined.isPastDecimal = isPastDecimal || other.isPastDecimal
+        joined.times = times.filter { other.times.contains($0) }
+        if elements.isEmpty {
+            joined.elements = other.elements
+        } else if !other.elements.isEmpty {
+            joined.elements = [elements[0].joined(with: other.elements[0])]
+        }
+
+        for (at, name) in other.names.enumerated() {
+            let place = joined.place(of: name)
+            joined.fields[place] = joined.fields[place].joined(with: other.fields[at])
+        }
+
+        return joined
+    }
+
+    /// The columns that the objects are rows of.
+    var columns: Field[>..] => (0..<names.count).map { Field(names[$0], fields[$0].type) }
+
+    /// The type that holds all of them, no digit of an integer lost; String, for
+    /// each as it is written, where there is no other, and without values.
+    var type: DataType {
+        get {
+            let hasNumber = hasFraction || hasInteger
+            let kinds = [hasBool, hasText, hasNumber, hasList, hasObject].filter { $0 }.count
+            if kinds != 1 || (hasObject && names.isEmpty) {
+                return .String
+            }
+
+            if hasNumber {
+                if hasFraction {
+                    return .F64
+                }
+
+                if !isPastI64 {
+                    return .I64
+                }
+
+                if !hasNegative && !isPastU64 {
+                    return .U64
+                }
+
+                return isPastDecimal ? .String : .Decimal(precision: 38, scale: 0)
+            }
+
+            if hasText {
+                return times.first ?? .String
+            }
+
+            return hasBool ? .Bool : hasList ? .List(elements[0].type) : .Struct(self.columns)
+        }
+    }
+}

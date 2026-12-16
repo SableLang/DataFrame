@@ -1,0 +1,361 @@
+module DataFrame
+
+import Sable.Math
+import Sable.Serialize.Json
+import Sable.Text
+
+/// The values of one column of a piece of JSON, or of what is within one, as
+/// they are read.
+struct JsonColumn {
+    let type: DataType
+    let invalidAsNull: Bool
+
+    /// Of inferred Structs, the rows they are inferred from: a key they have not
+    /// is an error, as its values would be lost. None for what was given.
+    let inferredRows: Int?
+
+    private let kind: JsonColumnKind
+    private var count: Int = 0
+
+    // Integers, floats and Bools are read where their bytes are, and any other by
+    // way of its text.
+    private var integers: I64[>..] = []
+    private var floats: F64[>..] = []
+    private var bits: BitmapBuilder = BitmapBuilder()
+    private var texts: ColumnBuilder
+
+    // Of a List, where each one's values begin, and where the last one's end.
+    private var offsets: I64[>..] = [0]
+    private var children: JsonColumn[>..]
+    private let names: String[>..]
+    private let places: Dictionary<String, Int>
+
+    // Empty until the first null.
+    private var valid: BitmapBuilder = BitmapBuilder()
+    private var nullCount: Int = 0
+
+    /// The first value, or key, that is wrong.
+    private var failure: RowFailure? = none
+
+    init(_ type: DataType, invalidAsNull: Bool, inferredRows: Int?) {
+        self.init(type, invalidAsNull, inferredRows, childTypes(of: type).map { JsonColumn($0, invalidAsNull: invalidAsNull, inferredRows: inferredRows) })
+    }
+
+    /// The rows themselves: a Struct of the fields, which may be none, inferred
+    /// from so many rows but for those given.
+    init(rows fields: Field[:], given: Bool[:], invalidAsNull: Bool, inferredRows: Int?) {
+        self.init(.Struct(fields.toArray()), invalidAsNull, inferredRows, (0..<fields.count).map { at in
+            JsonColumn(fields[at].type, invalidAsNull: invalidAsNull, inferredRows: given[at] ? none : inferredRows)
+        })
+    }
+
+    private init(_ type: DataType, _ invalidAsNull: Bool, _ inferredRows: Int?, _ children: JsonColumn[>..]) {
+        self.type = type
+        self.invalidAsNull = invalidAsNull
+        self.inferredRows = inferredRows
+        self.children = children
+        kind = columnKind(of: type)
+        texts = ColumnBuilder(type == .Binary ? .Binary : .String)
+        var found: String[>..] = []
+        if case .Struct(let fields) = type {
+            found = fields.map { $0.name }
+        }
+
+        names = found
+        var known: Dictionary<String, Int> = [:]
+        for (at, name) in found.enumerated() {
+            known[name] = at
+        }
+
+        places = known
+    }
+
+    /// Adds the value whose first token the reader is at, and goes to its last.
+    /// 'text' is what the reader reads.
+    mutating fn add(_ reader: inout JsonReader, _ text: U8[:]) throws(JsonError) {
+        let token = reader.token!
+        if token == .Null {
+            self.addNull()
+            return
+        }
+
+        match kind {
+            case .Integer => {
+                // The reader says where an error is, which takes it a while: not
+                // where there may be many.
+                if token == .Number, let value = invalidAsNull ? try? I64.parse(utf8: reader.rawValue, radix: 10) : try? I64(reader.int()) {
+                    integers.append(value)
+                    self.added(isNull: false)
+                    return
+                }
+
+                if token == .String, let value = try? I64.parse(reader.string()) {
+                    integers.append(value)
+                    self.added(isNull: false)
+                    return
+                }
+            }
+            case .Float => {
+                if token == .Number, let value = self.float(reader) {
+                    floats.append(value)
+                    self.added(isNull: false)
+                    return
+                }
+
+                if token == .String, let value = try? F64.parse(reader.string()) {
+                    floats.append(value)
+                    self.added(isNull: false)
+                    return
+                }
+            }
+            case .Bool => {
+                if token == .True || token == .False {
+                    bits.append(token == .True)
+                    self.added(isNull: false)
+                    return
+                }
+            }
+            case .Binary => {
+                if token == .String, let bytes = try? Base64.decode(reader.string()) {
+                    texts.append(bytes as U8[:])
+                    self.added(isNull: false)
+                    return
+                }
+            }
+            case .Text => {
+                if token == .String {
+                    texts.append(try reader.string())
+                    self.added(isNull: false)
+                    return
+                }
+
+                // As it is written, every digit of a number too.
+                let isNested = token == .BeginObject || token == .BeginArray
+                if isText(type) || (token == .Number && self.isWithin(reader)) {
+                    let start = reader.bytesRead - reader.rawValue.count
+                    if isNested {
+                        try reader.skipValue()
+                    }
+
+                    texts.append(try! String.fromUtf8(text[start..<reader.bytesRead]))
+                    self.added(isNull: false)
+                    return
+                }
+            }
+            case .List => {
+                if token == .BeginArray {
+                    while try reader.next() != .EndArray {
+                        try children[0].add(&reader, text)
+                    }
+
+                    offsets.append(I64(children[0].count))
+                    self.added(isNull: false)
+                    return
+                }
+            }
+            case .Struct => {
+                if token == .BeginObject {
+                    try self.addFields(&reader, text)
+                    self.added(isNull: false)
+                    return
+                }
+            }
+        }
+
+        if !invalidAsNull {
+            self.fail("\(valueName(reader)) does not make \(type)")
+        }
+
+        try reader.skipValue()
+        self.addNull()
+    }
+
+    /// Adds a null.
+    mutating fn addNull() {
+        match kind {
+            case .Integer        => integers.append(0)
+            case .Float          => floats.append(0)
+            case .Bool           => bits.append(false)
+            case .Text | .Binary => texts.appendNull()
+            case .List           => offsets.append(I64(children[0].count))
+            case .Struct => {
+                for at in 0..<children.count {
+                    children[at].addNull()
+                }
+            }
+        }
+
+        self.added(isNull: true)
+    }
+
+    private mutating fn addFields(_ reader: inout JsonReader, _ text: U8[:]) throws(JsonError) {
+        // The keys of most rows are in the same order.
+        var expected = 0
+        while try reader.next() == .Key {
+            var found: Int? = expected
+            if expected >= names.count || !reader.valueEquals(names[expected]) {
+                found = places[try reader.string()]
+            }
+
+            guard let at = found else {
+                if let inferredRows {
+                    self.fail("the key \(quoted(try reader.string())) is in none of the first \(inferredRows) rows, which the columns are inferred from")
+                }
+
+                try reader.skipValue()
+                continue
+            }
+
+            expected = at + 1
+            if children[at].count > count {
+                self.fail("the key \(quoted(names[at])) is there twice")
+                try reader.skipValue()
+                continue
+            }
+
+            _ = try reader.next()
+            try children[at].add(&reader, text)
+        }
+
+        for at in 0..<children.count {
+            if children[at].count == count {
+                children[at].addNull()
+            }
+        }
+    }
+
+    private fn float(_ reader: JsonReader&) -> F64? {
+        if !invalidAsNull {
+            return try? reader.float()
+        }
+
+        let value = try? F64.parse(utf8: reader.rawValue)
+        return value?.isFinite == true ? value : none
+    }
+
+    // JSON's numbers are no infinities, as those past an F32 would be.
+    private fn isWithin(_ reader: JsonReader&) -> Bool {
+        return type != .F32 || (try? F32.parse(utf8: reader.rawValue))?.isFinite == true
+    }
+
+    private mutating fn fail(_ reason: String) {
+        if failure == none {
+            failure = RowFailure { row: count, reason: reason }
+        }
+    }
+
+    private mutating fn added(isNull: Bool) {
+        if isNull && nullCount == 0 {
+            valid.append(repeating: true, count: count)
+        }
+
+        if isNull {
+            nullCount += 1
+        }
+
+        if nullCount > 0 {
+            valid.append(!isNull)
+        }
+
+        count += 1
+    }
+
+    /// The values as a chunk of the type.
+    mutating fn finish() throws(RowFailure) -> ColumnChunk {
+        let validity = nullCount > 0 ? valid.finish() : none
+        var made: ColumnChunk[>..] = []
+        if kind == .Struct {
+            let (chunks, first) = self.finishFields()
+            if let (column, failure) = first {
+                throw column == none ? failure : RowFailure { row: failure.row, reason: "in \(quoted(names[column!])), \(failure.reason)" }
+            }
+
+            made = chunks
+        } else if kind == .List {
+            do {
+                made.append(try children[0].finish())
+            } catch {
+                // One of the last list's, where that has no end.
+                let row = offsets[1...].firstIndex { $0 > I64(error.row) } ?? count
+                if failure == none || row < failure!.row {
+                    throw RowFailure { row: row, reason: error.reason }
+                }
+            }
+        } else if kind == .Text || kind == .Integer {
+            do {
+                made.append(try self.cast(kind == .Text ? texts.finish() : numbers(.I64, integers, validity)))
+            } catch {
+                if failure == none || error.row < failure!.row {
+                    throw error
+                }
+            }
+        }
+
+        if let failure {
+            throw failure
+        }
+
+        return match kind {
+            case .Integer | .Text => made[0]
+            case .Float           => numbers(.F64, floats, validity)
+            case .Bool            => bools(bits.finish(), validity)
+            case .Binary          => texts.finish()
+            case .List | .Struct => ColumnChunk(
+                type: type,
+                count: count,
+                validity: validity,
+                data: [],
+                bits: Bitmap(bytes: [], count: 0),
+                offsets: kind == .List ? offsets : [],
+                children: made
+            )
+        }
+    }
+
+    /// A Struct's values of each field, and the first row that is wrong, with the
+    /// field that is, or none for the row itself.
+    mutating fn finishFields() -> (ColumnChunk[>..], (Int?, RowFailure)?) {
+        var chunks: ColumnChunk[>..] = []
+        var first: (Int?, RowFailure)? = none
+        if let failure {
+            first = (none, failure)
+        }
+
+        for at in 0..<children.count {
+            do {
+                chunks.append(try children[at].finish())
+            } catch {
+                if first == none || error.row < first!.1.row {
+                    first = (at, error)
+                }
+            }
+        }
+
+        return (chunks, first)
+    }
+
+    private fn cast(_ chunk: ColumnChunk) throws(RowFailure) -> ColumnChunk {
+        return try castChunk(CastSource { chunk: chunk, row: 0, type: type, orNull: invalidAsNull })
+    }
+}
+
+private fn columnKind(of type: DataType) -> JsonColumnKind {
+    return match type {
+        case .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 => .Integer
+        case .F64                                         => .Float
+        case .Bool                                        => .Bool
+        case .Binary                                      => .Binary
+        case .List(_)                                     => .List
+        case .Struct(_)                                   => .Struct
+        default                                           => .Text
+    }
+}
+
+/// The value that the reader is at, for an error.
+private fn valueName(_ reader: JsonReader&) -> String {
+    return match reader.token! {
+        case .BeginObject => "an object"
+        case .BeginArray  => "an array"
+        default           => "'\((try? reader.string()) ?? (try! String.fromUtf8(reader.rawValue)))'"
+    }
+}

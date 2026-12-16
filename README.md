@@ -18,9 +18,9 @@ aggregates, pivot, unpivot, concat, explode, window functions, the parts, zones
 and windows of time, text, what cleans data of nulls and duplicates, and
 statistics. Columns may hold Lists and Structs, one in the other too. All of it
 runs lazily as well: a `LazyFrame` makes the whole query one with less work
-before it runs. CSV is read and written, by several threads, and read lazily.
-Running whole queries in parallel or in pieces, files of other kinds, and what
-comes after are not there yet.
+before it runs. CSV, JSON and JSON Lines are read and written, and CSV is read
+lazily too. Running whole queries in parallel or in pieces, files of other kinds,
+and what comes after are not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -400,6 +400,33 @@ scan csv "sales.csv", 1 of 3 columns: shop, where col("price") > 2
 An empty field is a null and a quoted empty one a text, read and written so. The
 text is divided between threads where records end, and the frame is the same
 however many there are.
+
+## JSON
+
+```sable
+import DataFrame
+
+let text = #"""
+    {"id": 18446744073709551615, "price": 0.10, "tags": ["new", null]}
+    {"id": 7, "price": 12, "tags": [], "size": {"w": 2, "h": 3.5}}
+    """#
+var options = JsonOptions()
+options.types = ["price": .Decimal(precision: 9, scale: 2)]
+let frame = try! DataFrame.parseJsonLines(text, options)
+assert(frame.schema.type(of: "id") == .U64 && frame.schema.type(of: "tags") == .List(.String))
+print(try! frame.toJsonLines())
+```
+
+```
+{"id":18446744073709551615,"price":0.10,"tags":["new",null],"size":null}
+{"id":7,"price":12.00,"tags":[],"size":{"w":2,"h":3.5}}
+```
+
+`readJson` and `writeJson` are for an array of objects, and `readJsonLines` and
+`writeJsonLines` for an object on each line, which several threads read. Integers
+and Decimals go by their digits, never through a float. Read with its schema, a
+frame that was written is the same again, NaN and the infinities too, which are
+texts as JSON has no numbers for them; Polars and pandas write nulls.
 
 ## Lists and Structs
 

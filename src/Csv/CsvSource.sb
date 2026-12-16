@@ -5,12 +5,12 @@ import Sable.Serialize.Csv
 
 /// CSV as the start of a lazy query, its columns known and its rows not read.
 final class CsvSource: ScanSource {
-    let input: CsvInput
+    let input: ByteSource
     let options: CsvOptions
     let schema: Schema
 
     /// Reads the header, and as many rows as types are inferred from.
-    init(_ input: CsvInput, _ options: CsvOptions) throws(FrameError) {
+    init(_ input: ByteSource, _ options: CsvOptions) throws(FrameError) {
         precondition(options.pieceSize > 0, "pieces of \(options.pieceSize) bytes")
         precondition(options.schema == none || options.types.isEmpty, "types for columns of a schema, which has their types")
         self.input = input
@@ -28,7 +28,7 @@ final class CsvSource: ScanSource {
         get {
             return match input {
                 case .File(let path) => "csv \(quoted("\(path)"))"
-                case .Memory(_)      => "csv"
+                case .Memory(_, _)   => "csv"
             }
         }
     }
@@ -108,9 +108,6 @@ final class CsvSource: ScanSource {
     }
 }
 
-/// How many pieces are read before their rows are put together.
-private let piecesAtOnce: Int = 256
-
 private fn taken(_ pieces: inout CsvPieces, _ count: Int) -> Range<Int>[>..] {
     var ranges: Range<Int>[>..] = []
     while ranges.count < count, let range = pieces.next() {
@@ -150,8 +147,7 @@ private fn header(_ bytes: U8[:], _ source: String, _ options: CsvOptions) throw
 
 /// Where the first record begins: blank lines and comments are none.
 private fn firstRecord(_ bytes: U8[:], _ dialect: CsvDialect) -> Int {
-    // Some programs mark a text as UTF-8 by a character that is not of it.
-    var at = bytes.starts(with: [0xEF, 0xBB, 0xBF]) ? 3 : 0
+    var at = textStart(bytes)
     while at < bytes.count {
         if isBreak(bytes[at]) {
             at += 1

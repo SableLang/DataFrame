@@ -1,0 +1,114 @@
+module DataFrame
+
+import Sable.Serialize
+import Sable.Serialize.Json
+
+/// The rows of a piece of JSON, one after another: the objects of an array, or
+/// one on each line that is not blank.
+struct JsonRecords {
+    let bytes: U8[:]
+    let isLines: Bool
+
+    /// At a row's `{` after `next`, and to be taken to its `}`.
+    var reader: JsonReader
+
+    // Where the reader's text begins: each line has a reader of its own, so that
+    // what one without an end is read as does not depend on the next.
+    private var start: Int = 0
+    private var end: Int = 0
+    private var hasBegun: Bool = false
+
+    init(_ bytes: U8[:], isLines: Bool) {
+        self.bytes = bytes
+        self.isLines = isLines
+        reader = JsonReader(isLines ? bytes[0..<0] : bytes)
+    }
+
+    /// The text that the reader's places are in.
+    var text: U8[:] => isLines ? bytes[start..<end] : bytes
+
+    /// Goes to the next row; false where there is none.
+    mutating fn next() throws(JsonFailure) -> Bool {
+        do {
+            return isLines ? try self.nextLine() : try self.nextElement()
+        } catch {
+            throw self.failure(error)
+        }
+    }
+
+    private mutating fn nextLine() throws(JsonError) -> Bool {
+        if hasBegun {
+            // Nothing else is on the line.
+            _ = try reader.next()
+        }
+
+        hasBegun = true
+        while true {
+            start = end
+            if start == bytes.count {
+                return false
+            }
+
+            let line = bytes[start...].firstIndex(of: lineFeed) ?? bytes.count - start
+            end = smaller(start + line + 1, bytes.count)
+            if !bytes[start..<end].allSatisfy({ $0 <= 0x20 }) {
+                break
+            }
+        }
+
+        // Without its end, so that what stops there stops on this line.
+        reader = JsonReader(bytes[start..<(bytes[end - 1] == lineFeed ? end - 1 : end)])
+        _ = try reader.next()
+        return try self.atObject()
+    }
+
+    private mutating fn nextElement() throws(JsonError) -> Bool {
+        if !hasBegun {
+            hasBegun = true
+            if try reader.next() != .BeginArray {
+                throw .UnexpectedCharacter(at: reader.position, found: self.found, expected: "an array of rows")
+            }
+        }
+
+        if try reader.next() == .EndArray {
+            // Nothing is after it.
+            _ = try reader.next()
+            return false
+        }
+
+        return try self.atObject()
+    }
+
+    private fn atObject() throws(JsonError) -> Bool {
+        if reader.token != .BeginObject {
+            throw .UnexpectedCharacter(at: reader.position, found: self.found, expected: "a row, which is an object,")
+        }
+
+        return true
+    }
+
+    // What the token that the reader is at begins with, which is ASCII.
+    private var found: Char {
+        get {
+            return match reader.token! {
+                case .String     => '"'
+                case .BeginArray => '['
+                default          => Char.fromCodePoint(Int(reader.rawValue[0]))!
+            }
+        }
+    }
+
+    /// The error with its line in the piece.
+    fn failure(_ error: JsonError) -> JsonFailure {
+        let at = positionOf(error)
+        // Its own place comes first.
+        let text = error.description()
+        let reason = text.slice(from: describePosition(at).count + 2, to: text.count)
+        return .Syntax(line: at.line + self.linesBefore, column: at.column, reason: reason)
+    }
+
+    /// The line of the piece that the reader is at.
+    var line: Int => reader.position.line + self.linesBefore
+
+    private var linesBefore: Int => isLines ? bytes[0..<start].count(of: lineFeed) : 0
+}

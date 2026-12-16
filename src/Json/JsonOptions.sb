@@ -1,0 +1,42 @@
+module DataFrame
+
+/// How JSON is made a frame, by `DataFrame.readJson`, `DataFrame.readJsonLines`
+/// and those that parse.
+///
+/// ```sable
+/// var options = JsonOptions()
+/// options.types = ["price": .Decimal(precision: 9, scale: 2)]
+/// let frame = try! DataFrame.parseJson(#"[{"id": 1, "price": 0.10}, {"id": 2, "price": 3}]"#, options)
+/// assert(try! frame.toJson() == #"[{"id":1,"price":0.10},{"id":2,"price":3.00}]"#)
+/// ```
+public struct JsonOptions {
+    /// The columns, where they are known: nothing is inferred then. A key that
+    /// is none of them is passed over, and one that a row lacks is a null.
+    public var schema: Schema? = none
+
+    /// The types of the columns that are not to be inferred, by name.
+    public var types: Dictionary<String, DataType> = [:]
+
+    /// Whether a value that does not make its column's type is a null, rather
+    /// than an error.
+    public var invalidAsNull: Bool = false
+
+    /// How many rows columns and their types are inferred from, at least; none
+    /// for all, which are read twice then.
+    public var inferredRows: Int? = 1000
+
+    /// Whether texts as ISO 8601 has them are inferred to be Dates and
+    /// Datetimes, in microseconds.
+    public var infersTimes: Bool = false
+
+    /// How many threads read JSON Lines at most; 0 for as many as there are
+    /// workers. The frame is the same for any. An array is read by one.
+    public var degree: Int = 0
+
+    /// How many bytes of JSON Lines a thread reads at a time, about. Each such
+    /// piece makes a chunk of every column.
+    public var pieceSize: Int = 1 << 20
+
+    /// The defaults: columns and types inferred.
+    public init() { }
+}

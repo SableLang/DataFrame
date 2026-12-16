@@ -1,0 +1,77 @@
+module DataFrame
+
+import Sable.Concurrency
+import Sable.IO
+import Sable.Serialize.Json
+
+/// Writes a frame as JSON, some rows at a time, which threads share.
+struct JsonWriting: FrameWriting {
+    private let frame: DataFrame
+    private let isLines: Bool
+    private var rows: RowParts
+
+    // The array's brackets, unless they are written.
+    private var opening: U8[>..][>..]
+    private var closing: U8[>..][>..]
+
+    init(_ frame: DataFrame, isLines: Bool) {
+        self.frame = frame
+        self.isLines = isLines
+        rows = RowParts(frame.rowCount)
+        opening = isLines ? [] : [[0x5B]]
+        closing = isLines ? [] : [[0x5D]]
+    }
+
+    mutating fn next() throws(FrameError) -> U8[>..][>..] {
+        if !opening.isEmpty {
+            let bytes = opening
+            opening = []
+            return bytes
+        }
+
+        let ranges = rows.next()
+        if ranges.isEmpty {
+            let bytes = closing
+            closing = []
+            return bytes
+        }
+
+        let (frame, isLines) = (frame, isLines)
+        return try ranges.parallel.withGrain(1).map { range throws(FrameError) in try written(frame, range, isLines) }
+    }
+}
+
+private fn written(_ frame: DataFrame, _ rows: Range<Int>, _ isLines: Bool) throws(FrameError) -> U8[>..] {
+    var cells: JsonCells[>..] = []
+    for series in frame.columns {
+        do {
+            cells.append(try JsonCells(series.column.sliced(rows).rechunked().chunks[0]))
+        } catch {
+            throw .InvalidValue(name: series.name, row: rows.lowerBound + error.row, reason: error.reason)
+        }
+    }
+
+    let names = frame.schema.names
+    var made = ByteBuffer(endian: .Little)
+    var writer = JsonWriter()
+    for row in 0..<rows.count {
+        if !isLines && rows.lowerBound + row > 0 {
+            made.writeU8(0x2C)
+        }
+
+        writer.reset()
+        writer.writeBeginObject()
+        for at in 0..<cells.count {
+            writer.writeKey(names[at])
+            cells[at].write(row, to: &writer)
+        }
+
+        writer.writeEndObject()
+        writer.flush(to: &made)
+        if isLines {
+            made.writeU8(lineFeed)
+        }
+    }
+
+    return made.takeBytes()
+}

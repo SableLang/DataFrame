@@ -153,7 +153,6 @@ struct CsvQuotes {
     }
 }
 
-let lineFeed: U8 = 0x0A
 let carriageReturn: U8 = 0x0D
 
 fn isBreak(_ byte: U8) -> Bool => byte == lineFeed || byte == carriageReturn

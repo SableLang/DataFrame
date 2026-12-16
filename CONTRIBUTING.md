@@ -31,6 +31,8 @@ the module `DataFrame`.
 | `Statistics` | summaries of frames, correlation, covariance, histograms |
 | `Lazy` | `LazyFrame`, its plan, the optimizer's passes, `explain` |
 | `Csv` | CSV read, scanned and written, its types inferred |
+| `Json` | JSON and JSON Lines read and written, their columns and types inferred |
+| `Files` | what the formats share: where bytes come from, and how a frame is written a part at a time |
 | `Cleaning` | nulls filled and dropped, duplicates, value counts |
 | `Text` | searches, changes and measures of text |
 | `Time` | parts of dates and times, zones, windows of time |

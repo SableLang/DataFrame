@@ -1,0 +1,163 @@
+module DataFrame
+
+import Sable.IO
+import Sable.Text
+
+// Frames of JSON, and JSON of frames: an array of objects, or an object a line.
+
+extension DataFrame {
+    /// The frame that a JSON file holds: an array with an object for each row,
+    /// its keys the columns.
+    ///
+    /// The columns are the keys that the first rows have, in the order that they
+    /// are first seen, and each one's type is that of all its values there:
+    ///
+    /// | Values | Type |
+    /// |---|---|
+    /// | `true` and `false` | Bool |
+    /// | integers | the first of I64, U64 and a Decimal of 38 digits that holds them |
+    /// | numbers, some with a fraction or an exponent | F64 |
+    /// | strings | String; a Date or Datetime with `JsonOptions.infersTimes` |
+    /// | arrays | a List of what is in them |
+    /// | objects | a Struct of their keys |
+    /// | of several of these kinds, longer integers, and no values | String |
+    ///
+    /// `JsonOptions` has more rows looked at, and types given. A value makes its
+    /// column's type as a cast of its text does, from the digits of a number as
+    /// they are written: an integer or Decimal loses none on the way. A String
+    /// column takes any value, as the JSON that it is written as. Binary is
+    /// base64.
+    ///
+    /// `null` and a key that is not there are nulls. A key that none of the first
+    /// rows has is an error, unless the columns are given: Polars drops its values
+    /// without a word.
+    ///
+    /// Throws `FrameError.Unreadable` for a file that cannot be read or is not
+    /// such JSON, and for a key that a row has twice, with the line; and
+    /// `.InvalidValue` for a value that does not make its column's type.
+    ///
+    /// ```sable
+    /// import Sable.IO
+    ///
+    /// let path = "sable-read-example.json"
+    /// try! File.write(path, #"[{"id": 18446744073709551615, "tags": ["a", "b"]}, {"id": 1}]"#)
+    /// let frame = try! DataFrame.readJson(path)
+    /// assert(frame.columns[0].toArray(of: U64.self) == [18446744073709551615, 1])
+    /// assert(frame.columns[1].type == .List(.String) && frame.columns[1].nullCount == 1)
+    /// try! File.remove(path)
+    /// ```
+    public static fn readJson(_ path: some PathLike, _ options: JsonOptions = JsonOptions()) throws(FrameError) -> DataFrame {
+        return try JsonReading(.File(path.filePath), options, isLines: false).read()
+    }
+
+    /// The frame that the JSON text holds. As `readJson`.
+    ///
+    /// ```sable
+    /// do {
+    ///     _ = try DataFrame.parseJson("[{\"a\": 1},\n {\"a\": 2, \"a\": 3}]")
+    /// } catch {
+    ///     assert(error.description() == "cannot read JSON: line 2: the key \"a\" is there twice")
+    /// }
+    /// ```
+    public static fn parseJson(_ text: String, _ options: JsonOptions = JsonOptions()) throws(FrameError) -> DataFrame {
+        return try .parseJson(bytes: text.utf8.toArray(), options)
+    }
+
+    /// The frame that the JSON holds whose bytes these are. As `readJson`.
+    public static fn parseJson(bytes: U8[>..], _ options: JsonOptions = JsonOptions()) throws(FrameError) -> DataFrame {
+        return try JsonReading(.Memory(bytes, format: "JSON"), options, isLines: false).read()
+    }
+
+    /// The frame that a file of JSON Lines (NDJSON) holds: an object on each line,
+    /// blank ones aside, read by several threads. As `readJson` otherwise.
+    ///
+    /// ```sable
+    /// import Sable.IO
+    ///
+    /// let path = "sable-read-example.jsonl"
+    /// try! File.write(path, "{\"name\": \"ann\", \"age\": 41}\n{\"name\": \"bob\", \"age\": null}\n")
+    /// let people = try! DataFrame.readJsonLines(path)
+    /// assert(people.columns[1].toArray(of: Int.self) == [41, none])
+    /// try! File.remove(path)
+    /// ```
+    public static fn readJsonLines(_ path: some PathLike, _ options: JsonOptions = JsonOptions()) throws(FrameError) -> DataFrame {
+        return try JsonReading(.File(path.filePath), options, isLines: true).read()
+    }
+
+    /// The frame that the text of JSON Lines holds. As `readJsonLines`.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame.parseJsonLines("{\"at\": {\"x\": 1, \"y\": 2.5}}\n")
+    /// assert(frame.columns[0].type == .Struct([Field("x", .I64), Field("y", .F64)]))
+    /// ```
+    public static fn parseJsonLines(_ text: String, _ options: JsonOptions = JsonOptions()) throws(FrameError) -> DataFrame {
+        return try .parseJsonLines(bytes: text.utf8.toArray(), options)
+    }
+
+    /// The frame that the JSON Lines hold whose bytes these are. As
+    /// `readJsonLines`.
+    public static fn parseJsonLines(bytes: U8[>..], _ options: JsonOptions = JsonOptions()) throws(FrameError) -> DataFrame {
+        return try JsonReading(.Memory(bytes, format: "JSON Lines"), options, isLines: true).read()
+    }
+
+    /// Writes the frame to a file as JSON, over what is there. As `toJson`;
+    /// throws `FrameError.Unwritable` too, where the file cannot be written.
+    ///
+    /// ```sable
+    /// import Sable.IO
+    ///
+    /// let path = "sable-write-example.json"
+    /// let frame = try! DataFrame([Series("a", [1, none])])
+    /// try! frame.writeJson(to: path)
+    /// assert(try! DataFrame.readJson(path).columns[0].toArray(of: Int.self) == [1, none])
+    /// try! File.remove(path)
+    /// ```
+    public fn writeJson(to path: some PathLike) throws(FrameError) {
+        var writing = JsonWriting(self, isLines: false)
+        try writing.write(to: path.filePath)
+    }
+
+    /// The frame as JSON: an array with an object for each row, which has every
+    /// column, nulls too.
+    ///
+    /// Integers and Decimals are numbers of all their digits, which many readers
+    /// take for floats and round: cast them to String for those. Lists are arrays
+    /// and Structs objects, Binary is base64, and what else JSON has no value for
+    /// is the text that a cast to String writes. NaN and the infinities are the
+    /// strings `"NaN"`, `"Infinity"` and `"-Infinity"`, as Protocol Buffers has
+    /// them, where Polars and pandas write a null.
+    ///
+    /// Read with the frame's schema (`JsonOptions.schema`), it is the frame again.
+    ///
+    /// Throws `FrameError.InvalidValue` for a Datetime or Duration that is too far
+    /// out to have a text.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, none]), Series("b", ["x\"y", ""])])
+    /// assert(try! frame.toJson() == #"[{"a":1,"b":"x\"y"},{"a":null,"b":""}]"#)
+    /// ```
+    public fn toJson() throws(FrameError) -> String {
+        var writing = JsonWriting(self, isLines: false)
+        return try writing.text()
+    }
+
+    /// Writes the frame to a file as JSON Lines, over what is there. As
+    /// `toJsonLines`; throws `FrameError.Unwritable` too, where the file cannot be
+    /// written.
+    public fn writeJsonLines(to path: some PathLike) throws(FrameError) {
+        var writing = JsonWriting(self, isLines: true)
+        try writing.write(to: path.filePath)
+    }
+
+    /// The frame as JSON Lines (NDJSON): an object for each row, on a line of its
+    /// own. As `toJson` otherwise.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, 2])])
+    /// assert(try! frame.toJsonLines() == "{\"a\":1}\n{\"a\":2}\n")
+    /// ```
+    public fn toJsonLines() throws(FrameError) -> String {
+        var writing = JsonWriting(self, isLines: true)
+        return try writing.text()
+    }
+}

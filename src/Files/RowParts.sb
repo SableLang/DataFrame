@@ -1,0 +1,27 @@
+module DataFrame
+
+/// Divides rows between threads that write them: ranges of them, a few for each
+/// thread at a time, as what is written is held until it is put together.
+struct RowParts {
+    private let count: Int
+    private var row: Int = 0
+
+    init(_ count: Int) {
+        self.count = count
+    }
+
+    /// The next ranges, none at the end.
+    mutating fn next() -> Range<Int>[>..] {
+        var ranges: Range<Int>[>..] = []
+        while row < count && ranges.count < partsAtOnce {
+            let end = smaller(row + rowsAtOnce, count)
+            ranges.append(row..<end)
+            row = end
+        }
+
+        return ranges
+    }
+}
+
+private let rowsAtOnce: Int = 1 << 14
+private let partsAtOnce: Int = 256

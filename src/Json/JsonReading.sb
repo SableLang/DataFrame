@@ -1,0 +1,198 @@
+module DataFrame
+
+import Sable.Concurrency
+import Sable.Serialize.Json
+
+/// Reads JSON whole.
+struct JsonReading {
+    private let source: ByteSource
+    private let options: JsonOptions
+    private let isLines: Bool
+    private let bytes: U8[>..]
+
+    init(_ source: ByteSource, _ options: JsonOptions, isLines: Bool) throws(FrameError) {
+        precondition(options.pieceSize > 0, "pieces of \(options.pieceSize) bytes")
+        precondition(options.schema == none || options.types.isEmpty, "types for columns of a schema, which has their types")
+        self.source = source
+        self.options = options
+        self.isLines = isLines
+        bytes = try source.open()
+    }
+
+    fn read() throws(FrameError) -> DataFrame {
+        let schema = options.schema ?? (try self.inferred())
+        let fields = schema.fields.toArray()
+        let given = fields.map { options.schema != none || options.types[$0.name] != none }
+        let inferredRows = options.schema == none ? options.inferredRows : none
+        let (bytes, isLines, invalidAsNull) = (bytes, isLines, options.invalidAsNull)
+        var chunks = fields.map { _ in [] as ColumnChunk[>..] }
+        var rows = 0
+        var at = textStart(bytes)
+        while true {
+            let ranges = self.ranges(from: &at)
+            if ranges.isEmpty {
+                break
+            }
+
+            let pieces = ranges.parallel.withDegree(options.degree).withGrain(1).map { range in
+                let empty = JsonColumn(rows: fields, given: given, invalidAsNull: invalidAsNull, inferredRows: inferredRows)
+                // A copy for each thread: they would wait for each other to count
+                // who holds what they share.
+                return readPiece(isLines ? bytes[range].toArray() : bytes[range], isLines, empty)
+            }
+
+            for (place, piece) in pieces.enumerated() {
+                match piece {
+                    case .Failed(let failure) => throw self.error(failure, fields, given, ranges[place].lowerBound, row: rows)
+                    case .Rows(let parts, let count) => {
+                        rows += count
+                        for column in 0..<(count == 0 ? 0 : parts.count) {
+                            chunks[column].append(parts[column])
+                        }
+                    }
+                }
+            }
+        }
+
+        return DataFrame((0..<fields.count).map { Series(fields[$0].name, Column(fields[$0].type, ofChecked: chunks[$0])) }, schema: schema, rowCount: rows)
+    }
+
+    /// The columns that the first rows have, of the types given and those that
+    /// their values have.
+    private fn inferred() throws(FrameError) -> Schema {
+        let fresh = JsonInference(infersTimes: options.infersTimes)
+        let (bytes, isLines) = (bytes, isLines)
+        var found = fresh
+        var left = options.inferredRows ?? .max
+        var at = textStart(bytes)
+        while left > 0 {
+            let limit = left
+            let ranges = self.ranges(from: &at, atOnce: options.inferredRows == none ? piecesAtOnce : 1)
+            if ranges.isEmpty {
+                break
+            }
+
+            let pieces = ranges.parallel.withDegree(options.degree).withGrain(1).map { look(isLines ? bytes[$0].toArray() : bytes[$0], isLines, fresh, limit: limit) }
+            for (place, (made, rows, failure)) in pieces.enumerated() {
+                if let failure {
+                    throw self.error(failure, [], [], ranges[place].lowerBound, row: 0)
+                }
+
+                found = found.joined(with: made)
+                left -= rows
+            }
+        }
+
+        let columns = found.columns
+        for (name, _) in options.types {
+            if !columns.contains(where: { $0.name == name }) {
+                throw .UnknownColumn(name: name, known: columns.map { $0.name })
+            }
+        }
+
+        return try Schema(columns.map { Field($0.name, options.types[$0.name] ?? $0.type) })
+    }
+
+    /// The next pieces, and the place after them: of about so many bytes, each of
+    /// whole lines; an array is one.
+    private fn ranges(from at: inout Int, atOnce: Int = piecesAtOnce) -> Range<Int>[>..] {
+        if !isLines {
+            // Once, though there be nothing: that is no array.
+            let start = at
+            at = bytes.count + 1
+            return start == at ? [] : [start..<bytes.count]
+        }
+
+        var ranges: Range<Int>[>..] = []
+        while ranges.count < atOnce && at < bytes.count {
+            var end = bytes.count
+            if end - at > options.pieceSize {
+                let from = at + options.pieceSize - 1
+                end = from + (bytes[from...].firstIndex(of: lineFeed) ?? end - from - 1) + 1
+            }
+
+            ranges.append(at..<end)
+            at = end
+        }
+
+        return ranges
+    }
+
+    private fn error(_ failure: JsonFailure, _ fields: Field[:], _ given: Bool[:], _ start: Int, row: Int) -> FrameError {
+        let before = bytes[0..<start].count(of: lineFeed)
+        return match failure {
+            case .Syntax(let line, let column, let reason) =>
+                .Unreadable(source: source.name, reason: "line \(line + before), column \(column): \(reason)")
+            case .Key(let line, let reason) => .Unreadable(source: source.name, reason: "line \(line + before): \(reason)")
+            case .Value(let column, let at, let line, let reason) => {
+                let hint = given[column] || options.inferredRows == none ? "" : "; the type is inferred from the first \(options.inferredRows!) rows, and may be given"
+                return .InvalidValue(name: fields[column].name, row: row + at, reason: "\(reason), on line \(line + before) of \(source.name)\(hint)")
+            }
+        }
+    }
+}
+
+/// The rows of a piece, added to a column of them that is empty.
+private fn readPiece(_ bytes: U8[:], _ isLines: Bool, _ empty: JsonColumn) -> JsonPiece {
+    var column = empty
+    var records = JsonRecords(bytes, isLines: isLines)
+    var count = 0
+    var end: JsonFailure? = none
+    do {
+        while try records.next() {
+            do {
+                try column.add(&records.reader, records.text)
+            } catch {
+                throw records.failure(error)
+            }
+
+            count += 1
+        }
+    } catch {
+        end = error
+    }
+
+    // What is wrong before the text ends to be JSON is told of first.
+    let (chunks, first) = column.finishFields()
+    guard let (field, failure) = first else {
+        return end == none ? .Rows(chunks, count) : .Failed(end!)
+    }
+
+    let line = line(ofRow: failure.row, bytes, isLines)
+    return .Failed(field == none ? .Key(line: line, reason: failure.reason) : .Value(column: field!, row: failure.row, line: line, reason: failure.reason))
+}
+
+/// The line that a row begins on, those before it being JSON.
+private fn line(ofRow row: Int, _ bytes: U8[:], _ isLines: Bool) -> Int {
+    var records = JsonRecords(bytes, isLines: isLines)
+    for _ in 0..<row {
+        _ = try! records.next()
+        try! records.reader.skipValue()
+    }
+
+    _ = try! records.next()
+    return records.line
+}
+
+/// What the first rows of a piece are, how many were looked at, and what is wrong
+/// with the next.
+private fn look(_ bytes: U8[:], _ isLines: Bool, _ fresh: JsonInference, limit: Int) -> (JsonInference, Int, JsonFailure?) {
+    var found = fresh
+    var records = JsonRecords(bytes, isLines: isLines)
+    var count = 0
+    do {
+        while count < limit && (try records.next()) {
+            do {
+                try found.look(&records.reader)
+            } catch {
+                throw records.failure(error)
+            }
+
+            count += 1
+        }
+    } catch {
+        return (found, count, error)
+    }
+
+    return (found, count, none)
+}

@@ -1,0 +1,14 @@
+module DataFrame
+
+/// How a column's values are read from JSON.
+enum JsonColumnKind {
+    Integer
+    Float
+    Bool
+    Binary
+
+    /// By a cast from text, as a String is and all that JSON has no value for.
+    Text
+    List
+    Struct
+}

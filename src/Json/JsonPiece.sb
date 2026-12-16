@@ -1,0 +1,8 @@
+module DataFrame
+
+/// What reading a piece of JSON came to.
+union JsonPiece {
+    /// A chunk of each column, and how many rows there are.
+    Rows(ColumnChunk[>..], Int)
+    Failed(JsonFailure)
+}
