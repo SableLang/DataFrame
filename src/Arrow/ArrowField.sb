@@ -1,0 +1,114 @@
+module DataFrame
+
+import Sable.Text
+
+/// A field of a schema as Arrow's own files have it, as far as it is read.
+struct ArrowField {
+    let name: String
+    let kind: ArrowKind
+    private let table: FlatTable
+
+    /// Found only when asked for: a file may have the same ones in many places, so that
+    /// they would be more than there is memory for.
+    var children: ArrowField[>..] => table.tables(5).map { ArrowField($0) }
+
+    /// The fields in what Arrow's libraries keep in files of other formats: a schema's
+    /// message in Base64. None where it is not one.
+    static fn all(base64 text: String) -> ArrowField[>..] {
+        guard let bytes = try? Base64.decode(text), bytes.count > 8 else {
+            return []
+        }
+
+        // Before it are a mark, which the first versions did not write, and its size.
+        let start = bytes.readU32(at: 0, endian: .Little) == .max ? 8 : 4
+        guard let message = FlatTable.root(bytes[start...]), message.byte(1) == schemaHeader, let schema = message.table(2) else {
+            return []
+        }
+
+        return schema.tables(1).map { ArrowField($0) }
+    }
+
+    private init(_ table: FlatTable) {
+        self.table = table
+        name = table.text(0) ?? ""
+        let (code, type) = (table.byte(2) ?? 0, table.table(3))
+        if table.table(4) != none {
+            kind = code == 5 || code == 20 ? .Categorical : .Other
+            return
+        }
+
+        // A unit that is left out is the first, or for a Duration the second.
+        let units: TimeUnit[>..] = [.Second, .Millisecond, .Microsecond, .Nanosecond]
+        let unit = type?.short(0) ?? (code == 18 ? 1 : 0)
+        let isUnit = unit >= 0 && unit < units.count
+        kind = match code {
+            case 10 where isUnit => .Timestamp(units[unit], zone: type?.text(1))
+            case 18 where isUnit => .Duration(units[unit])
+            default              => .Other
+        }
+    }
+
+    /// The message of a schema of those fields, in Base64.
+    static fn base64(_ fields: Field[>..]) -> String {
+        let schema = FlatValue.Table([(1, .Tables(fields.map { flat($0.name, $0.type) }))])
+        // Of the version that Arrow has written since 1.0.
+        let message = FlatWriter.write(.Table([(0, .Short(4)), (1, .Byte(U8(schemaHeader))), (2, schema)]))
+        var made = ByteBuffer(endian: .Little)
+        made.writeU32(.max)
+        made.writeU32(U32(message.count))
+        made.write(bytes: message)
+        return Base64.encode(made.takeBytes())
+    }
+}
+
+private let schemaHeader: Int = 1
+
+/// A field of any type: texts, bytes and Lists as the large ones, whose offsets are of 64
+/// bits as here.
+private fn flat(_ name: String, _ type: DataType) -> FlatValue {
+    fn int(_ bits: Int, _ isSigned: Bool) -> (Int, (Int, FlatValue)[>..]) => (2, [(0, .Int(I32(bits))), (1, .Flag(isSigned))])
+    fn unit(_ unit: TimeUnit) -> FlatValue {
+        return match unit {
+            case .Second      => .Short(0)
+            case .Millisecond => .Short(1)
+            case .Microsecond => .Short(2)
+            case .Nanosecond  => .Short(3)
+        }
+    }
+
+    let (code, fields): (Int, (Int, FlatValue)[>..]) = match type {
+        case .I8                             => int(8, true)
+        case .I16                            => int(16, true)
+        case .I32                            => int(32, true)
+        case .I64                            => int(64, true)
+        case .U8                             => int(8, false)
+        case .U16                            => int(16, false)
+        case .U32                            => int(32, false)
+        case .U64                            => int(64, false)
+        case .F32                            => (3, [(0, .Short(1))])
+        case .F64                            => (3, [(0, .Short(2))])
+        case .Bool                           => (6, [])
+        case .String | .Categorical          => (20, [])
+        case .Binary                         => (19, [])
+        case .Decimal(let digits, let scale) => (7, [(0, .Int(I32(digits))), (1, .Int(I32(scale))), (2, .Int(128))])
+        case .Date                           => (8, [(0, .Short(0))])
+        case .Datetime(let own, let zone)    => (10, zone == none ? [(0, unit(own))] : [(0, unit(own)), (1, .Text(zone!))])
+        case .Duration(let own)              => (18, [(0, unit(own))])
+        case .List(_)                        => (21, [])
+        case .Struct(_)                      => (13, [])
+    }
+
+    let children: FlatValue[>..] = match type {
+        case .List(let element)  => [flat("element", element)]
+        case .Struct(let fields) => fields.map { flat($0.name, $0.type) }
+        default                  => []
+    }
+
+    var made: (Int, FlatValue)[>..] = [(0, .Text(name)), (1, .Flag(true)), (2, .Byte(U8(code))), (3, .Table(fields))]
+    if type == .Categorical {
+        made.append((4, .Table([(1, .Table([(0, .Int(32)), (1, .Flag(true))]))])))
+    }
+
+    made.append((5, .Tables(children)))
+    return .Table(made)
+}

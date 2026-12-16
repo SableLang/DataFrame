@@ -1,0 +1,79 @@
+module DataFrame
+
+/// How the values of a column are written in a Parquet file, before they are
+/// compressed: `ParquetWriteOptions.encodings`. pyarrow reads all but `Alp`; other
+/// programs may know fewer, or know one for fewer types.
+///
+/// | Encoding | For |
+/// |---|---|
+/// | `Plain`, `Dictionary` | every type, but no dictionary of Bools |
+/// | `RunLength` | Bool |
+/// | `DeltaBinaryPacked` | integers, Dates, times, and Decimals of up to 18 digits |
+/// | `DeltaLengthByteArray` | String, Binary |
+/// | `DeltaByteArray` | String, Binary, and longer Decimals |
+/// | `ByteStreamSplit` | every type but Bool, String, Categorical and Binary |
+/// | `Alp` | F32, F64 |
+///
+/// ```sable
+/// var options = ParquetWriteOptions()
+/// options.encodings = ["id": .DeltaBinaryPacked]
+/// ```
+@derive(Equatable, Hashable, Debug)
+public enum ParquetEncoding {
+    /// As they are, one after another.
+    Plain
+
+    /// Each value once, and where each is among them.
+    Dictionary
+
+    /// How many times each is there in a row.
+    RunLength
+
+    /// What each differs by from the one before: for what rises evenly.
+    DeltaBinaryPacked
+
+    /// All lengths, then all bytes.
+    DeltaLengthByteArray
+
+    /// What each has in common with the one before, and the rest: for what is sorted.
+    DeltaByteArray
+
+    /// All first bytes, then all second ones: for floats, which then compress better.
+    ByteStreamSplit
+
+    /// Floats of few decimal digits as integers. It is new to the format: pyarrow
+    /// 26, DuckDB 2.0 and Spark 4.3 do not read it yet.
+    Alp
+
+    /// The number that stands for it.
+    var code: Int {
+        get {
+            return match self {
+                case .Plain                => 0
+                case .RunLength            => 3
+                case .DeltaBinaryPacked    => 5
+                case .DeltaLengthByteArray => 6
+                case .DeltaByteArray       => 7
+                case .Dictionary           => 8
+                case .ByteStreamSplit      => 9
+                case .Alp                  => 10
+            }
+        }
+    }
+
+    /// Whether the values of a column can be written in it. pyarrow reads no Categorical
+    /// from the lengths and differences of texts, not even one of its own.
+    fn suits(_ leaf: ParquetLeaf) -> Bool {
+        let (storage, isCategorical) = (leaf.storage, leaf.type == .Categorical)
+        return match self {
+            case .Plain                => true
+            case .Dictionary           => storage != .Bits
+            case .RunLength            => storage == .Bits
+            case .DeltaBinaryPacked    => storage == .Int32 || storage == .Int64
+            case .DeltaLengthByteArray => storage == .Bytes && !isCategorical
+            case .DeltaByteArray       => (storage == .Bytes && !isCategorical) || storage.isFixedBytes
+            case .ByteStreamSplit      => storage.width != none
+            case .Alp                  => storage == .Float || storage == .Double
+        }
+    }
+}

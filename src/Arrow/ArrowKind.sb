@@ -1,0 +1,12 @@
+module DataFrame
+
+/// What a type of Arrow's says that formats which have fewer types lose.
+@derive(Equatable)
+union ArrowKind {
+    Timestamp(TimeUnit, zone: String?)
+    Duration(TimeUnit)
+
+    /// Texts by their places among those that there are.
+    Categorical
+    Other
+}

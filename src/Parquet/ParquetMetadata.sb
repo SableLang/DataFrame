@@ -1,5 +1,7 @@
 module DataFrame
 
+import Sable.Text
+
 /// What a Parquet file says of itself, at its end: its columns, and where they are.
 struct ParquetMetadata {
     var elements: ParquetElement[>..] = []
@@ -8,6 +10,10 @@ struct ParquetMetadata {
     /// Whether the statistics of each column are in the order that its type has by
     /// the format; none where the file does not say.
     var isOrdered: Bool[>..]? = none
+
+    /// The columns as Arrow's libraries had them, whose types say more; none where the
+    /// file was not written from such.
+    var arrow: ArrowField[>..] = []
 
     /// Reads them from a whole file.
     init(_ bytes: U8[:]) throws(ParquetFailure) {
@@ -35,8 +41,16 @@ struct ParquetMetadata {
         var last = 0
         while let type = try reader.field(after: &last) {
             match last {
-                case 2  => elements = try reader.structs(type) { reader throws(ParquetFailure) in try ParquetElement(&reader) }
-                case 4  => groups = try reader.structs(type) { reader throws(ParquetFailure) in try ParquetRowGroup(&reader) }
+                case 2 => elements = try reader.structs(type) { reader throws(ParquetFailure) in try ParquetElement(&reader) }
+                case 4 => groups = try reader.structs(type) { reader throws(ParquetFailure) in try ParquetRowGroup(&reader) }
+                case 5 => {
+                    let pairs = try reader.structs(type) { reader throws(ParquetFailure) in try pair(&reader) }
+                    for (key, value) in pairs {
+                        if key == arrowKey {
+                            arrow = ArrowField.all(base64: value)
+                        }
+                    }
+                }
                 case 7  => isOrdered = try reader.structs(type) { reader throws(ParquetFailure) in try isTypeOrder(&reader) }
                 default => try reader.skip(type)
             }
@@ -59,6 +73,23 @@ private let plainMagic: U8[:] = [0x50, 0x41, 0x52, 0x31]
 
 /// Of a file whose metadata is encrypted too.
 private let encryptedMagic: U8[:] = [0x50, 0x41, 0x52, 0x45]
+
+/// What the schema of Arrow is kept under.
+let arrowKey: String = "ARROW:schema"
+
+private fn pair(_ reader: inout ThriftReader) throws(ParquetFailure) -> (String, String) {
+    var (key, value) = ("", "")
+    var last = 0
+    while let type = try reader.field(after: &last) {
+        match last {
+            case 1  => key = try reader.text(type)
+            case 2  => value = .fromUtf8Lossy(try reader.binary(type))
+            default => try reader.skip(type)
+        }
+    }
+
+    return (key, value)
+}
 
 private fn isTypeOrder(_ reader: inout ThriftReader) throws(ParquetFailure) -> Bool {
     var isOwn = false

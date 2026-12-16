@@ -1,0 +1,25 @@
+module ParquetEncodingTests
+
+import DataFrame
+import Sable.Testing
+
+private fn size<T: ColumnElement>(_ values: T[:], _ encoding: ParquetEncoding) throws -> Int {
+    var options = ParquetWriteOptions()
+    options.compression = .None
+    options.encodings = ["v": encoding]
+    return try DataFrame([Series("v", values)]).toParquet(options).count
+}
+
+/// Each is smaller than the plain one for the values that it is for.
+@test
+fn eachIsSmallForWhatItIsFor() throws {
+    let numbers = (0..<10_000).toArray()
+    expect(try size(numbers, .DeltaBinaryPacked) < 3000)
+    expect(try size(numbers.map { $0 % 10 }, .Dictionary) < 7000)
+    expect(try size(numbers.map { $0 < 5000 }, .RunLength) < 1000)
+    expect(try size(numbers.map { F64($0) / 100 }, .Alp) < 25_000)
+    let names = numbers.map { "some long prefix \($0 + 100_000)" }
+    let plain = try size(names, .Plain)
+    expect(try size(names, .DeltaLengthByteArray) < plain - 35_000)
+    expect(try size(names, .DeltaByteArray) < plain / 5)
+}

@@ -18,9 +18,10 @@ aggregates, pivot, unpivot, concat, explode, window functions, the parts, zones
 and windows of time, text, what cleans data of nulls and duplicates, and
 statistics. Columns may hold Lists and Structs, one in the other too. All of it
 runs lazily as well: a `LazyFrame` makes the whole query one with less work
-before it runs, and runs it in parallel, some rows at a time. CSV, JSON and JSON
-Lines are read and written, and Parquet is read. CSV and Parquet are read lazily
-too, where a file may be larger than memory. Files of other kinds, and what comes after, are not there yet.
+before it runs, and runs it in parallel, some rows at a time. CSV, JSON, JSON
+Lines and Parquet are read and written. CSV and Parquet are read lazily too,
+where a file may be larger than memory. Files of other kinds, and what comes
+after, are not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -462,7 +463,8 @@ fn report() throws(FrameError) {
     sales.print()
 
     let dear = try LazyFrame.scanParquet("sales.parquet").filter(col("price") > 100).select([col("shop")])
-    try dear.collect().print()
+    let found = try dear.collect()
+    try found.writeParquet(to: "dear.parquet")
 }
 ```
 
@@ -478,9 +480,17 @@ UUIDs, intervals and shapes are Binary, as are texts that the file does not say 
 text. Spark's old INT96 timestamps are Datetimes of nanoseconds, or of
 `ParquetOptions.int96Unit`. Where this differs from pyarrow: a page with a checksum
 that is wrong is an error, without being asked to look; and an INT96 that
-nanoseconds do not reach is one too, where pyarrow has another moment for it. Files that are encrypted
-are not read, nor are Decimals of more than 38 digits. Writing Parquet is
-[#24](https://github.com/SableLang/DataFrame/issues/24).
+nanoseconds do not reach is one too, where pyarrow has another moment for it. Files
+that are encrypted are not read, nor are Decimals of more than 38 digits.
+
+`writeParquet` and `toParquet` write every type, Lists and Structs too, and several
+threads do it. `ParquetWriteOptions` has the codec, Zstd unless another is asked for, how
+many rows a row group has, how the values of a column are encoded, and whether pages
+have checksums. Each row group has the least and greatest values of its columns and how
+many nulls they have, so that a reader can leave it out. What Parquet has no type for,
+as Duration, Categorical, a zone that is not UTC, and seconds, is written as the nearest
+one, with the schema of Arrow beside it, as pyarrow does it: so it is read here as it
+was written, and by pyarrow too, but for seconds, which are milliseconds there.
 
 ## Lists and Structs
 

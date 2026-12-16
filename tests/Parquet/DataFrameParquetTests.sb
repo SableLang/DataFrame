@@ -8,6 +8,7 @@ import Sable.IO
 import Sable.IO.Hashing
 import Sable.Testing
 import Sable.Text
+import Sable.Time
 
 let directory: String = "tests/data/parquet"
 
@@ -44,7 +45,11 @@ fn write(_ chunk: ColumnChunk, _ at: Int, _ made: inout U8[>..]) {
         case .Decimal(_, _)                        => made.append(utf8: "\(chunk.values(as: I128.self)[at])")
         case .Bool                                 => made.append(utf8: chunk.value(at: at, as: Bool.self)! ? "1" : "0")
         case .String                               => hex(chunk.value(at: at, as: String.self)!.utf8.toArray(), &made)
-        case .Binary                               => hex(chunk.value(at: at, as: U8[:].self)!, &made)
+        case .Categorical => {
+            let code = Int(chunk.values(as: I32.self)[at])
+            hex(chunk.children[0].value(at: code, as: String.self)!.utf8.toArray(), &made)
+        }
+        case .Binary => hex(chunk.value(at: at, as: U8[:].self)!, &made)
         case .Struct(_) => {
             made.append(utf8: "{")
             for (index, child) in chunk.children.enumerated() {
@@ -164,7 +169,8 @@ fn typesAreTheFiles() throws {
     expect(type("date") == .Date)
     expect(type("clock") == .Duration(unit: .Millisecond))
     expect(type("clock64") == .Duration(unit: .Microsecond))
-    expect(type("at") == .Datetime(unit: .Millisecond, zone: "UTC"))
+    // Parquet says no more than UTC, but Arrow beside it does.
+    expect(type("at") == .Datetime(unit: .Millisecond, zone: "Europe/Berlin"))
     expect(type("nanos") == .Datetime(unit: .Nanosecond, zone: none))
     let item = DataType.Struct([Field("x", .I32), Field("tags", .List(.String))])
     expect(type("items") == .List(item))
@@ -244,5 +250,319 @@ fn noFileStopsTheProgram() throws {
         }
 
         expect(failed > 0, name)
+    }
+}
+
+// MARK: Writing
+
+/// Values of any type: 'kind' 0 has few different ones, 1 any, 2 runs of one, 3 ones that
+/// rise, 4 none at all that are not null.
+fn made(_ type: DataType, _ count: Int, _ kind: Int, nulls: Bool, _ random: inout SeededRandomNumberGenerator) -> ColumnChunk {
+    var numbers: U64[>..] = []
+    var last: U64 = 0
+    for at in 0..<count {
+        last = match kind {
+            case 0  => U64(Int.random(in: 0...5, using: &random)) &* 0x2492_4924_9249_2492
+            case 2  => at % 37 == 0 ? random.next() : last
+            case 3  => last + U64(Int.random(in: 0...40, using: &random))
+            default => random.next()
+        }
+
+        numbers.append(last)
+    }
+
+    var validity: U8[>..] = []
+    for _ in 0..<(count / 8 + 1) {
+        validity.append(kind == 4 ? 0 : U8.truncating(random.next() | random.next()))
+    }
+
+    let valid: Bitmap? = nulls || kind == 4 ? Bitmap(bytes: validity, count: count) : none
+    fn chunk(_ buffers: U8[:][:], _ children: ColumnChunk[:] = []) -> ColumnChunk {
+        return try! ColumnChunk(type: type, count: count, validity: valid, buffers: buffers, children: children)
+    }
+
+    fn ends(_ most: Int) -> I64[>..] {
+        var ends: I64[>..] = [0]
+        for number in numbers {
+            ends.append(ends[ends.count - 1] + I64(number % U64(most)))
+        }
+
+        return ends
+    }
+
+    match type {
+        case .Bool                      => return chunk([numbers.map { U8.truncating($0 >> 3) }.bytes])
+        case .I8 | .U8                  => return chunk([numbers.map { U8.truncating($0) }.bytes])
+        case .I16 | .U16                => return chunk([numbers.map { U16.truncating($0) }.bytes])
+        case .I32 | .U32 | .Date        => return chunk([numbers.map { U32.truncating($0) }.bytes])
+        case .I64 | .U64 | .Duration(_) => return chunk([numbers.bytes])
+        case .Datetime(_, _)            => return chunk([numbers.map { I64.truncating($0) / 1000 }.bytes])
+        case .F32                       => return chunk([numbers.map { kind == 1 ? F32.fromBits(.truncating($0)) : F32(I32.truncating($0 % 100_000)) / 100 }.bytes])
+        case .F64                       => return chunk([numbers.map { kind == 1 ? F64.fromBits($0) : F64(I32.truncating($0 % 1_000_000)) / 1000 }.bytes])
+        case .Decimal(let digits, _) => {
+            var limit: I128 = 1
+            for _ in 0..<digits {
+                limit *= 10
+            }
+
+            return chunk([numbers.map { (I128(I64.truncating($0)) &* 0x1_0000_0001_0000_0001) % limit }.bytes])
+        }
+        case .Categorical => {
+            let names = Series("", ["", "Köln", "b", "ab", "日本"]).column.chunks[0]
+            return chunk([numbers.map { I32($0 % 5) }.bytes], [names])
+        }
+        case .String | .Binary => {
+            let ends = ends(kind == 3 ? 90 : 12)
+            var bytes: U8[>..] = []
+            for (at, number) in numbers.enumerated() {
+                for place in 0..<Int(ends[at + 1] - ends[at]) {
+                    let byte = U8.truncating(number >> U64(place % 8 * 8))
+                    bytes.append(type == .String ? byte % 95 + 32 : byte)
+                }
+            }
+
+            return chunk([ends.bytes, bytes])
+        }
+        case .List(let element) => {
+            let ends = ends(4)
+            return chunk([ends.bytes], [made(element, Int(ends[count]), kind, nulls: nulls, &random)])
+        }
+        case .Struct(let fields) => return chunk([], fields.map { made($0.type, count, kind, nulls: nulls, &random) })
+        default                  => preconditionFailure("values of \(type)")
+    }
+}
+
+let simple: DataType[>..] = [
+    .Bool, .I8, .I16, .I32, .I64, .U8, .U16, .U32, .U64, .F32, .F64, .String, .Categorical, .Binary, .Date,
+    .Decimal(precision: 5, scale: 2), .Decimal(precision: 15, scale: 0), .Decimal(precision: 24, scale: 10), .Decimal(precision: 38, scale: 38),
+    .Datetime(unit: .Second, zone: none), .Datetime(unit: .Second, zone: "Asia/Tokyo"), .Datetime(unit: .Millisecond, zone: none),
+    .Datetime(unit: .Microsecond, zone: "UTC"), .Datetime(unit: .Nanosecond, zone: "Europe/Berlin"), .Duration(unit: .Second),
+    .Duration(unit: .Millisecond), .Duration(unit: .Microsecond), .Duration(unit: .Nanosecond),
+]
+
+let nested: DataType[>..] = [
+    .List(.I32), .List(.List(.String)), .Struct([Field("a", .F64), Field("b", .Categorical)]),
+    .List(.Struct([Field("x", .Duration(unit: .Second)), Field("tags", .List(.Datetime(unit: .Nanosecond, zone: "Asia/Tokyo")))])),
+    .Struct([Field("in", .Struct([Field("deep", .List(.Bool))])), Field("d", .Decimal(precision: 30, scale: 3))]),
+]
+
+/// A column of each type, in some chunks whose offsets do not all begin at 0.
+fn all(_ types: DataType[>..], _ kind: Int, nulls: Bool, seed: Int, count: Int = 300) -> DataFrame {
+    var random = SeededRandomNumberGenerator(seed: U64(seed))
+    return try! DataFrame((0..<types.count).map { index in
+        let type = types[index]
+        let whole = made(type, count + 13, kind, nulls: nulls, &random)
+        let parts = [whole.sliced(13..<(13 + count / 3)), whole.sliced((13 + count / 3)..<(13 + count))]
+        return Series("c\(index)", try! Column(type: type, chunks: parts))
+    })
+}
+
+fn expectSame(_ frame: DataFrame, _ options: ParquetWriteOptions, _ note: String) throws {
+    let again = try DataFrame.parseParquet(bytes: frame.toParquet(options))
+    expect(again.schema == frame.schema, "\(note): \(again.schema)")
+    for (index, column) in frame.columns.enumerated() {
+        expect(summary(try DataFrame([again.columns[index]])) == summary(try DataFrame([column])), "\(note): \(column.name), \(column.type)")
+    }
+}
+
+@test(arguments: [0, 1, 2, 3, 4])
+fn everyTypeIsReadAsItWasWritten(kind: Int) throws {
+    for nulls in [false, true] {
+        for rows in [1 << 20, 7, 128] {
+            var options = ParquetWriteOptions()
+            options.rowGroupSize = rows
+            options.hasChecksums = nulls
+            try expectSame(all(simple, kind, nulls: nulls, seed: rows), options, "\(kind), \(nulls), \(rows)")
+            try expectSame(all(nested, kind, nulls: nulls, seed: rows), options, "nested: \(kind), \(nulls), \(rows)")
+        }
+    }
+}
+
+@test(arguments: [ParquetEncoding.Plain, .Dictionary, .RunLength, .DeltaBinaryPacked, .DeltaLengthByteArray, .DeltaByteArray, .ByteStreamSplit, .Alp])
+fn everyEncodingIsReadAsItWasWritten(encoding: ParquetEncoding) throws {
+    var count = 0
+    for type in simple {
+        var options = ParquetWriteOptions()
+        options.encodings = ["c0": encoding]
+        options.compression = .None
+        for kind in 0...4 {
+            let frame = all([type], kind, nulls: kind % 2 == 1, seed: kind, count: 2100)
+            var bytes: U8[>..] = []
+            let found = error { () throws(FrameError) in bytes = try frame.toParquet(options) }
+            if found == "nothing" {
+                expect(summary(try DataFrame.parseParquet(bytes: bytes)) == summary(frame), "\(type), \(kind)")
+                count += 1
+            } else {
+                expect(found.contains("col(\"c0\") in \(encoding)"), found)
+            }
+        }
+    }
+
+    let expected = match encoding {
+        case .Plain                => 28
+        case .Dictionary           => 27
+        case .RunLength            => 1
+        case .DeltaBinaryPacked    => 20
+        case .DeltaLengthByteArray => 2
+        case .DeltaByteArray       => 4
+        case .ByteStreamSplit      => 24
+        case .Alp                  => 2
+    }
+
+    expect(count == expected * 5, "\(encoding): \(count)")
+}
+
+@test
+fn encodingsAreOfAllThatIsInAColumn() throws {
+    var options = ParquetWriteOptions()
+    options.encodings = ["c0": .DeltaBinaryPacked]
+    try expectSame(all([.List(.Struct([Field("a", .I64), Field("b", .Date)]))], 3, nulls: true, seed: 1), options, "list")
+    let found = error { () throws(FrameError) in _ = try all([.Struct([Field("a", .I64), Field("b", .String)])], 3, nulls: true, seed: 1).toParquet(options) }
+    expect(found.contains("col(\"c0\") in DeltaBinaryPacked"), found)
+    options.encodings = ["no": .Plain]
+    expect(error { () throws(FrameError) in _ = try all([.I64], 3, nulls: true, seed: 1).toParquet(options) }.contains("no"))
+}
+
+@test
+fn framesWithoutRowsAreWritten() throws {
+    try expectSame(all(simple, 0, nulls: false, seed: 1, count: 0), ParquetWriteOptions(), "simple")
+    try expectSame(all(nested, 0, nulls: true, seed: 1, count: 0), ParquetWriteOptions(), "nested")
+}
+
+@test
+fn aFileIsWrittenAsBytesAre() throws {
+    let temporary = try Temp.directory()
+    defer {
+        _ = try? temporary.remove()
+    }
+
+    let frame = all(simple, 0, nulls: true, seed: 5)
+    let path = temporary.path.appending("written.parquet")
+    try frame.writeParquet(to: path)
+    expect(try File.readBytes(path) == frame.toParquet())
+    let found = error { () throws(FrameError) in try frame.writeParquet(to: temporary.path.appending("none/written.parquet")) }
+    expect(found.hasPrefix("cannot write "), found)
+}
+
+/// Pages end where others' do, and a row's List is whole in one.
+@test
+fn largeColumnsHaveManyPages() throws {
+    let count = 150_000
+    let texts = (0..<count).map { "\($0) of some text that is long enough for pages to be cut \($0 * 7919)" }
+    let frame = try DataFrame([
+        Series("id", (0..<count).toArray()), Series("text", texts), Series("few", (0..<count).map { $0 % 900 }),
+        Series("lists", (0..<count).map { $0 % 3 == 0 ? Column([] as Int[:]) : Column([$0, $0 + 1]) }, type: .List(.I64)),
+    ])
+    for encoding in [ParquetEncoding.Plain, .DeltaByteArray, .DeltaLengthByteArray, .Dictionary] {
+        var options = ParquetWriteOptions()
+        options.encodings = ["text": encoding]
+        let bytes = try frame.toParquet(options)
+        expect(summary(try DataFrame.parseParquet(bytes: bytes)) == summary(frame), "\(encoding)")
+    }
+}
+
+/// One of the values as a literal; none for a null, or a moment that no year has.
+fn literal(_ chunk: ColumnChunk, _ kind: Int) -> Expr? {
+    fn value<T: ColumnElement & ExprOperand>(_ type: T.Type) -> Expr? => chunk.value(at: 50, as: type).map { lit($0) }
+    return match chunk.type {
+        case .I8                                    => value(I8.self)
+        case .I16                                   => value(I16.self)
+        case .I32                                   => value(I32.self)
+        case .I64                                   => value(I64.self)
+        case .U8                                    => value(U8.self)
+        case .U16                                   => value(U16.self)
+        case .U32                                   => value(U32.self)
+        case .U64                                   => value(U64.self)
+        case .F32                                   => value(F32.self)
+        case .F64                                   => value(F64.self)
+        case .String | .Categorical                 => value(String.self)
+        case .Binary                                => value(U8[:].self)
+        case .Datetime(_, let zone) where kind == 3 => zone == none ? value(LocalDateTime.self) : value(UtcDateTime.self)
+        case .Date where kind == 3                  => value(Date.self)
+        case .Duration(_) where kind == 3           => value(Duration.self)
+        default                                     => none
+    }
+}
+
+/// What the file says of a row group leaves out those that a condition rules out, and
+/// none that it does not.
+@test
+fn whatIsWrittenIsFoundByConditions() throws {
+    let temporary = try Temp.directory()
+    defer {
+        _ = try? temporary.remove()
+    }
+
+    var options = ParquetWriteOptions()
+    options.rowGroupSize = 20
+    for kind in 0...4 {
+        let frame = all(simple, kind, nulls: kind != 2, seed: kind)
+        let path = temporary.path.appending("kind\(kind).parquet")
+        try frame.writeParquet(to: path, options)
+        let file = try LazyFrame.scanParquet(path)
+        for column in frame.columns where column.type != .Bool {
+            let one = column.name
+            guard let bound = literal(column.column.chunks[1], kind) else {
+                continue
+            }
+
+            for condition in [col(one) < bound, col(one) <= bound, col(one) == bound, col(one) != bound, col(one) > bound, col(one) >= bound] {
+                expect(summary(try file.filter(condition).collect()) == summary(try frame.filter(condition)), "\(kind) \(column.type): \(condition)")
+            }
+        }
+    }
+}
+
+@test
+fn longTextsAreCutInWhatIsSaidOfThem() throws {
+    let temporary = try Temp.directory()
+    defer {
+        _ = try? temporary.remove()
+    }
+
+    let stem = "é".repeated(60)
+    let names = ["\(stem)b", "a\(stem)", "a\(stem)x", "\u{7F}".repeated(80), "z".repeated(64), "z".repeated(65)]
+    let frame = try DataFrame([Series("name", names)])
+    var options = ParquetWriteOptions()
+    options.rowGroupSize = 1
+    let path = temporary.path.appending("long.parquet")
+    try frame.writeParquet(to: path, options)
+    let file = try LazyFrame.scanParquet(path)
+    for name in names {
+        for condition in [col("name") == name, col("name") > name, col("name") < name] {
+            expect(summary(try file.filter(condition).collect()) == summary(try frame.filter(condition)), "\(condition)")
+        }
+    }
+}
+
+@test
+fn whatParquetCannotHoldIsAnError() throws {
+    // One of these is past what milliseconds reach, in row 4 or within it.
+    let seconds = try ColumnChunk(type: .Datetime(unit: .Second, zone: none), count: 5, validity: Bitmap(bytes: [0b11101], count: 5), buffers: [[1 as I64, 2, 3, 4, I64.max].bytes])
+    var options = ParquetWriteOptions()
+    options.rowGroupSize = 2
+    let flat = error { () throws(FrameError) in _ = try DataFrame([Series("at", Column(seconds))]).toParquet(options) }
+    expect(flat == "column 'at', row 4: 9223372036854775807 seconds are past what milliseconds reach, in which Parquet has them", flat)
+    let lists = try ColumnChunk(type: .List(seconds.type), count: 3, validity: none, buffers: [[0 as I64, 2, 2, 5].bytes], children: [seconds])
+    let within = error { () throws(FrameError) in _ = try DataFrame([Series("at", Column(lists))]).toParquet() }
+    expect(within.hasPrefix("column 'at', row 2: "), within)
+}
+
+/// Whatever is in the schema that Arrow's libraries keep, reading ends.
+@test
+fn aDamagedArrowSchemaIsNoError() throws {
+    let frame = all(nested, 0, nulls: true, seed: 3, count: 4)
+    let bytes = try frame.toParquet()
+    let key = "ARROW:schema".utf8.toArray()
+    let start = (0..<(bytes.count - key.count)).first(where: { bytes[$0..<($0 + key.count)].toArray() == key })! + key.count + 3
+    var random = SeededRandomNumberGenerator(seed: 9)
+    for _ in 0..<500 {
+        var damaged = bytes
+        for _ in 0..<Int.random(in: 1...4, using: &random) {
+            // Letters of Base64 for others.
+            damaged[start + Int.random(in: 0..<1500, using: &random)] = U8(Int.random(in: 65...90, using: &random))
+        }
+
+        expect(try DataFrame.parseParquet(bytes: damaged).rowCount == 4)
     }
 }

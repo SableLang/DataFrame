@@ -12,7 +12,8 @@ extension DataFrame {
     /// of its key and value, and UUIDs, BSON, intervals, shapes and whatever is not
     /// known are Binary, as are texts that the file does not say are text. JSON is
     /// String. INT96 is a Datetime (`ParquetOptions.int96Unit`). What Arrow's own
-    /// libraries write beside the types, as that a text was Categorical, is not read.
+    /// libraries, and `writeParquet`, write beside the types is read: the zone of a
+    /// Datetime, and that a column was Categorical, a Duration, or of seconds.
     ///
     /// Throws `FrameError.Unreadable` for a file that cannot be read, is not Parquet,
     /// is damaged, or has what is not read: encryption, LZO, Decimals of more than 38
@@ -41,6 +42,51 @@ extension DataFrame {
     /// ```
     public static fn parseParquet(bytes: U8[>..], _ options: ParquetOptions = ParquetOptions()) throws(FrameError) -> DataFrame {
         return try whole(.Memory(bytes, format: "Parquet"), options)
+    }
+
+    /// Writes the frame as a Parquet file, over what is there. Several threads write it,
+    /// a row group at a time.
+    ///
+    /// Every type is written, Lists and Structs too, with the least and greatest values
+    /// of each column in each row group. What Parquet has no type for is written as the
+    /// nearest to it, and beside that the types as Arrow has them, as Arrow's own
+    /// libraries do: a Duration is an integer, a Categorical its texts, a zone is UTC,
+    /// and seconds are milliseconds. `readParquet` and pyarrow make the types that were
+    /// written of that, but for a Datetime of seconds, which only `readParquet` does.
+    ///
+    /// Throws `FrameError.Unwritable` for a file that cannot be written, or a column of
+    /// which one row has more than 2 GiB; `.InvalidValue` for a Datetime of seconds that
+    /// milliseconds do not reach; and for `ParquetWriteOptions.encodings`,
+    /// `.UnknownColumn` for a name that there is not, and `.UnsupportedOperation` for an
+    /// encoding that is not for the column's type.
+    ///
+    /// ```sable
+    /// import Sable.IO
+    ///
+    /// let path = "sable-write-example.parquet"
+    /// let frame = try! DataFrame([Series("id", [1, 2, 3])])
+    /// try! frame.writeParquet(to: path)
+    /// assert(try! DataFrame.readParquet(path).columns[0].toArray(of: Int.self) == [1, 2, 3])
+    /// try! File.remove(path)
+    /// ```
+    public fn writeParquet(to path: some PathLike, _ options: ParquetWriteOptions = ParquetWriteOptions()) throws(FrameError) {
+        var writing = try ParquetWriting(self, options)
+        try writing.write(to: path.filePath)
+    }
+
+    /// The frame as Parquet, as `writeParquet` writes it.
+    ///
+    /// ```sable
+    /// import Sable.Time
+    ///
+    /// let frame = try! DataFrame([Series("name", ["ann", none]), Series("at", [Duration.hours(1), Duration.hours(2)])])
+    /// let bytes = try! frame.toParquet()
+    /// let again = try! DataFrame.parseParquet(bytes: bytes)
+    /// assert(again.schema == frame.schema && again.columns[0].nullCount == 1)
+    /// ```
+    public fn toParquet(_ options: ParquetWriteOptions = ParquetWriteOptions()) throws(FrameError) -> U8[>..] {
+        var writing = try ParquetWriting(self, options)
+        return try writing.bytes()
     }
 }
 

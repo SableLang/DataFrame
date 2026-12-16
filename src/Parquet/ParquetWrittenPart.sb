@@ -1,0 +1,145 @@
+module DataFrame
+
+/// A column's values in one row group on the way to a file: made what is stored, and
+/// divided into pages, which threads then write.
+struct ParquetWrittenPart {
+    let leaf: ParquetLeaf
+    let encoding: ParquetEncoding
+    private let levels: ParquetLevels
+    private let stored: ParquetStored
+    let dictionary: ParquetDictionary?
+
+    /// Of all values, where a dictionary has each but once; none where the pages say it.
+    let bounds: ParquetBounds?
+
+    /// The levels of each page, and its values.
+    let pages: (Range<Int>, Range<Int>)[>..]
+
+    init(_ leaf: ParquetLeaf, _ column: ColumnChunk, _ options: ParquetWriteOptions) throws(RowFailure) {
+        self.leaf = leaf
+        levels = ParquetLevels(leaf, column)
+        do {
+            stored = try .of(leaf, levels)
+        } catch {
+            throw RowFailure { row: levels.row(ofValue: error.row), reason: error.reason }
+        }
+
+        let wanted = options.encodings[leaf.path[0]]
+        dictionary = wanted == none || wanted == .Dictionary ? ParquetDictionary.of(stored, isWanted: wanted != none) : none
+        encoding = dictionary == none ? (wanted == .Dictionary ? .Plain : wanted ?? .Plain) : .Dictionary
+        // How many are NaN a dictionary does not say.
+        let isFloat = leaf.storage == .Float || leaf.storage == .Double
+        bounds = isFloat ? none : dictionary.map { ParquetBounds($0.values, leaf.type, nullCount: 0) }
+        pages = divided(leaf, levels, stored, dictionary == none)
+    }
+
+    /// The page of those, and what its values are.
+    fn written(_ page: (Range<Int>, Range<Int>), _ options: ParquetWriteOptions) throws(ParquetFailure) -> (ParquetWrittenPage, ParquetBounds) {
+        let (entries, values) = page
+        var bytes: U8[>..] = []
+        if leaf.repetition > 0 {
+            bytes.append(contentsOf: sized(runsWritten(levels.repetitions[entries], width: bitWidth(of: leaf.repetition))))
+        }
+
+        let own = stored.sliced(values)
+        bytes.append(contentsOf: sized(self.definitions(entries, values.count)))
+        if let dictionary {
+            bytes.append(contentsOf: codesWritten(dictionary.codes[values], of: dictionary.values.count))
+        } else {
+            // What would not fit is not made first.
+            if own.size(0..<own.count) > Int(I32.max) {
+                throw ParquetFailure { reason: "a row of it has more than 2 GiB" }
+            }
+
+            let encoded = encoding.written(own)
+            bytes.reserveCapacity(bytes.count + encoded.count)
+            bytes.append(contentsOf: encoded)
+        }
+
+        let made = try ParquetWrittenPage(bytes, values.count, levelCount: entries.count, encoding: encoding.code, options)
+        return (made, ParquetBounds(bounds == none ? own : own.sliced(0..<0), leaf.type, nullCount: entries.count - values.count))
+    }
+
+    private fn definitions(_ entries: Range<Int>, _ count: Int) -> U8[>..] {
+        let width = bitWidth(of: leaf.definition)
+        if !levels.definitions.isEmpty {
+            return runsWritten(levels.definitions[entries], width: width)
+        }
+
+        var made: U8[>..] = []
+        if count == entries.count {
+            appendVarint(U64(count) << 1, to: &made)
+            made.append(1)
+            return made
+        }
+
+        // The bits that say what is there are the levels.
+        var bits = BitmapBuilder()
+        bits.append(contentsOf: levels.validity!.sliced(entries))
+        appendVarint(U64((entries.count + 7) / 8) << 1 | 1, to: &made)
+        made.append(contentsOf: bits.finish().bytes)
+        return made
+    }
+}
+
+/// The rows of all columns are divided at the same places, so that a reader that takes
+/// some of them reads whole pages: after so many, or after a half of them or a quarter
+/// where they have more bytes than a page should.
+private let rowsPerPage: Int = 1 << 16
+private let bytesPerPage: Int = 1 << 20
+
+private fn divided(_ leaf: ParquetLeaf, _ levels: ParquetLevels, _ stored: ParquetStored, _ isPlain: Bool) -> (Range<Int>, Range<Int>)[>..] {
+    // Where the rows begin among the levels, of Lists.
+    var starts: Int[>..] = []
+    if !levels.repetitions.isEmpty {
+        for (at, repetition) in levels.repetitions.enumerated() {
+            if repetition == 0 {
+                starts.append(at)
+            }
+        }
+
+        starts.append(levels.count)
+    }
+
+    let rowCount = starts.isEmpty ? levels.count : starts.count - 1
+    let most = I32(leaf.definition)
+    var pages: (Range<Int>, Range<Int>)[>..] = []
+    // Values before the next page.
+    var next = 0
+
+    fn valueCount(_ entries: Range<Int>) -> Int {
+        if levels.definitions.isEmpty {
+            return levels.validity.map { $0.sliced(entries).setCount } ?? entries.count
+        }
+
+        var count = 0
+        for at in entries {
+            count += levels.definitions[at] == most ? 1 : 0
+        }
+
+        return count
+    }
+
+    fn add(_ rows: Range<Int>) {
+        let entries = starts.isEmpty ? rows : starts[rows.lowerBound]..<starts[rows.upperBound]
+        let count = valueCount(entries)
+        if rows.count > 1 && (isPlain ? stored.size(next..<(next + count)) : count * 2) > bytesPerPage {
+            let middle = rows.lowerBound + (rows.count + 1) / 2
+            add(rows.lowerBound..<middle)
+            add(middle..<rows.upperBound)
+            return
+        }
+
+        pages.append((entries, next..<(next + count)))
+        next += count
+    }
+
+    var row = 0
+    while row < rowCount {
+        let end = smaller(row + rowsPerPage, rowCount)
+        add(row..<end)
+        row = end
+    }
+
+    return pages
+}

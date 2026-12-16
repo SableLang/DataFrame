@@ -1,0 +1,43 @@
+module ParquetWriteOptionsTests
+
+import DataFrame
+import Sable.Testing
+
+@test
+fn defaults() {
+    let options = ParquetWriteOptions()
+    expect(options.compression == .Zstd)
+    expect(options.rowGroupSize == 1 << 20)
+    expect(options.encodings.isEmpty)
+    expect(!options.hasChecksums)
+}
+
+@test
+fn checksumsFindDamage() throws {
+    let frame = try DataFrame([Series("n", [1, 2, 3])])
+    var options = ParquetWriteOptions()
+    options.compression = .None
+    options.encodings = ["n": .Plain]
+    var bytes = try frame.toParquet(options)
+    options.hasChecksums = true
+    var checked = try frame.toParquet(options)
+    // The last byte of a value 3, which is the last of the page.
+    fn damage(_ bytes: inout U8[>..]) {
+        let at = (0..<bytes.count).first(where: { bytes[$0..<($0 + 8)].toArray() == [3, 0, 0, 0, 0, 0, 0, 0] })!
+        bytes[at] = 4
+    }
+
+    damage(&bytes)
+    damage(&checked)
+    expect(try DataFrame.parseParquet(bytes: bytes).columns[0].toArray(of: Int.self) == [1, 2, 4])
+    expectThrows(FrameError.self) { _ = try DataFrame.parseParquet(bytes: checked) }
+}
+
+@test
+fn aGroupWithoutRowsTraps() {
+    expectPanic("0 rows in a group") {
+        var options = ParquetWriteOptions()
+        options.rowGroupSize = 0
+        _ = try! DataFrame([Series("n", [1])]).toParquet(options)
+    }
+}

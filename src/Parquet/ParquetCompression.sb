@@ -1,0 +1,38 @@
+module DataFrame
+
+/// How the pages of a Parquet file are compressed: `ParquetWriteOptions.compression`.
+///
+/// ```sable
+/// var options = ParquetWriteOptions()
+/// options.compression = .Snappy
+/// ```
+@derive(Equatable, Hashable, Debug)
+public enum ParquetCompression {
+    /// Not at all.
+    None
+
+    /// The fastest, and what every reader knows.
+    Snappy
+    Gzip
+    Brotli
+
+    /// The block format, which the format calls LZ4_RAW.
+    Lz4
+
+    /// Nearly as fast as Snappy, and often half the size.
+    Zstd
+
+    /// The number that stands for it.
+    var code: Int {
+        get {
+            return match self {
+                case .None   => 0
+                case .Snappy => 1
+                case .Gzip   => 2
+                case .Brotli => 4
+                case .Zstd   => 6
+                case .Lz4    => 7
+            }
+        }
+    }
+}

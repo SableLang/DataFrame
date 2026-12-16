@@ -34,7 +34,8 @@ the module `DataFrame`.
 | `Execution` | how a plan is run: morsels of rows, pipelines of steps, partial aggregates, the limit on memory |
 | `Csv` | CSV read, scanned and written, its types inferred |
 | `Json` | JSON and JSON Lines read and written, their columns and types inferred |
-| `Parquet` | Parquet read and scanned: its metadata, pages and encodings, and the row groups left out |
+| `Parquet` | Parquet read, scanned and written: its metadata, pages and encodings, and the row groups left out |
+| `Arrow` | the schemas of Arrow, as its libraries keep them in files of other formats |
 | `Files` | what the formats share: where bytes come from, and how a frame is written a part at a time |
 | `Cleaning` | nulls filled and dropped, duplicates, value counts |
 | `Text` | searches, changes and measures of text |

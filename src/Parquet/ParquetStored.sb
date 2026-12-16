@@ -1,0 +1,106 @@
+module DataFrame
+
+/// Values of a column as Parquet stores them, without the nulls: what `ParquetValues`
+/// makes chunks of.
+struct ParquetStored {
+    let storage: ParquetStorage
+    let count: Int
+
+    /// The values, or the bytes of each up to its end; none for bits.
+    let data: U8[:]
+    let offsets: I64[:]
+    let bits: Bitmap
+
+    init(_ storage: ParquetStorage, _ count: Int, _ data: U8[:], offsets: I64[:] = [], bits: Bitmap = Bitmap(bytes: [], count: 0)) {
+        self.storage = storage
+        self.count = count
+        self.data = data
+        self.offsets = offsets
+        self.bits = bits
+    }
+
+    /// Those of the levels. One that Parquet cannot hold is an error at its place among
+    /// them.
+    static fn of(_ leaf: ParquetLeaf, _ levels: ParquetLevels) throws(RowFailure) -> ParquetStored {
+        // None of those taken is null.
+        let all = levels.chunk
+        let valid = ColumnChunk(type: all.type, count: all.count, validity: none, data: all.data, bits: all.bits, offsets: all.offsets, children: all.children)
+        let chunk = levels.places.map { valid.taking($0) } ?? valid
+        let (storage, count) = (leaf.storage, chunk.count)
+        fn widened<T: FixedWidthElement & FixedWidthInteger>(_ type: T.Type) -> ParquetStored {
+            return ParquetStored(storage, count, chunk.values(as: T.self).map { I32.truncating($0) }.bytes)
+        }
+
+        return match (storage, leaf.type) {
+            case (.Bits, _) => ParquetStored(storage, count, [], bits: chunk.bits)
+            case (_, .I8)   => widened(I8.self)
+            case (_, .I16)  => widened(I16.self)
+            case (_, .U8)   => widened(U8.self)
+            case (_, .U16)  => widened(U16.self)
+            case (_, .Categorical) => {
+                // The text of each, as readers of other libraries see it.
+                let texts = chunk.children[0].taking(chunk.values(as: I32.self).map { Int($0) })
+                return ParquetStored(storage, count, texts.data, offsets: texts.offsets)
+            }
+            case (.Bytes, _) => ParquetStored(storage, count, chunk.data, offsets: chunk.offsets)
+            case (_, .Datetime(.Second, _)) => {
+                var made: I64[>..] = []
+                made.reserveCapacity(count)
+                for (at, second) in chunk.values(as: I64.self).enumerated() {
+                    guard let milliseconds = second.checkedMul(1000) else {
+                        throw RowFailure { row: at, reason: "\(second) seconds are past what milliseconds reach, in which Parquet has them" }
+                    }
+
+                    made.append(milliseconds)
+                }
+
+                return ParquetStored(storage, count, made.bytes)
+            }
+            case (.Int32, .Decimal(_, _))                 => ParquetStored(storage, count, chunk.values(as: I128.self).map { I32.truncating($0) }.bytes)
+            case (.Int64, .Decimal(_, _))                 => ParquetStored(storage, count, chunk.values(as: I128.self).map { I64.truncating($0) }.bytes)
+            case (.FixedBytes(let width), .Decimal(_, _)) => ParquetStored(storage, count, turned(chunk.data, count, width))
+            default                                       => ParquetStored(storage, count, chunk.data)
+        }
+    }
+
+    fn bytes(at index: Int) -> Range<Int> {
+        if let width = storage.width {
+            return (index * width)..<((index + 1) * width)
+        }
+
+        return Int(offsets[index])..<Int(offsets[index + 1])
+    }
+
+    /// How many bytes those values take as they are.
+    fn size(_ range: Range<Int>) -> Int {
+        if let width = storage.width {
+            return range.count * width
+        }
+
+        return storage == .Bits ? (range.count + 7) / 8 : Int(offsets[range.upperBound] - offsets[range.lowerBound]) + range.count * 4
+    }
+
+    fn sliced(_ range: Range<Int>) -> ParquetStored {
+        if let width = storage.width {
+            return ParquetStored(storage, range.count, data[(range.lowerBound * width)..<(range.upperBound * width)])
+        }
+
+        if storage == .Bits {
+            return ParquetStored(storage, range.count, [], bits: bits.sliced(range))
+        }
+
+        return ParquetStored(storage, range.count, data, offsets: offsets[range.lowerBound...range.upperBound])
+    }
+}
+
+/// The last so many bytes of each I128, the greatest first.
+private fn turned(_ data: U8[:], _ count: Int, _ width: Int) -> U8[>..] {
+    var made = U8[>..](repeating: 0, count: count * width)
+    for at in 0..<count {
+        for byte in 0..<width {
+            made[at * width + byte] = data[at * 16 + width - 1 - byte]
+        }
+    }
+
+    return made
+}

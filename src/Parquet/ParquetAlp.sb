@@ -91,3 +91,173 @@ private let tens: I64[>..] = [
 private let tenths64: F64[>..] = [1, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12, 1e-13, 1e-14, 1e-15, 1e-16, 1e-17, 1e-18]
 
 private let tenths32: F32[>..] = [1, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10]
+
+// MARK: Writing
+
+private let vectorBits: Int = 10
+private let triedOfVector: Int = 32
+private let triedVectors: Int = 8
+
+/// The floats in ALP.
+fn alpWritten(_ stored: ParquetStored) -> U8[>..] {
+    let floats = AlpFloats(stored)
+    let size = 1 << vectorBits
+    let vectorCount = (stored.count + size - 1) / size
+    var body = ByteBuffer(endian: .Little)
+    var starts: Int[>..] = []
+    let powers = floats.powers(vectorCount, size)
+    for vector in 0..<vectorCount {
+        starts.append(vectorCount * 4 + body.count)
+        let range = (vector * size)..<smaller((vector + 1) * size, stored.count)
+        var best = powers[0]
+        var least = Int.max
+        for power in powers {
+            let cost = powers.count == 1 ? 0 : floats.cost(range, power)
+            if cost < least {
+                (best, least) = (power, cost)
+            }
+        }
+
+        floats.write(range, best, to: &body)
+    }
+
+    var made = ByteBuffer(endian: .Little)
+    made.write(bytes: [0, 0, U8(vectorBits)])
+    made.writeI32(I32(stored.count))
+    for start in starts {
+        made.writeU32(U32(start))
+    }
+
+    made.write(bytes: body.takeBytes())
+    return made.takeBytes()
+}
+
+/// Floats, and the integers that powers of ten make of them.
+private struct AlpFloats {
+    private let width: Int
+    private let shorts: F32[:]
+    private let longs: F64[:]
+
+    init(_ stored: ParquetStored) {
+        width = stored.storage.width!
+        shorts = width == 4 ? stored.data.reinterpreted(as: F32.self) : []
+        longs = width == 8 ? stored.data.reinterpreted(as: F64.self) : []
+    }
+
+    /// The integer that becomes the float again, to the last bit; none where that is not
+    /// one.
+    private fn integer(_ at: Int, _ power: (Int, Int)) -> I64? {
+        let (exponent, factor) = power
+        if width == 4 {
+            let scaled = (shorts[at] * F32.converting(tens[exponent]) * tenths32[factor]).rounded()
+            guard let made = I64.exactly(scaled), made.magnitude < 1 << 30 else {
+                return none
+            }
+
+            let back = F32.converting(I32(made)) * F32.converting(tens[factor]) * tenths32[exponent]
+            return back.bits == shorts[at].bits ? made : none
+        }
+
+        let scaled = (longs[at] * F64.converting(tens[exponent]) * tenths64[factor]).rounded()
+        guard let made = I64.exactly(scaled), made.magnitude < 1 << 62 else {
+            return none
+        }
+
+        let back = F64.converting(made) * F64.converting(tens[factor]) * tenths64[exponent]
+        return back.bits == longs[at].bits ? made : none
+    }
+
+    /// About how many bits some of the floats take, by a few of them.
+    fn cost(_ range: Range<Int>, _ power: (Int, Int)) -> Int {
+        let step = larger(range.count / triedOfVector, 1)
+        var (least, most, exceptions, tried) = (I64.max, I64.min, 0, 0)
+        var at = range.lowerBound
+        while at < range.upperBound {
+            if let value = self.integer(at, power) {
+                least = value < least ? value : least
+                most = value > most ? value : most
+            } else {
+                exceptions += 1
+            }
+
+            tried += 1
+            at += step
+        }
+
+        let bits = most < least ? 0 : bitWidth(of: Int(most - least))
+        return tried * bits + exceptions * (width * 8 + 16)
+    }
+
+    /// The powers that are best for some of the vectors, each once.
+    fn powers(_ vectorCount: Int, _ size: Int) -> (Int, Int)[>..] {
+        let count = width == 4 ? shorts.count : longs.count
+        var found: (Int, Int)[>..] = []
+        let step = larger(vectorCount / triedVectors, 1)
+        var vector = 0
+        while vector < vectorCount {
+            let range = (vector * size)..<smaller((vector + 1) * size, count)
+            var (best, least) = ((0, 0), Int.max)
+            for exponent in 0...(width == 4 ? 10 : 18) {
+                for factor in 0...exponent {
+                    let cost = self.cost(range, (exponent, factor))
+                    if cost < least {
+                        (best, least) = ((exponent, factor), cost)
+                    }
+                }
+            }
+
+            if !found.contains(where: { $0 == best }) {
+                found.append(best)
+            }
+
+            vector += step
+        }
+
+        return found.isEmpty ? [(0, 0)] : found
+    }
+
+    fn write(_ range: Range<Int>, _ power: (Int, Int), to body: inout ByteBuffer) {
+        var values: I64?[>..] = []
+        values.reserveCapacity(range.count)
+        var (least, most) = (I64.max, I64.min)
+        for at in range {
+            let value = self.integer(at, power)
+            values.append(value)
+            if let value {
+                least = value < least ? value : least
+                most = value > most ? value : most
+            }
+        }
+
+        if most < least {
+            (least, most) = (0, 0)
+        }
+
+        // An exception is there as the least, which takes no more bits.
+        let exceptions = (0..<range.count).filter { values[$0] == none }
+        let bits = bitWidth(of: Int(most - least))
+        body.write(bytes: [U8(power.0), U8(power.1)])
+        body.writeU16(U16(exceptions.count))
+        if width == 4 {
+            body.writeI32(I32(least))
+        } else {
+            body.writeI64(least)
+        }
+
+        body.write(bytes: [U8(bits)])
+        var packed: U8[>..] = []
+        appendPacked(values.map { ($0 ?? least) - least }, width: bits, to: &packed)
+        body.write(bytes: packed)
+        for at in exceptions {
+            body.writeU16(U16(at))
+        }
+
+        for at in exceptions {
+            if width == 4 {
+                body.writeF32(shorts[range.lowerBound + at])
+            } else {
+                body.writeF64(longs[range.lowerBound + at])
+            }
+        }
+    }
+}

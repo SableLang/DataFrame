@@ -1,0 +1,116 @@
+module DataFrame
+
+/// Writes a table in FlatBuffers, each thing after what points to it.
+struct FlatWriter {
+    private var bytes: U8[>..] = []
+
+    /// The whole buffer, whose root is the table.
+    static fn write(_ root: FlatValue) -> U8[>..] {
+        var writer = FlatWriter()
+        writer.bytes.append(repeating: 0, count: 4)
+        writer.point(0, to: root)
+        writer.align(8)
+        return writer.bytes
+    }
+
+    private init() { }
+
+    /// Writes what is not within its table, and at the place how far off it is.
+    private mutating fn point(_ place: Int, to value: FlatValue) {
+        match value {
+            case .Text(let text) => {
+                self.align(4)
+                self.set(place, bytes.count - place)
+                let utf8 = text.utf8.toArray()
+                self.add(utf8.count)
+                bytes.append(contentsOf: utf8)
+                bytes.append(0)
+            }
+            case .Tables(let tables) => {
+                self.align(4)
+                self.set(place, bytes.count - place)
+                self.add(tables.count)
+                let start = bytes.count
+                bytes.append(repeating: 0, count: tables.count * 4)
+                for (at, table) in tables.enumerated() {
+                    self.point(start + at * 4, to: table)
+                }
+            }
+            case .Table(let fields) => self.write(fields, for: place)
+            default                 => preconditionFailure("a value that is within its table")
+        }
+    }
+
+    private mutating fn write(_ fields: (Int, FlatValue)[>..], for place: Int) {
+        // Where each field is, then the table: how far back that is, and the fields.
+        let slots = fields.isEmpty ? 0 : fields[fields.count - 1].0 + 1
+        var places = Int[>..](repeating: 0, count: slots)
+        var size = 4
+        for (slot, value) in fields {
+            let width = width(value)
+            size = (size + width - 1) / width * width
+            places[slot] = size
+            size += width
+        }
+
+        self.align(2)
+        while (bytes.count + 4 + slots * 2) % 4 != 0 {
+            bytes.append(0)
+        }
+
+        let head = bytes.count
+        self.add(short: 4 + slots * 2)
+        self.add(short: size)
+        for own in places {
+            self.add(short: own)
+        }
+
+        let table = bytes.count
+        self.set(place, table - place)
+        self.add(table - head)
+        bytes.append(repeating: 0, count: size - 4)
+        for (slot, value) in fields {
+            let at = table + places[slot]
+            match value {
+                case .Byte(let byte) => bytes[at] = byte
+                case .Flag(let flag) => bytes[at] = flag ? 1 : 0
+                case .Short(let number) => {
+                    bytes[at] = .truncating(number)
+                    bytes[at + 1] = .truncating(number >> 8)
+                }
+                case .Int(let number) => self.set(at, Int(number))
+                default               => self.point(at, to: value)
+            }
+        }
+    }
+
+    private mutating fn align(_ width: Int) {
+        while bytes.count % width != 0 {
+            bytes.append(0)
+        }
+    }
+
+    private mutating fn add(_ number: Int) {
+        bytes.append(repeating: 0, count: 4)
+        self.set(bytes.count - 4, number)
+    }
+
+    private mutating fn add(short number: Int) {
+        bytes.append(.truncating(number))
+        bytes.append(.truncating(number >> 8))
+    }
+
+    private mutating fn set(_ place: Int, _ number: Int) {
+        for at in 0..<4 {
+            bytes[place + at] = .truncating(number >> (at * 8))
+        }
+    }
+}
+
+private fn width(_ value: FlatValue) -> Int {
+    return match value {
+        case .Byte(_) | .Flag(_) => 1
+        case .Short(_)           => 2
+        default                  => 4
+    }
+}

@@ -1,0 +1,219 @@
+module DataFrame
+
+import Sable.Text
+
+/// What is said of the values of a column, so that a reader may leave them out: as
+/// `ParquetStatistics` reads it.
+struct ParquetBounds {
+    private var least: U8[>..]? = none
+    private var most: U8[>..]? = none
+    private var nullCount: Int = 0
+    private var nanCount: Int? = none
+
+    init() { }
+
+    /// Those of some values, and of so many nulls.
+    init(_ stored: ParquetStored, _ type: DataType, nullCount: Int) {
+        self.nullCount = nullCount
+        if stored.storage == .Float || stored.storage == .Double {
+            nanCount = 0
+        }
+
+        if stored.count == 0 {
+            return
+        }
+
+        match (stored.storage, type) {
+            case (.Bits, _) => {
+                let trues = stored.bits.setCount
+                least = [trues == stored.count ? 1 : 0]
+                most = [trues == 0 ? 0 : 1]
+            }
+            case (.Int32, .U8) | (.Int32, .U16) | (.Int32, .U32) => self.find(stored.data.reinterpreted(as: U32.self))
+            case (.Int32, _)                                     => self.find(stored.data.reinterpreted(as: I32.self))
+            case (.Int64, .U64)                                  => self.find(stored.data.reinterpreted(as: U64.self))
+            case (.Int64, _)                                     => self.find(stored.data.reinterpreted(as: I64.self))
+            case (.Float, _) => {
+                var (low, high, found) = (F32.infinity, -F32.infinity, 0)
+                for value in stored.data.reinterpreted(as: F32.self) {
+                    found += value == value ? 1 : 0
+                    low = value < low ? value : low
+                    high = value > high ? value : high
+                }
+
+                nanCount = stored.count - found
+                if found > 0 {
+                    // Either 0 may be there where one is.
+                    least = [low == 0 ? -0.0 : low].bytes.toArray()
+                    most = [high == 0 ? 0.0 : high].bytes.toArray()
+                }
+            }
+            case (.Double, _) => {
+                var (low, high, found) = (F64.infinity, -F64.infinity, 0)
+                for value in stored.data.reinterpreted(as: F64.self) {
+                    found += value == value ? 1 : 0
+                    low = value < low ? value : low
+                    high = value > high ? value : high
+                }
+
+                nanCount = stored.count - found
+                if found > 0 {
+                    least = [low == 0 ? -0.0 : low].bytes.toArray()
+                    most = [high == 0 ? 0.0 : high].bytes.toArray()
+                }
+            }
+            default => {
+                var (low, high) = (0, 0)
+                let isSigned = stored.storage.isFixedBytes
+                let data = stored.data
+                // Most are told apart by how they begin.
+                var lowStart = start(data, stored.bytes(at: 0), isSigned)
+                var highStart = lowStart
+                for at in 1..<stored.count {
+                    let own = stored.bytes(at: at)
+                    let start = start(data, own, isSigned)
+                    if start < lowStart || (start == lowStart && isBelow(data, own, data, stored.bytes(at: low), isSigned)) {
+                        (low, lowStart) = (at, start)
+                    } else if start > highStart || (start == highStart && isBelow(data, stored.bytes(at: high), data, own, isSigned)) {
+                        (high, highStart) = (at, start)
+                    }
+                }
+
+                least = stored.data[stored.bytes(at: low)].toArray()
+                most = stored.data[stored.bytes(at: high)].toArray()
+            }
+        }
+    }
+
+    private mutating fn find<T: FixedWidthInteger & PlainData>(_ values: T[:]) {
+        var (low, high) = (values[0], values[0])
+        for value in values {
+            low = value < low ? value : low
+            high = value > high ? value : high
+        }
+
+        least = [low].bytes.toArray()
+        most = [high].bytes.toArray()
+    }
+
+    /// Those of both together.
+    mutating fn add(_ other: ParquetBounds, _ stored: ParquetStorage, _ type: DataType) {
+        nullCount += other.nullCount
+        if let count = other.nanCount {
+            nanCount = (nanCount ?? 0) + count
+        }
+
+        if let own = other.least, least == none || isLess(own, least!, stored, type) {
+            least = own
+        }
+
+        if let own = other.most, most == none || isLess(most!, own, stored, type) {
+            most = own
+        }
+    }
+
+    fn write(_ writer: inout ThriftWriter, _ storage: ParquetStorage, _ type: DataType) {
+        writer.long(3, nullCount)
+        // A long text is cut, what is left of the greatest made one that is after it.
+        let isText = isText(type)
+        let (low, isLeast) = storage == .Bytes ? (least.map { cut($0, isText) }, (least?.count ?? 0) <= longest) : (least, true)
+        let (high, isMost) = storage == .Bytes ? (most.flatMap { raised($0, isText) }, (most?.count ?? 0) <= longest) : (most, true)
+        if let high {
+            writer.binary(5, high)
+        }
+
+        if let low {
+            writer.binary(6, low)
+        }
+
+        if high != none {
+            writer.bool(7, isMost)
+        }
+
+        if low != none {
+            writer.bool(8, isLeast)
+        }
+
+        if let nanCount {
+            writer.long(9, nanCount)
+        }
+    }
+}
+
+/// How many bytes of a text are kept.
+private let longest: Int = 64
+
+private fn cut(_ bytes: U8[>..], _ isText: Bool) -> U8[>..] {
+    if bytes.count <= longest {
+        return bytes
+    }
+
+    var end = longest
+    // Not within a character.
+    while isText && end > 0 && (bytes[end] & 0xC0) == 0x80 {
+        end -= 1
+    }
+
+    return bytes[..<end].toArray()
+}
+
+/// The bytes, or fewer that are after all that begin as they do; none where there is no
+/// such.
+private fn raised(_ bytes: U8[>..], _ isText: Bool) -> U8[>..]? {
+    if bytes.count <= longest {
+        return bytes
+    }
+
+    var made = cut(bytes, isText)
+    // Only ASCII of a text, the one after which is a character too.
+    while let last = made.last {
+        if last < (isText ? 0x7F : 0xFF) {
+            made[made.count - 1] = last + 1
+            return made
+        }
+
+        made.removeLast()
+    }
+
+    return none
+}
+
+/// The first eight bytes as a number that is in their order, with 0 for those there are
+/// not.
+private fn start(_ data: U8[:], _ range: Range<Int>, _ isSigned: Bool) -> U64 {
+    let flip: U64 = isSigned ? 1 << 63 : 0
+    if range.count >= 8 {
+        return data.readU64(at: range.lowerBound, endian: .Big) ^ flip
+    }
+
+    var made: U64 = 0
+    for at in range {
+        made = made << 8 | U64(data[at])
+    }
+
+    return (range.isEmpty ? 0 : made << U64((8 - range.count) * 8)) ^ flip
+}
+
+/// Whether the first is before the second, of bytes as they are, or of numbers whose
+/// greatest byte is first.
+private fn isBelow(_ a: U8[:], _ own: Range<Int>, _ b: U8[:], _ other: Range<Int>, _ isSigned: Bool) -> Bool {
+    let flip: U8 = isSigned ? 0x80 : 0
+    for at in 0..<smaller(own.count, other.count) {
+        let (x, y) = (a[own.lowerBound + at], b[other.lowerBound + at])
+        if x != y {
+            return at == 0 ? (x ^ flip) < (y ^ flip) : x < y
+        }
+    }
+
+    return own.count < other.count
+}
+
+private fn isLess(_ a: U8[>..], _ b: U8[>..], _ storage: ParquetStorage, _ type: DataType) -> Bool {
+    return match storage {
+        case .Int32  => type == .U8 || type == .U16 || type == .U32 ? a.readU32(at: 0, endian: .Little) < b.readU32(at: 0, endian: .Little) : a.readI32(at: 0, endian: .Little) < b.readI32(at: 0, endian: .Little)
+        case .Int64  => type == .U64 ? a.readU64(at: 0, endian: .Little) < b.readU64(at: 0, endian: .Little) : a.readI64(at: 0, endian: .Little) < b.readI64(at: 0, endian: .Little)
+        case .Float  => F32.fromBits(a.readU32(at: 0, endian: .Little)) < F32.fromBits(b.readU32(at: 0, endian: .Little))
+        case .Double => F64.fromBits(a.readU64(at: 0, endian: .Little)) < F64.fromBits(b.readU64(at: 0, endian: .Little))
+        default      => isBelow(a, 0..<a.count, b, 0..<b.count, storage.isFixedBytes)
+    }
+}

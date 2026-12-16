@@ -15,7 +15,9 @@ final class ParquetSource: ScanSource {
         bytes = try input.open()
         do {
             metadata = try ParquetMetadata(bytes)
-            nodes = try ParquetNode.all(metadata.elements, options)
+            let found = try ParquetNode.all(metadata.elements, options)
+            let arrow = metadata.arrow
+            nodes = arrow.count == found.count ? (0..<found.count).map { found[$0].restored(by: arrow[$0]) } : found
         } catch {
             throw .Unreadable(source: input.name, reason: error.reason)
         }

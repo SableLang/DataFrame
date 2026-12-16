@@ -16,6 +16,9 @@ fn parquetChunk(_ column: ParquetColumn, _ data: U8[>..], _ ends: I64[>..], _ bi
         case (.Int32, .Decimal(let digits, _)) => return chunk(try decimals(data.reinterpreted(as: I32.self).map { I128($0) }, digits).bytes)
         case (.Int64, .Decimal(let digits, _)) => return chunk(try decimals(data.reinterpreted(as: I64.self).map { I128($0) }, digits).bytes)
         case (.Int32, _)                       => return chunk(resized(data.reinterpreted(as: I32.self), column.type))
+        case (.Int64, .Datetime(.Second, _)) => {
+            return chunk(data.reinterpreted(as: I64.self).map { $0 / 1000 - ($0 % 1000 < 0 ? 1 : 0) }.bytes)
+        }
         case (.Int64, _)                       => return chunk(resized(data.reinterpreted(as: I64.self), column.type))
         case (.Int96, .Datetime(let unit, _))  => return chunk(try days(data, unit).bytes)
         case (.FixedBytes(2), .F32)            => return chunk(data.reinterpreted(as: U16.self).map { F32(F16.fromBits($0)) }.bytes)
@@ -29,9 +32,10 @@ fn parquetChunk(_ column: ParquetColumn, _ data: U8[>..], _ ends: I64[>..], _ bi
             return chunk(try decimals(values, digits).bytes)
         }
         case (.FixedBytes(let width), _) => return chunk(data, (0...count).map { I64($0 * width) })
-        case (_, .String) => {
+        case (_, .String) | (_, .Categorical) => {
             do {
-                return try ColumnChunk(type: .String, count: count, validity: none, buffers: [ends.bytes, data])
+                let texts = try ColumnChunk(type: .String, count: count, validity: none, buffers: [ends.bytes, data])
+                return column.type == .String ? texts : try castColumn(Column(texts), to: column.type, orNull: false).whole
             } catch {
                 throw ParquetFailure { reason: "it has text that is not UTF-8" }
             }

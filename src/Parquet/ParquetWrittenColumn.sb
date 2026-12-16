@@ -1,0 +1,55 @@
+module DataFrame
+
+/// What the foot of a file says of a column in a row group: as `ParquetColumnPart` reads
+/// it.
+struct ParquetWrittenColumn {
+    private let leaf: ParquetLeaf
+    private let encoding: ParquetEncoding
+    var dictionaryOffset: Int? = none
+    var dataOffset: Int = 0
+    var valueCount: Int = 0
+    var bounds: ParquetBounds = ParquetBounds()
+    private var compressedSize: Int = 0
+    private(set) var uncompressedSize: Int = 0
+
+    init(_ leaf: ParquetLeaf, _ encoding: ParquetEncoding) {
+        self.leaf = leaf
+        self.encoding = encoding
+    }
+
+    mutating fn add(_ page: ParquetWrittenPage) {
+        compressedSize += page.bytes.count
+        uncompressedSize += page.uncompressedSize
+    }
+
+    fn write(_ writer: inout ThriftWriter, _ compression: ParquetCompression) {
+        // Where its metadata is again, which none is now.
+        writer.long(2, 0)
+        writer.structure(3) { writer in
+            writer.int(1, match leaf.storage {
+                case .Bits          => 0
+                case .Int32         => 1
+                case .Int64         => 2
+                case .Int96         => 3
+                case .Float         => 4
+                case .Double        => 5
+                case .Bytes         => 6
+                case .FixedBytes(_) => 7
+            })
+
+            // With that of the levels, and of the dictionary's values.
+            writer.ints(2, encoding == .RunLength ? [3] : encoding == .Dictionary ? [0, 3, 8] : [3, encoding.code])
+            writer.texts(3, leaf.path)
+            writer.int(4, compression.code)
+            writer.long(5, valueCount)
+            writer.long(6, uncompressedSize)
+            writer.long(7, compressedSize)
+            writer.long(9, dataOffset)
+            if let dictionaryOffset {
+                writer.long(11, dictionaryOffset)
+            }
+
+            writer.structure(12) { bounds.write(&$0, leaf.storage, leaf.type) }
+        }
+    }
+}

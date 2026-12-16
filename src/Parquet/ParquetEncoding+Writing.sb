@@ -1,0 +1,237 @@
+module DataFrame
+
+// What `ParquetValues` reads, written.
+
+extension ParquetEncoding {
+    /// The bytes of values in it, which suits how they are stored. A dictionary's places
+    /// are written by `codesWritten`.
+    fn written(_ stored: ParquetStored) -> U8[>..] {
+        return match self {
+            case .Plain | .Dictionary  => plain(stored)
+            case .DeltaBinaryPacked    => stored.storage == .Int32 ? differences(stored.data.reinterpreted(as: I32.self)) : differences(stored.data.reinterpreted(as: I64.self))
+            case .DeltaLengthByteArray => lengths(stored)
+            case .DeltaByteArray       => prefixes(stored)
+            case .ByteStreamSplit      => split(stored)
+            case .Alp                  => alpWritten(stored)
+            case .RunLength => {
+                var values: I32[>..] = []
+                values.reserveCapacity(stored.count)
+                for at in 0..<stored.count {
+                    values.append(stored.bits[at] ? 1 : 0)
+                }
+
+                return sized(runsWritten(values, width: 1))
+            }
+        }
+    }
+}
+
+/// The places in a dictionary of so many, after how many bits each has.
+fn codesWritten(_ codes: I32[:], of count: Int) -> U8[>..] {
+    let width = bitWidth(of: larger(count - 1, 0))
+    var made: U8[>..] = [U8(width)]
+    made.append(contentsOf: runsWritten(codes, width: width))
+    return made
+}
+
+/// Bytes after how many they are.
+fn sized(_ bytes: U8[:]) -> U8[>..] {
+    var made = ByteBuffer(endian: .Little)
+    made.writeU32(U32(bytes.count))
+    made.write(bytes: bytes)
+    return made.takeBytes()
+}
+
+/// Numbers of so many bits each, as runs of one number where it is there often enough in
+/// a row, and one after another where not.
+fn runsWritten(_ values: I32[:], width: Int) -> U8[>..] {
+    var made: U8[>..] = []
+    var (at, start) = (0, 0)
+    fn add(upTo end: Int) {
+        if end > start {
+            appendVarint(U64((end - start + 7) / 8) << 1 | 1, to: &made)
+            appendPacked(values[start..<end], width: width, to: &made)
+            made.append(repeating: 0, count: (end - start + 7) / 8 * width - ((end - start) * width + 7) / 8)
+        }
+    }
+
+    while at < values.count {
+        let value = values[at]
+        var end = at + 1
+        while end < values.count && values[end] == value {
+            end += 1
+        }
+
+        // Those before it are written eight at a time, so some of it may go with them.
+        let taken = (start - at) & 7
+        if end - at - taken >= 8 {
+            add(upTo: at + taken)
+            appendVarint(U64(end - at - taken) << 1, to: &made)
+            for byte in 0..<((width + 7) / 8) {
+                made.append(.truncating(value >> (byte * 8)))
+            }
+
+            start = end
+        }
+
+        at = end
+    }
+
+    add(upTo: values.count)
+    return made
+}
+
+/// Adds numbers of up to 64 bits each one after another, the first bit of a byte the
+/// least.
+fn appendPacked<T: FixedWidthInteger>(_ values: T[:], width: Int, to made: inout U8[>..]) {
+    if width == 0 {
+        return
+    }
+
+    let mask = width == 64 ? U64.max : (1 << U64(width)) - 1
+    var (word, used): (U64, Int) = (0, 0)
+    for value in values {
+        let own = U64.truncating(value) & mask
+        word |= own << U64(used)
+        used += width
+        if used >= 64 {
+            for byte in 0..<8 {
+                made.append(.truncating(word >> U64(byte * 8)))
+            }
+
+            used -= 64
+            word = used == 0 ? 0 : own >> U64(width - used)
+        }
+    }
+
+    while used > 0 {
+        made.append(.truncating(word))
+        word >>= 8
+        used -= 8
+    }
+}
+
+/// One after another, texts after their lengths.
+private fn plain(_ stored: ParquetStored) -> U8[>..] {
+    if stored.storage == .Bits {
+        // What is past the last bit is nothing.
+        var made = BitmapBuilder()
+        made.append(contentsOf: stored.bits)
+        return made.finish().bytes.toArray()
+    }
+
+    if stored.storage != .Bytes {
+        return stored.data.toArray()
+    }
+
+    var made = ByteBuffer(endian: .Little)
+    made.reserveCapacity(stored.size(0..<stored.count))
+    // Not by a slice for each, which threads that share the bytes would count.
+    unsafe {
+        stored.data.withPointer { start in
+            for at in 0..<stored.count {
+                let own = stored.bytes(at: at)
+                made.writeU32(U32(own.count))
+                made.write(from: start + own.lowerBound, byteCount: own.count)
+            }
+        }
+    }
+
+    return made.takeBytes()
+}
+
+private fn split(_ stored: ParquetStored) -> U8[>..] {
+    let (width, count) = (stored.storage.width!, stored.count)
+    let data = stored.data
+    var made: U8[>..] = []
+    made.reserveCapacity(count * width)
+    for byte in 0..<width {
+        for at in 0..<count {
+            made.append(data[at * width + byte])
+        }
+    }
+
+    return made
+}
+
+private let deltaBlock: Int = 128
+private let deltaPart: Int = 32
+
+/// How each differs from the one before, in blocks, whose least is taken off.
+private fn differences<T: FixedWidthInteger & SignedInteger & PlainData>(_ values: T[:]) -> U8[>..] {
+    var made: U8[>..] = []
+    appendVarint(U64(deltaBlock), to: &made)
+    appendVarint(U64(deltaBlock / deltaPart), to: &made)
+    appendVarint(U64(values.count), to: &made)
+    appendVarint(values.isEmpty ? 0 : zigzag(.truncating(values[0])), to: &made)
+    var at = 1
+    while at < values.count {
+        // In the values' own bits, past the end of which they go on at the other.
+        let end = smaller(at + deltaBlock, values.count)
+        var steps: T[>..] = []
+        var least = T.max
+        for next in at..<end {
+            let step = values[next] &- values[next - 1]
+            steps.append(step)
+            least = step < least ? step : least
+        }
+
+        appendVarint(zigzag(.truncating(least)), to: &made)
+        var rests = steps.map { U64.truncating($0 &- least) & (T.bitWidth == 32 ? 0xFFFF_FFFF : .max) }
+        rests.append(repeating: 0, count: deltaBlock - rests.count)
+        var widths: Int[>..] = []
+        for part in 0..<(deltaBlock / deltaPart) {
+            var all: U64 = 0
+            for rest in rests[(part * deltaPart)..<((part + 1) * deltaPart)] {
+                all |= rest
+            }
+
+            widths.append(64 - all.leadingZeroCount)
+            made.append(U8(64 - all.leadingZeroCount))
+        }
+
+        for (part, width) in widths.enumerated() {
+            appendPacked(rests[(part * deltaPart)..<((part + 1) * deltaPart)], width: width, to: &made)
+        }
+
+        at = end
+    }
+
+    return made
+}
+
+private fn lengths(_ stored: ParquetStored) -> U8[>..] {
+    var made = differences((0..<stored.count).map { I32(stored.bytes(at: $0).count) })
+    if stored.count > 0 {
+        made.append(contentsOf: stored.data[stored.bytes(at: 0).lowerBound..<stored.bytes(at: stored.count - 1).upperBound])
+    }
+
+    return made
+}
+
+private fn prefixes(_ stored: ParquetStored) -> U8[>..] {
+    let data = stored.data
+    var (shared, rests): (I32[>..], I32[>..]) = ([], [])
+    var bytes: U8[>..] = []
+    var last = 0..<0
+    for at in 0..<stored.count {
+        let own = stored.bytes(at: at)
+        var same = 0
+        while same < own.count && same < last.count && data[own.lowerBound + same] == data[last.lowerBound + same] {
+            same += 1
+        }
+
+        shared.append(I32(same))
+        rests.append(I32(own.count - same))
+        for place in (own.lowerBound + same)..<own.upperBound {
+            bytes.append(data[place])
+        }
+
+        last = own
+    }
+
+    var made = differences(shared)
+    made.append(contentsOf: differences(rests))
+    made.append(contentsOf: bytes)
+    return made
+}

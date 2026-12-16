@@ -1,0 +1,117 @@
+module DataFrame
+
+/// Writes Thrift's compact protocol, whose fields go by their numbers, in their order.
+struct ThriftWriter {
+    private(set) var bytes: U8[>..] = []
+
+    // The last field of each struct that is open.
+    private var lasts: Int[>..] = [0]
+
+    init() { }
+
+    mutating fn int(_ id: Int, _ value: Int) {
+        self.head(id, 5)
+        appendVarint(zigzag(I64(value)), to: &bytes)
+    }
+
+    mutating fn long(_ id: Int, _ value: Int) {
+        self.head(id, 6)
+        appendVarint(zigzag(I64(value)), to: &bytes)
+    }
+
+    mutating fn bool(_ id: Int, _ value: Bool) {
+        self.head(id, value ? 1 : 2)
+    }
+
+    /// One byte as a number.
+    mutating fn byte(_ id: Int, _ value: Int) {
+        self.head(id, 3)
+        bytes.append(.truncating(value))
+    }
+
+    mutating fn binary(_ id: Int, _ value: U8[:]) {
+        self.head(id, 8)
+        self.put(value)
+    }
+
+    mutating fn text(_ id: Int, _ value: String) {
+        self.binary(id, value.utf8.toArray())
+    }
+
+    mutating fn structure(_ id: Int, _ body: (inout ThriftWriter) -> Void) {
+        self.head(id, 12)
+        self.element(body)
+    }
+
+    mutating fn ints(_ id: Int, _ values: Int[>..]) {
+        self.list(id, 5, values.count)
+        for value in values {
+            appendVarint(zigzag(I64(value)), to: &bytes)
+        }
+    }
+
+    mutating fn texts(_ id: Int, _ values: String[>..]) {
+        self.list(id, 8, values.count)
+        for value in values {
+            self.put(value.utf8.toArray())
+        }
+    }
+
+    /// A list of structs, each of which the body writes the fields of.
+    mutating fn structures<T>(_ id: Int, _ values: T[>..], _ body: (inout ThriftWriter, T) -> Void) {
+        self.list(id, 12, values.count)
+        for value in values {
+            lasts.append(0)
+            body(&self, value)
+            self.end()
+        }
+    }
+
+    /// Ends a struct; the one that everything is in, at last.
+    mutating fn end() {
+        bytes.append(0)
+        lasts.removeLast()
+    }
+
+    private mutating fn element(_ body: (inout ThriftWriter) -> Void) {
+        lasts.append(0)
+        body(&self)
+        self.end()
+    }
+
+    private mutating fn list(_ id: Int, _ type: U8, _ count: Int) {
+        self.head(id, 9)
+        if count < 15 {
+            bytes.append(U8(count) << 4 | type)
+        } else {
+            bytes.append(0xF0 | type)
+            appendVarint(U64(count), to: &bytes)
+        }
+    }
+
+    private mutating fn put(_ value: U8[:]) {
+        appendVarint(U64(value.count), to: &bytes)
+        bytes.append(contentsOf: value)
+    }
+
+    private mutating fn head(_ id: Int, _ type: U8) {
+        let past = id - lasts[lasts.count - 1]
+        precondition(past > 0 && past < 16, "field \(id) is out of order")
+        lasts[lasts.count - 1] = id
+        bytes.append(U8(past) << 4 | type)
+    }
+}
+
+/// A number in as few times seven bits as it takes, the least first.
+fn appendVarint(_ value: U64, to bytes: inout U8[>..]) {
+    var rest = value
+    while rest >= 0x80 {
+        bytes.append(U8.truncating(rest) | 0x80)
+        rest >>= 7
+    }
+
+    bytes.append(.truncating(rest))
+}
+
+/// A signed number as one that is small where that is near 0.
+fn zigzag(_ value: I64) -> U64 => ((value << 1) ^ (value >> 63)) unchecked as U64

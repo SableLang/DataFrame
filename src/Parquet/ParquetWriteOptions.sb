@@ -1,0 +1,33 @@
+module DataFrame
+
+/// How a frame is written as Parquet, by `DataFrame.writeParquet` and
+/// `DataFrame.toParquet`.
+///
+/// ```sable
+/// var options = ParquetWriteOptions()
+/// options.compression = .Snappy
+/// options.encodings = ["id": .DeltaBinaryPacked]
+/// let bytes = try! DataFrame([Series("id", [1, 2, 3])]).toParquet(options)
+/// assert(try! DataFrame.parseParquet(bytes: bytes).rowCount == 3)
+/// ```
+public struct ParquetWriteOptions {
+    /// How pages are compressed.
+    public var compression: ParquetCompression = .Zstd
+
+    /// How many rows a row group has at most. A reader can leave out a group whose
+    /// least and greatest values a condition rules out, so fewer may be read faster,
+    /// if the rows are in some order; more make a smaller file. One group at a time is
+    /// held in memory, as it is written.
+    public var rowGroupSize: Int = 1 << 20
+
+    /// How the values of the columns of these names are written, and of all that is in
+    /// them for a List or a Struct. The others have a dictionary where their values
+    /// are few enough, and are plain otherwise.
+    public var encodings: Dictionary<String, ParquetEncoding> = [:]
+
+    /// Whether pages have checksums, so that a reader finds out if they are damaged.
+    public var hasChecksums: Bool = false
+
+    /// The defaults.
+    public init() { }
+}

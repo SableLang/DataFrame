@@ -1,0 +1,7 @@
+module DataFrame
+
+/// What the foot of a file says of a row group.
+struct ParquetWrittenGroup {
+    let columns: ParquetWrittenColumn[>..]
+    let rowCount: Int
+}

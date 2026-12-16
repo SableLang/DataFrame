@@ -67,6 +67,40 @@ public struct Bitmap {
         }
     }
 
+    /// Where bits are set, found by the word.
+    var setPlaces: Int[>..] {
+        get {
+            var places: Int[>..] = []
+            places.reserveCapacity(self.setCount)
+            let bytes = self.bytes
+            var start = 0
+            while start < count {
+                var word: U64 = 0
+                if start / 8 + 8 <= bytes.count {
+                    word = bytes.readU64(at: start / 8, endian: .Little)
+                } else {
+                    for at in (start / 8)..<bytes.count {
+                        word |= U64(bytes[at]) << U64(at * 8 - start)
+                    }
+                }
+
+                // What follows the last bit is not one.
+                if count - start < 64 {
+                    word &= (1 << U64(count - start)) - 1
+                }
+
+                while word != 0 {
+                    places.append(start + word.trailingZeroCount)
+                    word &= word - 1
+                }
+
+                start += 64
+            }
+
+            return places
+        }
+    }
+
     /// The bits of the range, sharing the bytes.
     public fn sliced(_ range: Range<Int>) -> Bitmap {
         precondition(range.lowerBound >= 0 && range.upperBound <= count, "bits \(range.lowerBound) to \(range.upperBound) of \(count)")

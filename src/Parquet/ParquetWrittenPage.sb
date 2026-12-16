@@ -1,0 +1,60 @@
+module DataFrame
+
+import Sable.IO.Compression
+import Sable.IO.Hashing
+
+/// A page as it is in a file, its header with it.
+struct ParquetWrittenPage {
+    let bytes: U8[>..]
+
+    /// How many bytes it would be if it were not compressed.
+    let uncompressedSize: Int
+
+    /// A page of a dictionary where 'levelCount' is none, otherwise one of data with so
+    /// many levels. Throws for one that has more bytes than a header can say.
+    init(_ values: U8[:], _ count: Int, levelCount: Int?, encoding: Int, _ options: ParquetWriteOptions) throws(ParquetFailure) {
+        if values.count > Int(I32.max) {
+            throw ParquetFailure { reason: "one of its values, or a row's List, has more than 2 GiB" }
+        }
+
+        let own = match options.compression {
+            case .None   => values
+            case .Snappy => Snappy.compress(values)
+            case .Gzip   => Gzip.compress(values)
+            case .Brotli => Brotli.compress(values)
+            case .Lz4    => Lz4Block.compress(values)
+            // The next levels take longer, and make few columns much smaller.
+            case .Zstd => Zstd.compress(values, level: 2, checksum: false)
+        }
+
+        var header = ThriftWriter()
+        header.int(1, levelCount == none ? 2 : 0)
+        header.int(2, values.count)
+        header.int(3, own.count)
+        if options.hasChecksums {
+            header.int(4, Int(Crc32.hash(own) unchecked as I32))
+        }
+
+        if let levelCount {
+            header.structure(5) { writer in
+                writer.int(1, levelCount)
+                writer.int(2, encoding)
+                writer.int(3, 3)
+                writer.int(4, 3)
+            }
+        } else {
+            header.structure(7) { writer in
+                writer.int(1, count)
+                writer.int(2, encoding)
+            }
+        }
+
+        header.end()
+        var made: U8[>..] = []
+        made.reserveCapacity(header.bytes.count + own.count)
+        made.append(contentsOf: header.bytes)
+        uncompressedSize = header.bytes.count + values.count
+        made.append(contentsOf: own)
+        bytes = made
+    }
+}

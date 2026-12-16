@@ -1,0 +1,14 @@
+module DataFrame
+
+/// A value of FlatBuffers, which Arrow writes its schemas in.
+union FlatValue {
+    Byte(U8)
+    Flag(Bool)
+    Short(I16)
+    Int(I32)
+    Text(String)
+
+    /// Its fields by their numbers, which only rise.
+    Table((Int, FlatValue)[>..])
+    Tables(FlatValue[>..])
+}

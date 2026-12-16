@@ -37,6 +37,46 @@ struct ParquetNode {
     }
 }
 
+extension ParquetNode {
+    /// The same, of the types that Arrow's schema has where Parquet has none such: a
+    /// zone, a Duration, seconds, and Categorical.
+    fn restored(by field: ArrowField?) -> ParquetNode {
+        guard let field, field.name == name || isElement(name) else {
+            return self
+        }
+
+        match shape {
+            case .Values(var column) => {
+                column.type = restoredType(column, field.kind)
+                return ParquetNode { name: name, type: column.type, shape: .Values(column), definition: definition }
+            }
+            case .Fields(let fields) => {
+                let children = field.children
+                let made = (0..<fields.count).map { fields[$0].restored(by: $0 < children.count ? children[$0] : none) }
+                return ParquetNode { name: name, type: .Struct(made.map { Field($0.name, $0.type) }), shape: .Fields(made), definition: definition }
+            }
+            case .Elements(let nodes, let repetition, let start) => {
+                let made = nodes[0].restored(by: field.children.first)
+                return ParquetNode { name: name, type: .List(made.type), shape: .Elements([made], repetition: repetition, definition: start), definition: definition }
+            }
+        }
+    }
+}
+
+/// What writers call the elements of a List, and of a Map, which differs.
+private fn isElement(_ name: String) -> Bool => ["element", "item", "array", "key_value", "entries"].contains(name)
+
+private fn restoredType(_ column: ParquetColumn, _ kind: ArrowKind) -> DataType {
+    return match (column.type, kind) {
+        // Parquet has no seconds: they are written as milliseconds.
+        case (.Datetime(let unit, let zone), .Timestamp(let own, let ownZone)) where column.storage == .Int64 =>
+            .Datetime(unit: unit == .Millisecond && own == .Second ? own : unit, zone: zone == none ? none : ownZone ?? zone)
+        case (.I64, .Duration(let unit)) where column.annotation == .None => .Duration(unit: unit)
+        case (.String, .Categorical)                                      => .Categorical
+        default                                                           => column.type
+    }
+}
+
 /// Where in a schema something is: what it is in.
 private struct ParquetPlace {
     var path: String = ""

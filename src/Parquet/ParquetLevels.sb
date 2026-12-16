@@ -1,0 +1,121 @@
+module DataFrame
+
+/// Which values of a leaf there are in some rows, and the levels that say what they are
+/// in.
+struct ParquetLevels {
+    /// The chunk whose values they are.
+    let chunk: ColumnChunk
+
+    /// Where those are that are not null; none for all of the chunk.
+    let places: Int[>..]?
+
+    /// How many levels there are: for each value, each null, and each List without any.
+    let count: Int
+
+    /// Where a column of the frame has nulls, which is all that its levels say.
+    let validity: Bitmap?
+
+    /// The levels within Lists and Structs; empty for a column of the frame.
+    let definitions: I32[>..]
+    let repetitions: I32[>..]
+
+    /// Goes into a column's chunk as far as the leaf.
+    init(_ leaf: ParquetLeaf, _ column: ColumnChunk) {
+        if leaf.steps.isEmpty {
+            chunk = column
+            count = column.count
+            (definitions, repetitions) = ([], [])
+            let hasNulls = column.nullCount > 0
+            validity = hasNulls ? column.validity : none
+            places = hasNulls ? column.validity!.setPlaces : none
+            return
+        }
+
+        // Where each entry is in the chunk gone into, -1 for one that ended before it.
+        var chunk = column
+        var places = (0..<column.count).toArray()
+        var definitions = I32[>..](repeating: 0, count: column.count)
+        var repetitions = definitions
+        var depth: I32 = 0
+        for step in leaf.steps {
+            let hasNulls = chunk.nullCount > 0
+            for at in 0..<places.count {
+                if places[at] >= 0 {
+                    if hasNulls && chunk.isNull(at: places[at]) {
+                        places[at] = -1
+                    } else {
+                        definitions[at] += 1
+                    }
+                }
+            }
+
+            if let step {
+                chunk = chunk.children[step]
+                continue
+            }
+
+            depth += 1
+            var (ownPlaces, ownDefinitions, ownRepetitions): (Int[>..], I32[>..], I32[>..]) = ([], [], [])
+            let offsets = chunk.offsets
+            for at in 0..<places.count {
+                let place = places[at]
+                let run = place < 0 ? 0..<0 : Int(offsets[place])..<Int(offsets[place + 1])
+                if run.isEmpty {
+                    ownPlaces.append(-1)
+                    ownDefinitions.append(definitions[at])
+                    ownRepetitions.append(repetitions[at])
+                    continue
+                }
+
+                for element in run {
+                    ownPlaces.append(element)
+                    ownDefinitions.append(definitions[at] + 1)
+                    ownRepetitions.append(element == run.lowerBound ? repetitions[at] : depth)
+                }
+            }
+
+            (places, definitions, repetitions) = (ownPlaces, ownDefinitions, ownRepetitions)
+            chunk = chunk.children[0]
+        }
+
+        var there: Int[>..] = []
+        there.reserveCapacity(places.count)
+        let hasNulls = chunk.nullCount > 0
+        for at in 0..<places.count {
+            if places[at] >= 0 && !(hasNulls && chunk.isNull(at: places[at])) {
+                definitions[at] += 1
+                there.append(places[at])
+            }
+        }
+
+        self.chunk = chunk
+        // All of them in their order, unless some are left out.
+        self.places = there.count == chunk.count ? none : there
+        count = places.count
+        validity = none
+        self.definitions = definitions
+        self.repetitions = repetitions
+    }
+
+    /// Which row one of the values that are there is of.
+    fn row(ofValue index: Int) -> Int {
+        if definitions.isEmpty {
+            return places.map { $0[index] } ?? index
+        }
+
+        let most = definitions.reduce(0 as I32) { $1 > $0 ? $1 : $0 }
+        var (row, left) = (-1, index)
+        for at in 0..<count {
+            row += repetitions[at] == 0 ? 1 : 0
+            if definitions[at] == most {
+                if left == 0 {
+                    break
+                }
+
+                left -= 1
+            }
+        }
+
+        return row
+    }
+}

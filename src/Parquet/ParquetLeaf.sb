@@ -1,0 +1,210 @@
+module DataFrame
+
+/// A column of Parquet that is written: the values of a column of a frame, or what is in
+/// one at some depth.
+struct ParquetLeaf {
+    /// Which of the frame's columns it is of.
+    let column: Int
+
+    /// The names on the way to it.
+    let path: String[>..]
+
+    /// What is gone into on the way: each field of a Struct by its place, and for a List
+    /// its elements.
+    let steps: Int?[>..]
+    let type: DataType
+    let storage: ParquetStorage
+
+    /// The levels of a value that is there.
+    let definition: Int
+    let repetition: Int
+
+    /// Those of a frame with that schema, in the order that a file has them.
+    static fn all(_ schema: Schema) -> ParquetLeaf[>..] {
+        var leaves: ParquetLeaf[>..] = []
+        for (at, field) in schema.fields.enumerated() {
+            addLeaves(&leaves, ParquetLeaf { column: at, path: [field.name], steps: [], type: field.type, storage: .Bits, definition: 1, repetition: 0 })
+        }
+
+        return leaves
+    }
+}
+
+/// Adds those that something of any type is made of, all of which may be null.
+private fn addLeaves(_ leaves: inout ParquetLeaf[>..], _ of: ParquetLeaf) {
+    fn inner(_ names: String[>..], _ step: Int?, _ type: DataType, _ definition: Int, _ repetition: Int) -> ParquetLeaf {
+        var (path, steps) = (of.path, of.steps)
+        path.append(contentsOf: names)
+        steps.append(step)
+        return ParquetLeaf { column: of.column, path: path, steps: steps, type: type, storage: .Bits, definition: definition, repetition: repetition }
+    }
+
+    match of.type {
+        case .List(let element) => addLeaves(&leaves, inner(["list", "element"], none, element, of.definition + 2, of.repetition + 1))
+        case .Struct(let fields) => {
+            for (at, field) in fields.enumerated() {
+                addLeaves(&leaves, inner([field.name], at, field.type, of.definition + 1, of.repetition))
+            }
+        }
+        default => leaves.append(ParquetLeaf {
+            column: of.column,
+            path: of.path,
+            steps: of.steps,
+            type: of.type,
+            storage: storage(of.type),
+            definition: of.definition,
+            repetition: of.repetition,
+        })
+    }
+}
+
+/// How a type's values are stored.
+private fn storage(_ type: DataType) -> ParquetStorage {
+    return match type {
+        case .Bool                                         => .Bits
+        case .I8 | .I16 | .I32 | .U8 | .U16 | .U32 | .Date => .Int32
+        case .I64 | .U64 | .Datetime(_, _) | .Duration(_)  => .Int64
+        case .F32                                          => .Float
+        case .F64                                          => .Double
+        case .Decimal(let digits, _)                       => digits <= 9 ? .Int32 : digits <= 18 ? .Int64 : .FixedBytes(decimalWidth(digits))
+        default                                            => .Bytes
+    }
+}
+
+/// How many bytes hold every number of so many digits.
+private fn decimalWidth(_ digits: Int) -> Int {
+    var limit: I128 = 1
+    for _ in 0..<digits {
+        limit *= 10
+    }
+
+    var width = 1
+    while width < 16 && (1 as I128) << (width * 8 - 1) < limit {
+        width += 1
+    }
+
+    return width
+}
+
+/// Writes the elements of a file's schema, each before what it has.
+fn writeElements(_ writer: inout ThriftWriter, _ schema: Schema) {
+    var elements: (String, DataType?, Int, Int)[>..] = [("schema", none, schema.count, requiredCode)]
+    for field in schema.fields {
+        addElements(&elements, field.name, field.type)
+    }
+
+    writer.structures(2, elements) { writer, element in
+        let (name, own, childCount, repetition) = element
+        guard let type = own, !isNested(type) else {
+            if repetition != requiredCode {
+                writer.int(3, repetition)
+            }
+
+            writer.text(4, name)
+            writer.int(5, childCount)
+            if case .Some(.List(_)) = own, repetition == optionalCode {
+                writer.int(6, 3)
+                writer.structure(10) { $0.structure(3) { _ in } }
+            }
+
+            return
+        }
+
+        let storage = storage(type)
+        let (code, length) = match storage {
+            case .Bits                   => (0, 0)
+            case .Int32                  => (1, 0)
+            case .Int64                  => (2, 0)
+            case .Int96                  => (3, 0)
+            case .Float                  => (4, 0)
+            case .Double                 => (5, 0)
+            case .Bytes                  => (6, 0)
+            case .FixedBytes(let length) => (7, length)
+        }
+
+        writer.int(1, code)
+        if length > 0 {
+            writer.int(2, length)
+        }
+
+        writer.int(3, repetition)
+        writer.text(4, name)
+        writeMeaning(&writer, type)
+    }
+}
+
+private let requiredCode: Int = 0
+private let optionalCode: Int = 1
+private let repeatedCode: Int = 2
+
+private fn addElements(_ elements: inout (String, DataType?, Int, Int)[>..], _ name: String, _ type: DataType) {
+    match type {
+        case .List(let element) => {
+            elements.append((name, type, 1, optionalCode))
+            elements.append(("list", none, 1, repeatedCode))
+            addElements(&elements, "element", element)
+        }
+        case .Struct(let fields) => {
+            elements.append((name, type, fields.count, optionalCode))
+            for field in fields {
+                addElements(&elements, field.name, field.type)
+            }
+        }
+        default => elements.append((name, type, 0, optionalCode))
+    }
+}
+
+/// What the values mean, as older readers know it and as newer ones do.
+private fn writeMeaning(_ writer: inout ThriftWriter, _ type: DataType) {
+    fn integer(_ bits: Int, _ isSigned: Bool, _ converted: Int) {
+        writer.int(6, converted)
+        writer.structure(10) { writer in
+            writer.structure(10) { writer in
+                writer.byte(1, bits)
+                writer.bool(2, isSigned)
+            }
+        }
+    }
+
+    match type {
+        case .String | .Categorical => {
+            writer.int(6, 0)
+            writer.structure(10) { $0.structure(1) { _ in } }
+        }
+        case .Decimal(let digits, let scale) => {
+            writer.int(6, 5)
+            writer.int(7, scale)
+            writer.int(8, digits)
+            writer.structure(10) { writer in
+                writer.structure(5) { writer in
+                    writer.int(1, scale)
+                    writer.int(2, digits)
+                }
+            }
+        }
+        case .Date => {
+            writer.int(6, 6)
+            writer.structure(10) { $0.structure(6) { _ in } }
+        }
+        case .Datetime(let unit, let zone) => {
+            // The older ones are of UTC only, and know no nanoseconds.
+            if zone != none && unit != .Nanosecond {
+                writer.int(6, unit == .Microsecond ? 10 : 9)
+            }
+
+            writer.structure(10) { writer in
+                writer.structure(8) { writer in
+                    writer.bool(1, zone != none)
+                    writer.structure(2) { $0.structure(unit == .Nanosecond ? 3 : unit == .Microsecond ? 2 : 1) { _ in } }
+                }
+            }
+        }
+        case .U8  => integer(8, false, 11)
+        case .U16 => integer(16, false, 12)
+        case .U32 => integer(32, false, 13)
+        case .U64 => integer(64, false, 14)
+        case .I8  => integer(8, true, 15)
+        case .I16 => integer(16, true, 16)
+        default   => { }
+    }
+}

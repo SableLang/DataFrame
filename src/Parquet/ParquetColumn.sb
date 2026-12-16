@@ -10,7 +10,7 @@ struct ParquetColumn {
     let path: String
     let storage: ParquetStorage
     let annotation: ParquetAnnotation
-    let type: DataType
+    var type: DataType
 
     /// The definition level of a value that is there: how many of what it is in, and
     /// of itself, may be missing and are not.
