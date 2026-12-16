@@ -24,6 +24,13 @@ union ExprNode {
     RowCount
     Aggregate(Aggregation, ExprNode)
 
+    /// Its aggregates are of each row's window.
+    Moving(ExprNode, RowWindow)
+    Windowed(WindowFunction, ExprNode)
+
+    /// Worked out for the rows of each partition by themselves.
+    Over(ExprNode, by: ExprNode[>..], orderedBy: SortKey[>..])
+
     /// The name given, or the first column's; none where there is neither.
     var name: String? {
         get {
@@ -41,6 +48,9 @@ union ExprNode {
                 }
                 case .Structure(let nodes)   => nodes[0].name
                 case .RowCount               => "rowCount"
+                case .Moving(let node, _)    => node.name
+                case .Windowed(_, let node)  => node.name
+                case .Over(let node, _, _)   => node.name
                 case .Aggregate(_, let node) => node.name
             }
         }
@@ -67,17 +77,67 @@ union ExprNode {
                 case .Renamed(let node, let name)          => "\(node.operandText).renamed(\"\(name)\")"
                 case .Nested(let operation, let node)      => "\(node.operandText).\(operation.text)"
                 case .Structure(let nodes) => {
-                    var text = ""
-                    for (at, node) in nodes.enumerated() {
-                        text += at == 0 ? node.text : ", \(node.text)"
-                    }
-
-                    return "structOf([\(text)])"
+                    return "structOf([\(listed(nodes.map { $0.text }))])"
                 }
-                case .RowCount                             => "Expr.rowCount"
+                case .RowCount                         => "Expr.rowCount"
+                case .Moving(let node, let window)     => "\(node.operandText).\(window.text)"
+                case .Windowed(let function, let node) => "\(node.operandText).\(function.text)"
+                case .Over(let node, let keys, let order) => {
+                    let by = listed(keys.map { $0.text })
+                    return "\(node.operandText).over([\(by)]\(order.isEmpty ? "" : ", orderedBy: [\(listed(order.map { $0.text }))]"))"
+                }
                 case .Aggregate(let aggregation, let node) => "\(node.operandText).\(aggregation.text)"
             }
         }
+    }
+
+    /// What it is made of.
+    var parts: ExprNode[>..] {
+        get {
+            return match self {
+                case .Reference(_) | .Value(_) | .Null | .RowCount     => []
+                case .Unary(_, let node)                               => [node]
+                case .Binary(_, let left, let right)                   => [left, right]
+                case .Conditional(let condition, let value, let other) => [condition, value, other]
+                case .Cast(let node, _, _)                             => [node]
+                case .Renamed(let node, _)                             => [node]
+                case .Nested(_, let node)                              => [node]
+                case .Structure(let nodes)                             => nodes
+                case .Aggregate(_, let node)                           => [node]
+                case .Moving(let node, _)                              => [node]
+                case .Windowed(_, let node)                            => [node]
+                case .Over(let node, let keys, let order) => {
+                    var all = keys
+                    all.append(node)
+                    for key in order {
+                        all.append(key.expression.node)
+                    }
+
+                    return all
+                }
+            }
+        }
+    }
+
+    /// Whether there is an aggregate in it that has no window yet.
+    var isAggregated: Bool {
+        get {
+            return match self {
+                case .RowCount | .Aggregate(_, _) => true
+                case .Moving(_, _)                => false
+                case .Over(let node, _, _)        => node.isAggregated
+                default                           => parts.contains(where: { $0.isAggregated })
+            }
+        }
+    }
+
+    /// Whether it uses the column anywhere.
+    fn uses(_ name: String) -> Bool {
+        if case .Reference(let own) = self {
+            return own == name
+        }
+
+        return parts.contains(where: { $0.uses(name) })
     }
 
     // In brackets where it would be read apart.
@@ -90,4 +150,13 @@ union ExprNode {
             }
         }
     }
+}
+
+private fn listed(_ texts: String[>..]) -> String {
+    var text = ""
+    for (at, one) in texts.enumerated() {
+        text += at == 0 ? one : ", \(one)"
+    }
+
+    return text
 }

@@ -26,30 +26,8 @@ extension DataFrame {
     /// ```
     public fn sorted(by keys: SortKey[:]) throws(FrameError) -> DataFrame {
         let binder = ExprBinder(schema)
-        var bound: BoundExpr[>..] = []
-        for key in keys {
-            let one = try binder.bind(key.expression.node)
-            if isNested(one.type) {
-                throw .UnsupportedOperation(expression: "\(key.expression.node.operandText).\(key.isDescending ? "descending" : "ascending")()", types: [one.type])
-            }
-
-            bound.append(one)
-        }
-
-        let evaluator = ExprEvaluator(self)
-        var order = (0..<rowCount).map { $0 }
-
-        // By the last key first: each sort is stable, so it keeps the order of
-        // the later keys where its own are equal.
-        for at in (0..<keys.count).reversed() {
-            let values = try evaluator.evaluate(bound[at])
-            if !bound[at].isConstant && rowCount > 1 {
-                order = reordered(order, by: values.whole, keys[at])
-            }
-        }
-
-        let isInOrder = (0..<rowCount).allSatisfy { order[$0] == $0 }
-        if isInOrder {
+        let bound = try keys.map { key throws(FrameError) in try binder.bindKey(key) }
+        guard let order = try ExprEvaluator(self).order(by: bound, keys) else {
             return self
         }
 

@@ -123,10 +123,14 @@ fn sums(_ chunk: ColumnChunk, _ groups: Grouping, _ type: DataType) throws(RowFa
         return numbers(type, floatSums(chunk, groups), none)
     }
 
-    let sums = integerSums(chunk, groups)
+    return try fittedSums(integerSums(chunk, groups), type)
+}
+
+/// The sums as the type, where each must fit; a none is past an I128.
+fn fittedSums(_ sums: I128?[>..], _ type: DataType) throws(RowFailure) -> ColumnChunk {
     fn fitted<T: FixedWidthElement>(_ zero: T, _ fitting: (I128) -> T?) throws(RowFailure) -> ColumnChunk {
-        var values = T[>..](repeating: zero, count: groups.count)
-        for group in 0..<groups.count {
+        var values = T[>..](repeating: zero, count: sums.count)
+        for group in 0..<sums.count {
             guard let sum = sums[group], let value = fitting(sum) else {
                 throw RowFailure { row: group, reason: "the sum does not fit \(type)" }
             }
@@ -146,21 +150,31 @@ fn sums(_ chunk: ColumnChunk, _ groups: Grouping, _ type: DataType) throws(RowFa
 
 fn means(_ chunk: ColumnChunk, _ groups: Grouping, _ type: DataType) throws(RowFailure) -> ColumnChunk {
     let counts = validCounts(chunk, groups)
-    let validity = packed(groups.count) { counts[$0] > 0 }
     if chunk.type == .F64 {
-        let sums = floatSums(chunk, groups)
-        return numbers(type, (0..<groups.count).map { sums[$0] / F64.converting(larger(Int(counts[$0]), 1)) }, validity)
+        return floatMeans(floatSums(chunk, groups), counts)
     }
 
-    let sums = integerSums(chunk, groups)
+    return try integerMeans(integerSums(chunk, groups), counts, chunk.type, type)
+}
+
+/// The sums divided by the counts, null where there is nothing.
+fn floatMeans(_ sums: F64[>..], _ counts: I64[>..]) -> ColumnChunk {
+    let means = (0..<sums.count).map { sums[$0] / F64.converting(larger(Int(counts[$0]), 1)) }
+    return numbers(.F64, means, packed(counts.count) { counts[$0] > 0 })
+}
+
+/// The means, as the type, of values of another.
+fn integerMeans(_ sums: I128?[>..], _ counts: I64[>..], _ from: DataType, _ type: DataType) throws(RowFailure) -> ColumnChunk {
+    let count = counts.count
+    let validity = packed(count) { counts[$0] > 0 }
     if type == .F64 {
-        let values = (0..<groups.count).map { F64.converting(sums[$0]!) / F64.converting(larger(Int(counts[$0]), 1)) }
+        let values = (0..<count).map { F64.converting(sums[$0]!) / F64.converting(larger(Int(counts[$0]), 1)) }
         return numbers(type, values, validity)
     }
 
-    if case .Decimal(let precision, let scale) = type, case .Decimal(_, let own) = chunk.type {
-        var values = I128[>..](repeating: 0, count: groups.count)
-        for group in 0..<groups.count where counts[group] > 0 {
+    if case .Decimal(let precision, let scale) = type, case .Decimal(_, let own) = from {
+        var values = I128[>..](repeating: 0, count: count)
+        for group in 0..<count where counts[group] > 0 {
             guard let sum = sums[group], let mean = within(precision, quotient(sum, I128(counts[group]), places: scale - own)) else {
                 throw RowFailure { row: group, reason: "the mean does not fit \(type)" }
             }
@@ -172,23 +186,31 @@ fn means(_ chunk: ColumnChunk, _ groups: Grouping, _ type: DataType) throws(RowF
     }
 
     // A mean of I64 counts is within them.
-    let values = (0..<groups.count).map { counts[$0] == 0 ? 0 : I64.truncating(floorQuotient(sums[$0]!, I128(counts[$0])).0) }
+    let values = (0..<count).map { counts[$0] == 0 ? 0 : I64.truncating(floorQuotient(sums[$0]!, I128(counts[$0])).0) }
     return numbers(type, values, validity)
 }
 
 /// The row of each group's least or greatest value, the first of equal ones;
 /// -1 where all are null.
 fn bestRows(_ chunk: ColumnChunk, _ groups: Grouping, isLeast: Bool) -> Int[>..] {
-    fn found<K>(_ value: (Int) -> K, _ isBetter: (K, K) -> Bool) -> Int[>..] {
+    return bestRows(chunk, isLeast) { isBetter in
         var rows = Int[>..](repeating: -1, count: groups.count)
         forEachValid(chunk) {
             let group = groups.group(of: $0)
-            if rows[group] < 0 || isBetter(value($0), value(rows[group])) {
+            if rows[group] < 0 || isBetter($0, rows[group]) {
                 rows[group] = $0
             }
         }
 
         return rows
+    }
+}
+
+/// What is found by which of two rows, neither of them a null's, has the lesser
+/// value, or the greater.
+fn bestRows(_ chunk: ColumnChunk, _ isLeast: Bool, _ find: @escaping ((Int, Int) -> Bool) -> Int[>..]) -> Int[>..] {
+    fn found<K>(_ value: (Int) -> K, _ isBetter: (K, K) -> Bool) -> Int[>..] {
+        return find { isBetter(value($0), value($1)) }
     }
 
     fn ordered<K>(_ value: (Int) -> K, _ before: (K, K) -> Bool) -> Int[>..] {

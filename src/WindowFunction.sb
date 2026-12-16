@@ -1,0 +1,27 @@
+module DataFrame
+
+/// What an expression does with a row's value by where the row stands among
+/// others.
+@derive(Equatable)
+union WindowFunction {
+    Shift(by: Int)
+    Rank(RankMethod, isDescending: Bool)
+
+    /// The call as it is written.
+    var text: String {
+        get {
+            return match self {
+                case .Shift(let count)                   => "shifted(by: \(count))"
+                case .Rank(let method, let isDescending) => "ranked(.\(method)\(isDescending ? ", isDescending: true" : ""))"
+            }
+        }
+    }
+
+    /// The type of the result for values of a type; none where there is none.
+    fn result(of type: DataType) -> DataType? {
+        return match self {
+            case .Shift(_)            => type
+            case .Rank(let method, _) => isNested(type) ? none : method == .Average ? .F64 : .I64
+        }
+    }
+}

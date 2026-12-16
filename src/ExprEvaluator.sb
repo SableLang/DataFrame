@@ -8,10 +8,18 @@ struct ExprEvaluator {
     /// What aggregates are over.
     let groups: Grouping
 
+    /// Whether the groups are partitions of rows, so that an error is a row's.
+    let isPartitioned: Bool
+
     init(_ frame: DataFrame, _ groups: Grouping = Grouping.whole) {
-        columns = frame.columns
-        rowCount = frame.rowCount
+        self.init(frame.columns, rowCount: frame.rowCount, groups, isPartitioned: false)
+    }
+
+    init(_ columns: Series[>..], rowCount: Int, _ groups: Grouping, isPartitioned: Bool) {
+        self.columns = columns
+        self.rowCount = rowCount
         self.groups = groups
+        self.isPartitioned = isPartitioned
     }
 
     /// The expression's values, as many as its shape says.
@@ -38,12 +46,26 @@ struct ExprEvaluator {
 
                 return try self.each(bound, operands, columns) { structure($0, bound.type) }
             }
+            case .Moving(let aggregation, let operand, let window) => {
+                let chunk = try self.rows(of: operand).whole
+                do {
+                    return Column(try moved(aggregation, chunk, RowWindows(chunk, RowPartitions(groups, rowCount), window), bound.type))
+                } catch {
+                    throw self.failure(error, bound)
+                }
+            }
+            case .Windowed(let function, let operand) => {
+                return Column(windowed(function, try self.rows(of: operand).whole, RowPartitions(groups, rowCount)))
+            }
+            case .Over(let operand, let keys, let order, let sorting) => {
+                return try self.over(operand, keys, order, sorting)
+            }
             case .Aggregate(let aggregation, let operand) => {
                 let column = try self.evaluate(operand)
                 do {
                     return Column(try aggregated(aggregation, column.whole, groups, bound.type))
                 } catch {
-                    throw failure(error, bound)
+                    throw self.failure(error, bound)
                 }
             }
             case .Unary(let operation, let operand) => {
@@ -63,7 +85,7 @@ struct ExprEvaluator {
                 do {
                     return try castColumn(column, to: bound.type, orNull: orNull)
                 } catch {
-                    throw failure(error, bound)
+                    throw self.failure(error, bound)
                 }
             }
         }
@@ -79,7 +101,7 @@ struct ExprEvaluator {
         var even = columns.toArray()
         for (at, operand) in operands.enumerated() {
             if operand.shape == .Groups && bound.shape == .Rows {
-                even[at] = Column(columns[at].whole.taking((0..<rowCount).map { groups.group(of: $0) }))
+                even[at] = self.spread(columns[at])
             }
         }
 
@@ -88,16 +110,84 @@ struct ExprEvaluator {
             do {
                 chunks.append(try made(group))
             } catch {
-                throw failure(error, bound)
+                throw self.failure(error, bound)
             }
         }
 
         return Column(bound.type, ofChecked: chunks)
     }
-}
 
-fn failure(_ failure: RowFailure, _ bound: BoundExpr) -> FrameError {
-    return .EvaluationFailed(expression: bound.source.text, row: bound.isConstant ? none : failure.row, reason: failure.reason)
+    /// Each group's value for each of its rows.
+    fn spread(_ column: Column) -> Column => Column(column.whole.taking((0..<rowCount).map { groups.group(of: $0) }))
+
+    /// The expression's values, one for each row whatever its shape.
+    fn rows(of bound: BoundExpr) throws(FrameError) -> Column {
+        let column = try self.evaluate(bound)
+        return bound.shape == .Rows ? column : bound.shape == .Groups ? self.spread(column) : column.repeated(rowCount)
+    }
+
+    /// The rows sorted by the keys; none where they are in that order.
+    fn order(by keys: BoundExpr[:], _ sorting: SortKey[:]) throws(FrameError) -> Int[>..]? {
+        var order = (0..<rowCount).map { $0 }
+
+        // By the last key first: each sort is stable, so it keeps the order of
+        // the later keys where its own are equal.
+        for at in (0..<keys.count).reversed() {
+            let values = try self.rows(of: keys[at])
+            if !keys[at].isConstant && rowCount > 1 {
+                order = reordered(order, by: values.whole, sorting[at])
+            }
+        }
+
+        return (0..<rowCount).allSatisfy { order[$0] == $0 } ? none : order
+    }
+
+    /// The expression over the rows with equal keys, within the groups there
+    /// are already.
+    fn over(_ operand: BoundExpr, _ keys: BoundExpr[:], _ order: BoundExpr[:], _ sorting: SortKey[:]) throws(FrameError) -> Column {
+        var chunks: ColumnChunk[>..] = []
+        for key in keys {
+            chunks.append(try self.rows(of: key).whole)
+        }
+
+        if groups.step != 0 {
+            chunks.append(numbers(.I64, groups.ids.map { I64($0) }, none))
+        }
+
+        guard let order = try self.order(by: order, sorting) else {
+            return try self.partitioned(columns, chunks).rows(of: operand)
+        }
+
+        // Worked out on the rows in that order, and put back after.
+        let sorted = columns.map { operand.source.uses($0.name) ? Series($0.name, Column($0.column.whole.taking(order))) : $0 }
+        var places = Int[>..](repeating: 0, count: rowCount)
+        for (place, row) in order.enumerated() {
+            places[row] = place
+        }
+
+        do {
+            return Column(try self.partitioned(sorted, chunks.map { $0.taking(order) }).rows(of: operand).whole.taking(places))
+        } catch {
+            if case .EvaluationFailed(let expression, let place, let reason) = error {
+                throw .EvaluationFailed(expression: expression, row: place == none ? none : order[place!], reason: reason)
+            }
+
+            throw error
+        }
+    }
+
+    fn partitioned(_ columns: Series[>..], _ keys: ColumnChunk[:]) -> ExprEvaluator {
+        return ExprEvaluator(columns, rowCount: rowCount, keys.isEmpty ? .whole : .by(keys), isPartitioned: true)
+    }
+
+    fn failure(_ failure: RowFailure, _ bound: BoundExpr) -> FrameError {
+        var row = bound.isConstant ? none : failure.row
+        if isPartitioned && bound.shape == .Groups {
+            row = groups.step == 0 ? none : groups.firsts[failure.row]
+        }
+
+        return .EvaluationFailed(expression: bound.source.text, row: row, reason: failure.reason)
+    }
 }
 
 fn unary(_ operation: UnaryOperation, _ group: ChunkGroup, _ type: DataType) throws(RowFailure) -> ColumnChunk {

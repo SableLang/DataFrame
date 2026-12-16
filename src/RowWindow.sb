@@ -1,0 +1,26 @@
+module DataFrame
+
+/// Which rows about its own an aggregate is of for each row.
+@derive(Equatable)
+struct RowWindow {
+    /// How many rows there are in it; none for its own and every one before.
+    let count: Int?
+
+    /// With fewer values than this that are not null, the result is null.
+    let minimumCount: Int
+    let isCentered: Bool
+
+    /// How many of them come after its own.
+    var after: Int => isCentered ? (count! - 1) / 2 : 0
+
+    /// The call as it is written.
+    var text: String {
+        get {
+            guard let count else {
+                return minimumCount == 0 ? "cumulative()" : "cumulative(minimumCount: \(minimumCount))"
+            }
+
+            return "rolling(\(count)\(minimumCount == count ? "" : ", minimumCount: \(minimumCount)")\(isCentered ? ", isCentered: true" : ""))"
+        }
+    }
+}

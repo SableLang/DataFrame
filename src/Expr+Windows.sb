@@ -1,0 +1,116 @@
+module DataFrame
+
+// Expressions over a partition of the rows, or over those about each row.
+
+extension Expr {
+    /// The expression worked out for the rows with equal keys by themselves,
+    /// with a value for each row of the frame. An aggregate's one value is for
+    /// every row of its partition; `shifted`, `ranked` and windows stay within it.
+    /// Null is a key as any other. Without keys all rows are one partition.
+    ///
+    /// With `orderedBy` the rows of a partition are taken in that order, and the
+    /// results still go to the rows they are of. In an aggregate of a
+    /// `GroupedFrame`, partitions are parts of its groups.
+    ///
+    /// ```sable
+    /// let sales = try! DataFrame([Series("shop", ["a", "b", "a"]), Series("day", [2, 1, 1]), Series("price", [3, 5, 1])])
+    /// let price = col("price")
+    /// let made = try! sales.select([
+    ///     (price / price.sum().over([col("shop")])).renamed("share"),
+    ///     price.sum().cumulative().over([col("shop")], orderedBy: [col("day").ascending()]).renamed("soFar"),
+    /// ])
+    /// assert(made.columns[0].toArray(of: F64.self) == [0.75, 1, 0.25])
+    /// assert(made.columns[1].toArray(of: Int.self) == [4, 5, 1])
+    /// ```
+    public fn over(_ keys: Expr[:], orderedBy order: SortKey[:] = []) -> Expr {
+        return Expr(.Over(node, by: keys.map { $0.node }, orderedBy: order.toArray()))
+    }
+
+    /// The expression with every aggregate in it over so many rows for each row:
+    /// its own and those before it, or about it with `isCentered`, where an even
+    /// count has one more before than after. At the ends there are fewer.
+    ///
+    /// The result is null where fewer values than `minimumCount` are not null:
+    /// the whole window's unless it is given, as in Polars and pandas. Traps for
+    /// a count below 1, or a minimum that is not from 0 to the count; throws
+    /// `FrameError.NothingToMove` when used where there is no aggregate.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, 2, 6, 4])])
+    /// let mean = try! frame.select([col("a").mean().rolling(2)])
+    /// assert(mean.columns[0].toArray(of: F64.self) == [none, 1.5, 4, 5])
+    ///
+    /// let peak = try! frame.select([col("a").max().rolling(3, minimumCount: 1, isCentered: true)])
+    /// assert(peak.columns[0].toArray(of: Int.self) == [2, 6, 6, 6])
+    /// ```
+    public fn rolling(_ count: Int, minimumCount: Int? = none, isCentered: Bool = false) -> Expr {
+        precondition(count >= 1, "a window of \(count) rows")
+        let least = minimumCount ?? count
+        precondition(least >= 0 && least <= count, "a minimum of \(least) values in a window of \(count)")
+        return Expr(.Moving(node, RowWindow { count: count, minimumCount: least, isCentered: isCentered }))
+    }
+
+    /// The expression with every aggregate in it over each row and all before it:
+    /// a running sum, count, mean or any other.
+    ///
+    /// A null is left out as by the aggregate itself, so its row has the sum so
+    /// far, as SQL has it and pandas with `expanding`; `cum_sum` of Polars has a
+    /// null there. The result is null where fewer values than `minimumCount` are
+    /// not null.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [3, none, 4])])
+    /// let made = try! frame.select([col("a").sum().cumulative(), Expr.rowCount.cumulative()])
+    /// assert(made.columns[0].toArray(of: Int.self) == [3, 3, 7])
+    /// assert(made.columns[1].toArray(of: Int.self) == [1, 2, 3])
+    /// ```
+    public fn cumulative(minimumCount: Int = 0) -> Expr {
+        precondition(minimumCount >= 0, "a minimum of \(minimumCount) values")
+        return Expr(.Moving(node, RowWindow { count: none, minimumCount: minimumCount, isCentered: false }))
+    }
+
+    /// The value so many rows before, or after for a count below 0; null where
+    /// there is none.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, 2, 3])])
+    /// assert(try! frame.select([col("a").shifted()]).columns[0].toArray(of: Int.self) == [none, 1, 2])
+    /// assert(try! frame.select([col("a").shifted(by: -2)]).columns[0].toArray(of: Int.self) == [3, none, none])
+    /// ```
+    public fn shifted(by count: Int = 1) -> Expr => Expr(.Windowed(.Shift(by: count), node))
+
+    /// How much more it is than so many rows before: `x - x.shifted(by: count)`.
+    /// As with any `-`, unsigned integers fail where they go down: cast them to
+    /// signed ones first. Between times it is a Duration.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, 5, 3])])
+    /// assert(try! frame.select([col("a").difference()]).columns[0].toArray(of: Int.self) == [none, 4, -2])
+    /// ```
+    public fn difference(by count: Int = 1) -> Expr => self - self.shifted(by: count)
+
+    /// How much more it is than so many rows before, as a share of that:
+    /// `x / x.shifted(by: count) - 1`. It is null after a null, as in pandas;
+    /// Polars goes back to the last value there is.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [2, 3, 0])])
+    /// assert(try! frame.select([col("a").relativeChange()]).columns[0].toArray(of: F64.self) == [none, 0.5, -1])
+    /// ```
+    public fn relativeChange(by count: Int = 1) -> Expr => self / self.shifted(by: count) - 1
+
+    /// Which place the value has when they are sorted, from 1; null for a null.
+    /// `method` says what equal values get. They are ordered as by
+    /// `DataFrame.sorted`, NaN after every number. An F64 for `.Average`, and an
+    /// I64 for the others.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [20, 10, none, 20])])
+    /// assert(try! frame.select([col("a").ranked()]).columns[0].toArray(of: F64.self) == [2.5, 1, none, 2.5])
+    /// let best = col("a").ranked(.Minimum, isDescending: true)
+    /// assert(try! frame.select([best]).columns[0].toArray(of: Int.self) == [1, 3, none, 1])
+    /// ```
+    public fn ranked(_ method: RankMethod = .Average, isDescending: Bool = false) -> Expr {
+        return Expr(.Windowed(.Rank(method, isDescending: isDescending), node))
+    }
+}

@@ -1,0 +1,93 @@
+module DataFrame
+
+/// The window of each row, over a chunk of values.
+struct RowWindows {
+    let partitions: RowPartitions
+
+    /// Where each place's window starts and ends among the places: neither ever
+    /// goes back.
+    let lows: Int[>..]
+    let highs: Int[>..]
+
+    /// How many values in each are not null; -1 where that is too few.
+    let counts: Int[>..]
+
+    init(_ chunk: ColumnChunk, _ partitions: RowPartitions, _ window: RowWindow) {
+        let rowCount = partitions.rowCount
+        var lows: Int[>..] = []
+        var highs: Int[>..] = []
+        lows.reserveCapacity(rowCount)
+        highs.reserveCapacity(rowCount)
+        let before = window.count == none ? rowCount : window.count! - 1 - window.after
+        for partition in 0..<partitions.starts.count - 1 {
+            let (start, end) = (partitions.starts[partition], partitions.starts[partition + 1])
+            for place in start..<end {
+                lows.append(larger(start, place - before))
+                highs.append(end - place <= window.after ? end : place + window.after + 1)
+            }
+        }
+
+        // How many values come before each place.
+        var seen: Int[>..] = [0]
+        seen.reserveCapacity(rowCount + 1)
+        for place in 0..<rowCount {
+            seen.append(seen[place] + (chunk.isNull(at: partitions.row(at: place)) ? 0 : 1))
+        }
+
+        self.partitions = partitions
+        counts = (0..<rowCount).map {
+            let count = seen[highs[$0]] - seen[lows[$0]]
+            return count < window.minimumCount ? -1 : count
+        }
+
+        self.lows = lows
+        self.highs = highs
+    }
+
+    /// What each row's window comes to: `one` gives what a row does by itself,
+    /// and `merged` puts an earlier run's and a later one's together.
+    ///
+    /// Nothing is ever taken out of a sum, so that a NaN or a great number does
+    /// no harm once the window has left it. The window is two runs: for the
+    /// first there is what is left from each place on, and the second grows; when
+    /// the first is used up, the second becomes it. Each row is merged twice.
+    fn folded<S>(_ empty: S, _ one: (Int) -> S, _ merged: (S, S) -> S) -> S[>..] {
+        var made: S[>..] = []
+        made.reserveCapacity(lows.count)
+        var left: S[>..] = []
+        var (start, middle, end) = (0, 0, 0)
+        var second = empty
+        for place in 0..<lows.count {
+            let (low, high) = (lows[place], highs[place])
+            if low >= end {
+                (start, middle, end) = (low, low, low)
+                second = empty
+            }
+
+            while end < high {
+                second = merged(second, one(partitions.row(at: end)))
+                end += 1
+            }
+
+            if low > start && low >= middle {
+                left = []
+                left.reserveCapacity(end - low)
+                var rest = empty
+                for at in (low..<end).reversed() {
+                    rest = merged(one(partitions.row(at: at)), rest)
+                    left.append(rest)
+                }
+
+                middle = end
+                second = empty
+            }
+
+            // The last of 'left' is the window's start, of which the first is
+            // the end.
+            start = low
+            made.append(low < middle ? merged(left[middle - 1 - low], second) : second)
+        }
+
+        return partitions.byRow(made)
+    }
+}

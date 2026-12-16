@@ -16,6 +16,9 @@ public struct SortKey {
 
     /// Where nulls go.
     public let nulls: NullOrder
+
+    /// The call that makes it, as it is written.
+    var text: String => "\(expression.node.operandText).\(isDescending ? "descending" : "ascending")(\(nulls == .First ? "" : "nulls: .Last"))"
 }
 
 extension Expr {

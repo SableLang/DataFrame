@@ -8,9 +8,14 @@ struct ExprBinder {
     /// Whether aggregates are of each group's rows, not of them all.
     let isGrouped: Bool
 
-    init(_ schema: Schema, isGrouped: Bool = false) {
+    /// The window that aggregates are of for each row; none where they are of
+    /// many rows together.
+    let window: RowWindow?
+
+    init(_ schema: Schema, isGrouped: Bool = false, window: RowWindow? = none) {
         self.schema = schema
         self.isGrouped = isGrouped
+        self.window = window
     }
 
     fn bind(_ node: ExprNode) throws(FrameError) -> BoundExpr {
@@ -91,7 +96,43 @@ struct ExprBinder {
                 _ = try Schema(fields)
                 return BoundExpr { node: .Structure(operands), type: .Struct(fields), source: node, shape: shape }
             }
+            case .Moving(let inner, let window) => {
+                if !inner.isAggregated {
+                    throw .NothingToMove(expression: node.text)
+                }
+
+                return try ExprBinder(schema, isGrouped: isGrouped, window: window).bind(inner)
+            }
+            case .Windowed(let function, let inner) => {
+                let operand = try self.bind(inner)
+                guard let type = function.result(of: operand.type) else {
+                    throw .UnsupportedOperation(expression: node.text, types: [operand.type])
+                }
+
+                return BoundExpr { node: .Windowed(function, operand), type: type, source: node, shape: .Rows }
+            }
+            case .Over(let inner, let keys, let order) => {
+                let own = ExprBinder(schema, isGrouped: isGrouped)
+                let operand = try ExprBinder(schema, isGrouped: true, window: window).bind(inner)
+                return BoundExpr {
+                    node: .Over(
+                        operand,
+                        by: try keys.map { key throws(FrameError) in try own.bind(key) },
+                        orderedBy: try order.map { key throws(FrameError) in try own.bindKey(key) },
+                        order
+                    ),
+                    type: operand.type,
+                    source: node,
+                    shape: .Rows,
+                }
+            }
             case .RowCount => {
+                if let window {
+                    // Every row has the one value, which is no null.
+                    let one = BoundExpr { node: .Value(Column([true])), type: .Bool, source: node, shape: .Constant }
+                    return BoundExpr { node: .Moving(.Count, one, window), type: .I64, source: node, shape: .Rows }
+                }
+
                 return BoundExpr { node: .RowCount, type: .I64, source: node, shape: isGrouped ? .Groups : .Constant }
             }
             case .Aggregate(let aggregation, let inner) => {
@@ -109,13 +150,23 @@ struct ExprBinder {
             throw .UnsupportedOperation(expression: node.text, types: [operand.type])
         }
 
-        let made = BoundExpr {
-            node: .Aggregate(aggregation, cast(operand, aggregation.operand(of: operand.type))),
-            type: type == .F32 && !aggregation.isPick ? .F64 : type,
-            source: node,
-            shape: isGrouped ? .Groups : .Constant,
+        let values = cast(operand, aggregation.operand(of: operand.type))
+        let own = type == .F32 && !aggregation.isPick ? .F64 : type
+        if let window {
+            return cast(BoundExpr { node: .Moving(aggregation, values, window), type: own, source: node, shape: .Rows }, type)
         }
-        return cast(made, type)
+
+        return cast(BoundExpr { node: .Aggregate(aggregation, values), type: own, source: node, shape: isGrouped ? .Groups : .Constant }, type)
+    }
+
+    /// What to sort by.
+    fn bindKey(_ key: SortKey) throws(FrameError) -> BoundExpr {
+        let bound = try self.bind(key.expression.node)
+        if isNested(bound.type) {
+            throw .UnsupportedOperation(expression: key.text, types: [bound.type])
+        }
+
+        return bound
     }
 
     /// A Bool expression; a null is one that never holds.

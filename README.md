@@ -14,8 +14,8 @@ chunks, with builders and slices that share storage. So are frames: a
 of rows of a `Serializable` struct and read back as them. Numeric columns share
 their memory with `Tensor`. Expressions are in: select, filter, columns added
 or replaced, rename and cast; and so are sorting, joins, group-by with its
-aggregates, pivot, unpivot, concat and explode. Columns may hold Lists and
-Structs, one in the other too. Windows, time, text and the rest of the
+aggregates, pivot, unpivot, concat, explode and window functions. Columns may
+hold Lists and Structs, one in the other too. Time, text and the rest of the
 operations, and everything after them, are not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
@@ -198,6 +198,33 @@ assert(twice.rowCount == 6)
 `concatenated` puts rows under rows (`.Vertical`), with nulls for the columns a
 frame lacks (`.Diagonal`), or columns beside columns (`.Horizontal`). Types must
 be the same unless `widensTypes`.
+
+## Windows
+
+```sable
+import DataFrame
+
+let sales = try! DataFrame([
+    Series("shop", ["a", "b", "a", "a"]),
+    Series("day", [1, 1, 2, 3]),
+    Series("price", [4, 5, 6, 2]),
+])
+let (price, shop) = (col("price"), [col("shop")])
+let made = try! sales.withColumns([
+    price.sum().over(shop).renamed("total"),
+    price.sum().cumulative().over(shop, orderedBy: [col("day").ascending()]).renamed("soFar"),
+    price.mean().rolling(2).over(shop).renamed("mean"),
+    price.difference().over(shop).renamed("change"),
+    price.ranked(.Minimum, isDescending: true).over(shop).renamed("place"),
+])
+assert(made.columns[4].toArray(of: Int.self) == [4, 5, 10, 12])
+assert(made.columns[7].toArray(of: Int.self) == [2, 1, 1, 3])
+```
+
+`over` works any expression out within the rows of equal keys. `rolling` and
+`cumulative` make every aggregate one of the rows about each row, and
+`shifted`, `difference`, `relativeChange` and `ranked` go by a row's place among
+the others.
 
 ## Lists and Structs
 

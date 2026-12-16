@@ -1,0 +1,314 @@
+module DataFrame
+
+import Sable.Math
+
+// The loops that make a value for each row from others about it.
+
+fn moved(_ aggregation: Aggregation, _ chunk: ColumnChunk, _ windows: RowWindows, _ type: DataType) throws(RowFailure) -> ColumnChunk {
+    let partitions = windows.partitions
+    // A window with too few values is as one without any, and null.
+    let counts = partitions.byRow(windows.counts)
+    let isEnough = packed(counts.count) { counts[$0] >= 0 }
+    let used = counts.map { I64(larger($0, 0)) }
+    let made = match aggregation {
+        case .Sum => try movedSums(chunk, windows, used, type)
+        case .Mean => {
+            if chunk.type == .F64 {
+                return floatMeans(movedFloats(chunk, windows), used)
+            }
+
+            return try integerMeans(movedIntegers(chunk, windows, used), used, chunk.type, type)
+        }
+        case .Minimum                     => picked(chunk, movedBest(chunk, windows, isLeast: true))
+        case .Maximum                     => picked(chunk, movedBest(chunk, windows, isLeast: false))
+        case .Count                       => numbers(type, used, none)
+        case .UniqueCount                 => numbers(type, movedUniqueCounts(chunk, windows), none)
+        case .First                       => picked(chunk, partitions.byRow(windows.lows.map { partitions.row(at: $0) }))
+        case .Last                        => picked(chunk, partitions.byRow(windows.highs.map { partitions.row(at: $0 - 1) }))
+        case .List                        => movedLists(chunk, windows, type)
+        case .Quantile(let share)         => movedQuantiles(chunk, windows, used, share)
+        case .Variance(let kind)          => movedSpreads(chunk, windows, kind) { $0.variance(kind) }
+        case .StandardDeviation(let kind) => movedSpreads(chunk, windows, kind) { $0.standardDeviation(kind) }
+    }
+
+    return counts.allSatisfy { $0 >= 0 } ? made : made.kept(where: isEnough)
+}
+
+extension ColumnChunk {
+    /// The values, null too where the bit is not set.
+    fn kept(where isKept: Bitmap) -> ColumnChunk {
+        return ColumnChunk(
+            type: type,
+            count: count,
+            validity: validity == none ? isKept : combined(validity!, isKept) { $0 & $1 },
+            data: data,
+            bits: bits,
+            offsets: offsets,
+            children: children
+        )
+    }
+}
+
+/// A sum of floats and what its additions rounded off.
+struct FloatSum {
+    let sum: F64
+    let lost: F64
+
+    static fn merged(_ a: FloatSum, _ b: FloatSum) -> FloatSum {
+        let sum = a.sum + b.sum
+        let lost = a.sum.abs() >= b.sum.abs() ? (a.sum - sum) + b.sum : (b.sum - sum) + a.sum
+        return FloatSum { sum: sum, lost: a.lost + b.lost + lost }
+    }
+}
+
+fn movedFloats(_ chunk: ColumnChunk, _ windows: RowWindows) -> F64[>..] {
+    let values = chunk.values(as: F64.self)
+    let sums = windows.folded(FloatSum { sum: 0, lost: 0 }, {
+        FloatSum { sum: chunk.isNull(at: $0) ? 0 : values[$0], lost: 0 }
+    }) { .merged($0, $1) }
+    return sums.map { $0.sum.isFinite ? $0.sum + $0.lost : $0.sum }
+}
+
+/// The exact sum of each window's integers; none past an I128. 0 where nothing
+/// is counted.
+fn movedIntegers(_ chunk: ColumnChunk, _ windows: RowWindows, _ counts: I64[>..]) -> I128?[>..] {
+    fn summed<T: FixedWidthElement & FixedWidthInteger>(_ type: T.Type) -> I128?[>..] {
+        let values = chunk.values(as: T.self)
+        let sums = windows.folded((0 as I128, false), { (chunk.isNull(at: $0) ? 0 : .truncating(values[$0]), false) }) { a, b in
+            let (sum, isPast) = a.0.overflowingAdd(b.0)
+            return (sum, isPast || a.1 || b.1)
+        }
+
+        return (0..<counts.count).map { counts[$0] == 0 ? 0 : sums[$0].1 ? none : sums[$0].0 }
+    }
+
+    return match chunk.type.physical {
+        case .I8  => summed(I8.self)
+        case .I16 => summed(I16.self)
+        case .I32 => summed(I32.self)
+        case .I64 => summed(I64.self)
+        case .U8  => summed(U8.self)
+        case .U16 => summed(U16.self)
+        case .U32 => summed(U32.self)
+        case .U64 => summed(U64.self)
+        default   => summed(I128.self)
+    }
+}
+
+fn movedSums(_ chunk: ColumnChunk, _ windows: RowWindows, _ counts: I64[>..], _ type: DataType) throws(RowFailure) -> ColumnChunk {
+    return chunk.type == .F64 ? numbers(type, movedFloats(chunk, windows), none) : try fittedSums(movedIntegers(chunk, windows, counts), type)
+}
+
+/// The row of each window's least or greatest value, the first of equal ones;
+/// -1 where all are null.
+fn movedBest(_ chunk: ColumnChunk, _ windows: RowWindows, isLeast: Bool) -> Int[>..] {
+    return bestRows(chunk, isLeast) { isBetter in
+        windows.folded(-1, { chunk.isNull(at: $0) ? -1 : $0 }) { $0 < 0 || ($1 >= 0 && isBetter($1, $0)) ? $1 : $0 }
+    }
+}
+
+fn movedUniqueCounts(_ chunk: ColumnChunk, _ windows: RowWindows) -> I64[>..] {
+    let partitions = windows.partitions
+    let values = byValue(chunk)
+    var within = Int[>..](repeating: 0, count: values.count)
+    var unique: I64 = 0
+    var made: I64[>..] = []
+    made.reserveCapacity(chunk.count)
+    var (start, end) = (0, 0)
+    for place in 0..<chunk.count {
+        while end < windows.highs[place] {
+            let id = values.ids[partitions.row(at: end)]
+            within[id] += 1
+            unique += within[id] == 1 ? 1 : 0
+            end += 1
+        }
+
+        while start < windows.lows[place] {
+            let id = values.ids[partitions.row(at: start)]
+            within[id] -= 1
+            unique -= within[id] == 0 ? 1 : 0
+            start += 1
+        }
+
+        made.append(unique)
+    }
+
+    return partitions.byRow(made)
+}
+
+/// Each window's values, nulls among them, but none where it has too few.
+fn movedLists(_ chunk: ColumnChunk, _ windows: RowWindows, _ type: DataType) -> ColumnChunk {
+    let partitions = windows.partitions
+    let lows = partitions.byRow(windows.lows)
+    let highs = partitions.byRow(windows.highs)
+    let counts = partitions.byRow(windows.counts)
+    var rows: Int[>..] = []
+    var ends: I64[>..] = [0]
+    for row in 0..<chunk.count {
+        if counts[row] >= 0 {
+            for place in lows[row]..<highs[row] {
+                rows.append(partitions.row(at: place))
+            }
+        }
+
+        ends.append(I64(rows.count))
+    }
+
+    return listChunk(type, ends, chunk.taking(rows), none)
+}
+
+fn movedSpreads(_ chunk: ColumnChunk, _ windows: RowWindows, _ kind: VarianceKind, _ spread: (RunningStatistics) -> F64) -> ColumnChunk {
+    let values = chunk.values(as: F64.self)
+    let statistics = windows.folded(RunningStatistics(), {
+        var one = RunningStatistics()
+        if !chunk.isNull(at: $0) {
+            one.add(values[$0])
+        }
+
+        return one
+    }) { $0.merged(with: $1) }
+
+    let least = kind == .Sample ? 2 : 1
+    let made = statistics.map { $0.count < least ? 0 : spread($0) }
+    return numbers(.F64, made, packed(chunk.count) { statistics[$0].count >= least })
+}
+
+/// Quantiles by a tree of counts over the values in order (Fenwick's), which
+/// finds the value at a place among those in the window in as many steps as the
+/// count of them all has bits.
+fn movedQuantiles(_ chunk: ColumnChunk, _ windows: RowWindows, _ counts: I64[>..], _ share: F64) -> ColumnChunk {
+    let partitions = windows.partitions
+    let values = chunk.values(as: F64.self)
+    let sorted = sortedRows((0..<chunk.count).filter { !chunk.isNull(at: $0) }, by: chunk, isDescending: false)
+    var ranks = Int[>..](repeating: 0, count: chunk.count)
+    for (at, row) in sorted.enumerated() {
+        ranks[row] = at + 1
+    }
+
+    var tree = Int[>..](repeating: 0, count: sorted.count + 1)
+    var top = 1
+    while top * 2 <= sorted.count {
+        top *= 2
+    }
+
+    fn add(_ place: Int, _ change: Int) {
+        var at = ranks[partitions.row(at: place)]
+        while at > 0 && at < tree.count {
+            tree[at] += change
+            at += at & -at
+        }
+    }
+
+    // The value with so many of the window's before it.
+    fn value(after count: Int) -> F64 {
+        var (at, left, step) = (0, count, top)
+        while step > 0 {
+            if at + step < tree.count && tree[at + step] <= left {
+                at += step
+                left -= tree[at]
+            }
+
+            step /= 2
+        }
+
+        return values[sorted[at]]
+    }
+
+    var made = F64[>..](repeating: 0, count: chunk.count)
+    var (start, end) = (0, 0)
+    for place in 0..<chunk.count {
+        while end < windows.highs[place] {
+            add(end, 1)
+            end += 1
+        }
+
+        while start < windows.lows[place] {
+            add(start, -1)
+            start += 1
+        }
+
+        let count = windows.counts[place]
+        if count > 0 {
+            // NaN is last in order, and one makes every quantile NaN. The rest is
+            // as Sable.Math's quantile has it.
+            let last = value(after: count - 1)
+            let at = share * F64.converting(count - 1)
+            let below = Int(at.rounded(.Down))
+            let low = value(after: below)
+            let fraction = at - F64.converting(below)
+            let between = fraction == 0 ? low : low + (value(after: below + 1) - low) * fraction
+            made[partitions.row(at: place)] = last.isNaN ? last : between
+        }
+    }
+
+    return numbers(.F64, made, packed(chunk.count) { counts[$0] > 0 })
+}
+
+fn windowed(_ function: WindowFunction, _ chunk: ColumnChunk, _ partitions: RowPartitions) -> ColumnChunk {
+    return match function {
+        case .Shift(let count)                   => shifted(chunk, partitions, by: count)
+        case .Rank(let method, let isDescending) => ranked(chunk, partitions, method, isDescending)
+    }
+}
+
+fn shifted(_ chunk: ColumnChunk, _ partitions: RowPartitions, by count: Int) -> ColumnChunk {
+    var rows: Int[>..] = []
+    rows.reserveCapacity(chunk.count)
+    for partition in 0..<partitions.starts.count - 1 {
+        let (start, end) = (partitions.starts[partition], partitions.starts[partition + 1])
+        for place in start..<end {
+            let isThere = count <= place - start && count > place - end
+            rows.append(isThere ? partitions.row(at: place - count) : -1)
+        }
+    }
+
+    return picked(chunk, partitions.byRow(rows))
+}
+
+fn ranked(_ chunk: ColumnChunk, _ partitions: RowPartitions, _ method: RankMethod, _ isDescending: Bool) -> ColumnChunk {
+    // Which partition each row is in, and how far each is filled.
+    var owners = Int[>..](repeating: 0, count: chunk.count)
+    for partition in 0..<partitions.starts.count - 1 {
+        for place in partitions.starts[partition]..<partitions.starts[partition + 1] {
+            owners[partitions.row(at: place)] = partition
+        }
+    }
+
+    var ends = partitions.starts
+    var sorted = Int[>..](repeating: 0, count: chunk.count)
+    for row in sortedRows((0..<chunk.count).filter { !chunk.isNull(at: $0) }, by: chunk, isDescending: isDescending) {
+        sorted[ends[owners[row]]] = row
+        ends[owners[row]] += 1
+    }
+
+    let ids = byValue(chunk).ids
+    var ranks = I64[>..](repeating: 0, count: chunk.count)
+    var means = F64[>..](repeating: 0, count: method == .Average ? chunk.count : 0)
+    for partition in 0..<partitions.starts.count - 1 {
+        let start = partitions.starts[partition]
+        var first = start
+        var dense = 0
+        while first < ends[partition] {
+            var end = first + 1
+            while end < ends[partition] && ids[sorted[end]] == ids[sorted[first]] {
+                end += 1
+            }
+
+            dense += 1
+            for at in first..<end {
+                let row = sorted[at]
+                match method {
+                    case .Average => means[row] = F64.converting(first - start + 1 + end - start) / 2
+                    case .Minimum => ranks[row] = I64(first - start + 1)
+                    case .Maximum => ranks[row] = I64(end - start)
+                    case .Dense   => ranks[row] = I64(dense)
+                    case .Ordinal => ranks[row] = I64(at - start + 1)
+                }
+            }
+
+            first = end
+        }
+    }
+
+    return method == .Average ? numbers(.F64, means, chunk.validity) : numbers(.I64, ranks, chunk.validity)
+}

@@ -29,4 +29,14 @@ union BoundNode {
 
     @indirect
     Aggregate(Aggregation, BoundExpr)
+
+    /// An aggregate of each row's window.
+    @indirect
+    Moving(Aggregation, BoundExpr, RowWindow)
+
+    @indirect
+    Windowed(WindowFunction, BoundExpr)
+
+    @indirect
+    Over(BoundExpr, by: BoundExpr[>..], orderedBy: BoundExpr[>..], SortKey[>..])
 }
