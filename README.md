@@ -10,8 +10,9 @@ the Sable toolchain and its standard library.
 
 Columns are in: typed, nullable values in Arrow's memory layout, in one or more
 chunks, with builders and slices that share storage. So are frames: a
-`DataFrame` of named `Series`, with its `Schema`. Numeric columns share their
-memory with `Tensor`. Expressions and everything after them are not there yet.
+`DataFrame` of named `Series`, with its `Schema`, printed as a table. Numeric
+columns share their memory with `Tensor`. Expressions and everything after them
+are not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -43,6 +44,23 @@ A frame's columns are of one length and no name is there twice; `DataFrame`
 throws a `FrameError` otherwise. `sliced`, `head` and `tail` share the frame's
 memory. `Schema.differences(from:)` says how a frame's columns are not the ones
 expected.
+
+`people.print()` writes the frame as wide as the terminal is, and `"\(people)"` is
+the same table at most 80 columns wide:
+
+```text
+3 rows × 2 columns
+┌────────┬──────┐
+│ name   │  age │
+│ String │  I64 │
+╞════════╪══════╡
+│ ann    │   31 │
+│ bob    │ null │
+│ cyd    │   27 │
+└────────┴──────┘
+```
+
+A `TableFormat` says how many rows, and how wide the table and its texts may be.
 
 ## Columns
 

@@ -1,0 +1,54 @@
+module DataFrame
+
+import Sable.IO
+
+/// How much of a frame `DataFrame.table` shows.
+///
+/// ```sable
+/// var format = TableFormat()
+/// format.rows = 2
+/// let frame = try! DataFrame([Series("id", [1, 2, 3, 4])])
+/// assert(frame.table(format) == """
+///     4 rows × 1 column
+///     ┌─────┐
+///     │  id │
+///     │ I64 │
+///     ╞═════╡
+///     │   1 │
+///     │   … │
+///     │   4 │
+///     └─────┘
+///     """)
+/// ```
+@derive(Equatable, Debug)
+public struct TableFormat {
+    /// How many columns of a terminal the table may take, or none for as many
+    /// as it needs. Columns in its middle are left out until it fits.
+    public var width: Int? = 80
+
+    /// How many rows are shown at most: of a longer frame, the first and the
+    /// last ones.
+    public var rows: Int = 10
+
+    /// How many columns of a terminal a text may take, a name and a type too;
+    /// a longer one is cut. Numbers are never cut.
+    public var valueWidth: Int = 32
+
+    /// At most 80 columns wide, with 10 rows, and 32 columns a text.
+    public init() { }
+
+    /// One as wide as the terminal that standard output is, and as
+    /// `TableFormat()` where it is none.
+    public static var terminal: TableFormat {
+        get {
+            var format = TableFormat()
+            if Console.isOutputTerminal {
+                if let (columns, _) = Console.size {
+                    format.width = columns
+                }
+            }
+
+            return format
+        }
+    }
+}

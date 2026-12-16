@@ -1,7 +1,9 @@
 module DataFrameTests
 
 import DataFrame
+import Sable.Math
 import Sable.Testing
+import Sable.Time
 
 fn people() -> DataFrame {
     return try! DataFrame([
@@ -83,4 +85,234 @@ fn framesAndSlicesShareTheirColumnsMemory() throws {
 
         expect(its == ours + skipped * 8)
     }
+}
+
+fn format(width: Int?, rows: Int = 10, valueWidth: Int = 32) -> TableFormat {
+    var format = TableFormat()
+    format.width = width
+    format.rows = rows
+    format.valueWidth = valueWidth
+    return format
+}
+
+// The values of a table of one column, as they are padded.
+fn cells(_ series: Series, _ shown: TableFormat = format(width: none)) -> String[>..] {
+    let lines = (try! DataFrame([series])).table(shown).split(separator: '\n')
+    var cells: String[>..] = []
+    for line in lines[5..<(lines.count - 1)] {
+        cells.append(line.toString().replacing("│ ", with: "").replacing(" │", with: ""))
+    }
+
+    return cells
+}
+
+@test
+fn nullsAreShown() {
+    expect("\(people())" == """
+        3 rows × 3 columns
+        ┌────────┬──────┬────────┐
+        │ name   │  age │ member │
+        │ String │  I64 │ Bool   │
+        ╞════════╪══════╪════════╡
+        │ ann    │   31 │ true   │
+        │ bob    │ null │ false  │
+        │ cyd    │   27 │ null   │
+        └────────┴──────┴────────┘
+        """)
+    people().print()
+}
+
+@test
+fn aLongFramesMiddleRowsAreLeftOut() throws {
+    let numbers = (1...1000).toArray()
+    let frame = try DataFrame([Series("n", numbers), Series("text", numbers.map { "t\($0)" })])
+    expect(frame.table(format(width: none, rows: 3)) == """
+        1000 rows × 2 columns
+        ┌──────┬────────┐
+        │    n │ text   │
+        │  I64 │ String │
+        ╞══════╪════════╡
+        │    1 │ t1     │
+        │    2 │ t2     │
+        │    … │ …      │
+        │ 1000 │ t1000  │
+        └──────┴────────┘
+        """)
+    expect(cells(Series("n", numbers), format(width: none, rows: 0)) == ["  …"])
+    expect(cells(Series("n", numbers), format(width: none, rows: 1)) == ["  1", "  …"])
+    // As many rows as are shown are no more than that.
+    expect(cells(Series("n", [1, 2]), format(width: none, rows: 2)) == ["  1", "  2"])
+}
+
+@test
+fn aWideFramesMiddleColumnsAreLeftOut() throws {
+    var columns: Series[>..] = []
+    for at in 0..<1000 {
+        columns.append(Series("c\(at)", [at]))
+    }
+
+    let frame = try DataFrame(columns)
+    expect(frame.table(format(width: 30)) == """
+        1 row × 1000 columns
+        ┌─────┬─────┬───┬──────┐
+        │  c0 │  c1 │ … │ c999 │
+        │ I64 │ I64 │ … │  I64 │
+        ╞═════╪═════╪═══╪══════╡
+        │   0 │   1 │ … │  999 │
+        └─────┴─────┴───┴──────┘
+        """)
+    // Exactly as wide as three columns: nothing need be left out.
+    let three = try DataFrame(columns[0..<3])
+    expect(!three.table(format(width: 19)).contains("…") && three.table(format(width: 18)).contains("…"))
+}
+
+@test
+fn longTextsAreCut() throws {
+    let long = "x".repeated(40)
+    expect(cells(Series("a", [long, "y".repeated(32)])) == ["x".repeated(31) + "…", "y".repeated(32)])
+    expect(cells(Series("a", [long]), format(width: none, valueWidth: 1)) == ["…"])
+    // The only column is cut to what there is.
+    expect(try DataFrame([Series("a long name", ["abcdefgh"])]).table(format(width: 9)) == """
+        1 row × 1 column
+        ┌───────┐
+        │ a lo… │
+        │ Stri… │
+        ╞═══════╡
+        │ abcd… │
+        └───────┘
+        """)
+    // A number is whole, or it would be another.
+    expect(cells(Series("a", [1234567890]), format(width: 9)) == ["1234567890"])
+}
+
+@test
+fn emptyFramesShowTheirColumns() throws {
+    expect(try DataFrame([]).table() == "0 rows × 0 columns")
+    expect(DataFrame(schema: people().schema).table() == """
+        0 rows × 3 columns
+        ┌────────┬─────┬────────┐
+        │ name   │ age │ member │
+        │ String │ I64 │ Bool   │
+        ╞════════╪═════╪════════╡
+        └────────┴─────┴────────┘
+        """)
+}
+
+@test
+fn widthsAreATerminals() {
+    // Wide, combining, a flag, a joined family and an emoji form.
+    expect(cells(Series("a", ["日本", "e\u{301}", "🇨🇿", "👨‍👩‍👧", "❤\u{FE0F}", "Ａb"])) == [
+        "日本  ", "e\u{301}     ", "🇨🇿    ", "👨‍👩‍👧    ", "❤\u{FE0F}    ", "Ａb   ",
+    ])
+    // A wide character that does not fit is not halved.
+    expect(cells(Series("a", ["日本語"]), format(width: none, valueWidth: 4)) == ["日… "])
+    expect(cells(Series("a", ["日本語"]), format(width: none, valueWidth: 5)) == ["日本…"])
+}
+
+@test
+fn whatATerminalWouldObeyIsEscaped() {
+    expect(cells(Series("a", ["a\nb\r\n\t", "\u{1B}[31m", "\u{202E}x\u{2028}"])) == ["a\\nb\\r\\n\\t       ", "\\u{1B}[31m       ", "\\u{202E}x\\u{2028}"])
+}
+
+@test
+fn numbersLineUp() throws {
+    expect(cells(Series("a", [1.5, 22, none, -0.25])) == [" 1.50", "22.00", " null", "-0.25"])
+    expect(cells(Series("a", [1.0, 2])) == ["1.0", "2.0"])
+    expect(cells(Series("a", [0.12345678, 1e20, 1.2345678901e-20])) == ["   0.123457", "      1e+20", "1.23457e-20"])
+    expect(cells(Series("a", [F64.nan, F64.infinity, 0.5])) == ["nan", "inf", "0.5"])
+    expect(cells(Series("a", [0.1 as F32, 2.25])) == ["0.10", "2.25"])
+    expect(cells(Series("a", [1 as I8, -100])) == ["   1", "-100"] && cells(Series("a", [U64.max])) == ["18446744073709551615"])
+    expect(cells(Series("a", [1 as I16])) == ["  1"] && cells(Series("a", [1 as I32])) == ["  1"])
+    expect(cells(Series("a", [1 as U8])) == [" 1"] && cells(Series("a", [1 as U16])) == ["  1"] && cells(Series("a", [1 as U32])) == ["  1"])
+}
+
+@test
+fn decimalsAreExact() throws {
+    let prices: Decimal?[>..] = [Decimal(-5 as I128, scale: 2), none, Decimal(12)]
+    expect(try cells(Series("a long enough name", prices)) == ["             -0.05", "              null", "             12.00"])
+    expect(try cells(Series("a long enough name", [Decimal(0), Decimal(7)])) == ["                 0", "                 7"])
+    // More digits than a Decimal of Sable's holds.
+    let ten: I128 = 10
+    let column = Column(sharing: [ten.pow(37) + 1] as I128[>..], type: .Decimal(precision: 38, scale: 1))
+    expect(cells(Series("a", column)) == ["1" + "0".repeated(35) + "0.1"])
+}
+
+@test
+fn datesAndTimesAreConsistent() throws {
+    expect(try cells(Series("a", [Date.of(year: 2026, month: 12, day: 16)!, none])) == ["2026-12-16", "null      "])
+
+    let noon = LocalDateTime.of(year: 2026, month: 7, day: 1, hour: 12)!
+    let later = LocalDateTime.of(year: 2026, month: 7, day: 1, hour: 12, nanosecond: 5_000_000)!
+    let last = LocalDateTime.of(year: 2026, month: 7, day: 1, hour: 12, nanosecond: 1)!
+    expect(try cells(Series("a", [noon, none])) == ["2026-07-01 12:00:00", "null               "])
+    expect(try cells(Series("a", [noon, later])) == ["2026-07-01 12:00:00.000", "2026-07-01 12:00:00.005"])
+    expect(try cells(Series("a", [last])) == ["2026-07-01 12:00:00.000000001"])
+
+    let prague = DataType.Datetime(unit: .Second, zone: "Europe/Prague")
+    let winter = UtcDateTime.of(year: 2026, month: 1, day: 1, hour: 12, minute: 0, second: 0)!
+    let zoned = format(width: none, valueWidth: 5)
+    expect(try cells(Series("a", [noon.assumingUtc(), winter], type: prague), zoned) == ["2026-07-01 14:00:00 +02:00", "2026-01-01 13:00:00 +01:00"])
+    // A zone nobody knows is shown in UTC.
+    expect(try cells(Series("a", [winter], type: .Datetime(unit: .Second, zone: "Mars/Base")), zoned) == ["2026-01-01 12:00:00 +00:00"])
+}
+
+@test
+fn durationsAreInTheirOwnUnits() throws {
+    expect(try cells(Series("a", [Duration.seconds(90), none, Duration.milliseconds(-12)])) == ["      1m 30s", "        null", "       -12ms"])
+    // What another program may have written, and no type of Sable's holds.
+    let ends = [I64.max, I64.min] as I64[>..]
+    expect(cells(Series("a", Column(sharing: ends, type: .Duration(unit: .Second)))) == [" 9223372036854775807s", "-9223372036854775808s"])
+    for zone in [none, "Europe/Prague"] as String?[>..] {
+        let far = Column(sharing: ends, type: .Datetime(unit: .Second, zone: zone))
+        expect(cells(Series("a", far)).map { $0.trimmed() } == ["9223372036854775807s", "-9223372036854775808s"])
+    }
+
+    let furthest = Column(sharing: ends, type: .Datetime(unit: .Nanosecond, zone: none))
+    expect(cells(Series("a", furthest)) == ["2262-04-11 23:47:16.854775807", "1677-09-21 00:12:43.145224192"])
+
+    expect(cells(Series("a", Column(sharing: [I32.max, I32.min] as I32[>..], type: .Date))) == ["+5881580-07-11", "-5877641-06-23"])
+}
+
+@test
+fn binaryIsHexadecimal() {
+    let bytes: U8[>..] = [0x6A, 0x0F, 0xFF, 0x00]
+    expect(cells(Series("a", [bytes[0..<2], bytes[0..<0]])) == ["0x6A0F", "0x    "])
+    expect(cells(Series("a", [bytes[0..<4]]), format(width: none, valueWidth: 6)) == ["0x6A0…"])
+}
+
+@test
+fn categoriesAreTheirText() {
+    expect(cells(Series("a", ["S", none, "S"], type: .Categorical)) == ["S          ", "null       ", "S          "])
+}
+
+@test
+fn noTableIsWiderThanAsked() {
+    forAll(Gen<Int>.number(in: 0...1_000_000)) { (seed: Int) in
+        var random = SeededRandomNumberGenerator(seed: U64(seed))
+        var columns: Series[>..] = []
+        for at in 0..<Int.random(in: 1...6, using: &random) {
+            var values: String[>..] = []
+            for _ in 0..<3 {
+                let letter = Bool.random(using: &random) ? "x" : "日"
+                values.append(letter.repeated(Int.random(in: 0...20, using: &random)))
+            }
+
+            columns.append(Series("c\(at)", values))
+        }
+
+        let width = Int.random(in: 9...80, using: &random)
+        let lines = try DataFrame(columns).table(format(width: width, rows: 2)).split(separator: '\n')
+        let taken = lines[1].count
+        expect(taken <= width)
+        for line in lines[2...] {
+            expect(line.count + line.count(of: "日") == taken)
+        }
+    }
+}
+
+@test
+fn aTableOfNothingTraps() {
+    expectPanic("a table of -1 rows") { _ = people().table(format(width: none, rows: -1)) }
+    expectPanic("a table of 0 columns") { _ = people().table(format(width: 0)) }
+    expectPanic("texts of 0 columns") { _ = people().table(format(width: none, valueWidth: 0)) }
 }

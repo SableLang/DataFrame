@@ -32,3 +32,17 @@ fn parametersTellTypesApart() {
     expect(DataType.Datetime(unit: .Second, zone: "UTC") != .Datetime(unit: .Second, zone: none))
     expect(DataType.Duration(unit: .Second) != .Duration(unit: .Millisecond))
 }
+
+@test
+fn eachIsWrittenAsAPersonReadsIt() {
+    let simple: DataType[>..] = [.I8, .I16, .I32, .I64, .U8, .U16, .U32, .U64, .F32, .F64, .Bool, .String, .Binary, .Date, .Categorical]
+    let names = ["I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "F32", "F64", "Bool", "String", "Binary", "Date", "Categorical"]
+    for (at, type) in simple.enumerated() {
+        expect("\(type)" == names[at])
+    }
+
+    expect("\(DataType.Decimal(precision: 9, scale: 0))" == "Decimal(9, 0)")
+    expect("\(DataType.Datetime(unit: .Millisecond, zone: "Europe/Prague"))" == "Datetime(ms, Europe/Prague)")
+    expect("\(DataType.Datetime(unit: .Nanosecond, zone: none))" == "Datetime(ns)" && "\(DataType.Duration(unit: .Second))" == "Duration(s)")
+    expect("[\(DataType.I8:>4)]" == "[  I8]")
+}

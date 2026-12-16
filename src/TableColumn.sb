@@ -1,0 +1,268 @@
+module DataFrame
+
+import Sable.Math
+import Sable.Time
+
+/// A column of a printed table: the texts of its name, its type and the
+/// values shown.
+struct TableColumn {
+    private(set) var name: String
+    private(set) var type: String
+
+    /// The values shown, and `…` where others are left out.
+    private(set) var cells: String[>..]
+
+    /// Whether its texts are on the right, and its values never cut.
+    let isNumeric: Bool
+
+    /// How many columns of a terminal the widest of its texts takes.
+    private(set) var width: Int = 0
+
+    /// The values of the series at the rows, with a `…` before the row at
+    /// 'gap' of them, if any.
+    init(_ series: Series, rows: Int[:], gap: Int?, textWidth: Int) {
+        name = terminalText(series.name, width: textWidth)
+        type = terminalText("\(series.type)", width: textWidth)
+        isNumeric = isNumber(series.type)
+        cells = cellTexts(series.column, rows, textWidth)
+        if let gap {
+            cells.insert("…", at: gap)
+        }
+
+        width = self.widest()
+    }
+
+    /// The column that stands for those left out.
+    init(gapOf rows: Int) {
+        name = "…"
+        type = "…"
+        cells = String[>..](repeating: "…", count: rows)
+        isNumeric = false
+        width = 1
+    }
+
+    /// Cuts its texts to the width, of at least one; but not its numbers.
+    mutating fn narrow(to width: Int) {
+        let room = width > 1 ? width : 1
+        name = terminalText(name, width: room)
+        type = terminalText(type, width: room)
+        if !isNumeric {
+            for at in 0..<cells.count {
+                cells[at] = terminalText(cells[at], width: room)
+            }
+        }
+
+        self.width = self.widest()
+    }
+
+    fn widest() -> Int {
+        let header = terminalWidth(of: type)
+        var widest = terminalWidth(of: name)
+        widest = header > widest ? header : widest
+        for text in cells {
+            let width = terminalWidth(of: text)
+            if width > widest {
+                widest = width
+            }
+        }
+
+        return widest
+    }
+}
+
+fn isNumber(_ type: DataType) -> Bool {
+    return match type {
+        case .Bool | .String | .Binary | .Categorical | .Date | .Datetime(_, _) => false
+        default                                                                 => true
+    }
+}
+
+/// The values at the rows as a table shows them.
+fn cellTexts(_ column: Column, _ rows: Int[:], _ textWidth: Int) -> String[>..] {
+    return match column.type {
+        case .I8                           => texts(column, rows, I8.self) { "\($0)" }
+        case .I16                          => texts(column, rows, I16.self) { "\($0)" }
+        case .I32                          => texts(column, rows, I32.self) { "\($0)" }
+        case .I64                          => texts(column, rows, I64.self) { "\($0)" }
+        case .U8                           => texts(column, rows, U8.self) { "\($0)" }
+        case .U16                          => texts(column, rows, U16.self) { "\($0)" }
+        case .U32                          => texts(column, rows, U32.self) { "\($0)" }
+        case .U64                          => texts(column, rows, U64.self) { "\($0)" }
+        case .F32                          => floatTexts(column, rows, F32.self)
+        case .F64                          => floatTexts(column, rows, F64.self)
+        case .Bool                         => texts(column, rows, Bool.self) { "\($0)" }
+        case .String | .Categorical        => texts(column, rows, String.self) { terminalText($0, width: textWidth) }
+        case .Binary                       => texts(column, rows, U8[:].self) { binaryText($0, textWidth) }
+        case .Decimal(_, let scale)        => decimalTexts(column, rows, scale)
+        case .Date                         => texts(column, rows, Date.self) { $0.toString() }
+        case .Datetime(let unit, let zone) => momentTexts(column, rows, unit, zone)
+        case .Duration(let unit)           => durationTexts(column, rows, unit)
+    }
+}
+
+fn texts<T: ColumnElement>(_ column: Column, _ rows: Int[:], _ type: T.Type, _ text: (T) -> String) -> String[>..] {
+    var made: String[>..] = []
+    for row in rows {
+        if let value = column.value(at: row, as: T.self) {
+            made.append(text(value))
+        } else {
+            made.append("null")
+        }
+    }
+
+    return made
+}
+
+/// Floats, with as many decimals as the one that needs most, up to 6; one that
+/// Sable writes with an exponent, with one too.
+fn floatTexts<T: ColumnElement & Formattable>(_ column: Column, _ rows: Int[:], _ type: T.Type) -> String[>..] {
+    var spec = FormatSpec()
+    spec.precision = 1
+    let shortest = texts(column, rows, T.self) { "\($0)" }
+    for text in shortest {
+        let decimals = text.contains("e") ? 0 : decimals(of: text)
+        if decimals > spec.precision! {
+            spec.precision = decimals < 6 ? decimals : 6
+        }
+    }
+
+    return texts(column, rows, T.self) {
+        let shortest = "\($0)"
+        if shortest.contains("e") {
+            return shortest.count <= 12 ? shortest : "\($0:.5e)"
+        }
+
+        return $0.format(spec)
+    }
+}
+
+fn decimals(of text: String) -> Int {
+    let parts = text.split(separator: '.')
+    return parts.count < 2 ? 0 : parts[1].count
+}
+
+/// Decimals, with as many decimals as the one that needs most. They are
+/// written from their coefficients, which may be past what a Decimal holds.
+fn decimalTexts(_ column: Column, _ rows: Int[:], _ scale: Int) -> String[>..] {
+    var places = 0
+    var coefficients: I128?[>..] = []
+    for row in rows {
+        let coefficient = column.isNull(at: row) ? none : column.number(at: row, as: I128.self)
+        coefficients.append(coefficient)
+        if let coefficient, coefficient != 0 {
+            var needed = scale
+            var rest = coefficient
+            while needed > places && rest % 10 == 0 {
+                rest = rest / 10
+                needed -= 1
+            }
+
+            places = needed > places ? needed : places
+        }
+    }
+
+    var made: String[>..] = []
+    for coefficient in coefficients {
+        guard let coefficient else {
+            made.append("null")
+            continue
+        }
+
+        let digits = "\(coefficient.magnitude)"
+        let padded = "0".repeated(digits.count > scale ? 0 : scale + 1 - digits.count) + digits
+        let point = padded.count - scale
+        let whole = (coefficient < 0 ? "-" : "") + padded.slice(from: 0, to: point)
+        made.append(places == 0 ? whole : whole + "." + padded.slice(from: point, to: point + places))
+    }
+
+    return made
+}
+
+/// The first bytes in hexadecimal: as many as could be shown, and one more.
+fn binaryText(_ bytes: U8[:], _ textWidth: Int) -> String {
+    var text = "0x"
+    for byte in bytes[0..<(bytes.count < textWidth ? bytes.count : textWidth)] {
+        text += "\(byte:02X)"
+    }
+
+    return terminalText(text, width: textWidth)
+}
+
+/// Dates and times, with as many digits of the second's fraction, in threes, as
+/// the one that needs most. One with a zone is that zone's time and its offset,
+/// or UTC's where Sable does not know the zone. One billions of years from now
+/// is its count of the unit: Sable.Time overflows for the furthest of them
+/// (Rikarin/Sable#1080, to undo in #33).
+fn momentTexts(_ column: Column, _ rows: Int[:], _ unit: TimeUnit, _ zone: String?) -> String[>..] {
+    let known = zone == none ? none : try? TimeZone.find(zone!)
+    var moments: UtcDateTime?[>..] = []
+    var digits = 0
+    for row in rows {
+        if column.isNull(at: row) {
+            moments.append(none)
+            continue
+        }
+
+        let chunk = column.chunk(holding: row)
+        let moment = moment(in: column.chunks[chunk], at: row - column.starts[chunk])
+        moments.append(moment)
+        while digits < 9 && moment.nanosecond % (digits == 0 ? 1000000000 : digits == 3 ? 1000000 : 1000) != 0 {
+            digits += 3
+        }
+    }
+
+    var made: String[>..] = []
+    for (at, moment) in moments.enumerated() {
+        guard let moment else {
+            made.append("null")
+            continue
+        }
+
+        if moment.secondsSinceEpoch.magnitude >= 1 << 60 {
+            made.append("\(column.number(at: rows[at], as: I64.self))\(unit.symbol)")
+            continue
+        }
+
+        var local = moment.local
+        var offset = zone == none ? "" : " +00:00"
+        if let known {
+            let there = known.at(moment)
+            local = there.local
+            offset = " " + there.offset.toString()
+        }
+
+        let fraction = digits == 0 ? "" : "." + "\(moment.nanosecond:09)".slice(from: 0, to: digits)
+        made.append(local.date.toString() + " " + local.format(pattern: "HH:mm:ss") + fraction + offset)
+    }
+
+    return made
+}
+
+/// Durations as Sable.Time writes them; one past what it holds, as its count
+/// of the unit.
+fn durationTexts(_ column: Column, _ rows: Int[:], _ unit: TimeUnit) -> String[>..] {
+    var made: String[>..] = []
+    for row in rows {
+        if column.isNull(at: row) {
+            made.append("null")
+            continue
+        }
+
+        let ticks = Int(column.number(at: row, as: I64.self))
+        if let nanoseconds = ticks.checkedMul(unit.nanoseconds) {
+            made.append(Duration.nanoseconds(nanoseconds).toString())
+        } else {
+            made.append("\(ticks)\(unit.symbol)")
+        }
+    }
+
+    return made
+}
+
+extension Column {
+    /// The number as it lies at an index, whose value is not null.
+    fn number<T: FixedWidthElement>(at index: Int, as type: T.Type) -> T {
+        let at = self.chunk(holding: index)
+        return chunks[at].values(as: T.self)[index - starts[at]]
+    }
+}

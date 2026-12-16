@@ -1,0 +1,38 @@
+module DataFrame
+
+// A type as a person reads it: in a table's header, and in errors.
+
+extension DataType: Formattable {
+    /// The type's name, with what it is of in brackets. The spec's width and
+    /// fill are honoured, and nothing else of it means anything.
+    ///
+    /// ```sable
+    /// assert("\(DataType.I64)" == "I64")
+    /// assert("\(DataType.Decimal(precision: 10, scale: 2))" == "Decimal(10, 2)")
+    /// assert("\(DataType.Duration(unit: .Microsecond))" == "Duration(µs)")
+    /// assert("\(DataType.Datetime(unit: .Second, zone: none))" == "Datetime(s)")
+    /// assert("\(DataType.Datetime(unit: .Nanosecond, zone: "UTC"))" == "Datetime(ns, UTC)")
+    /// ```
+    public fn format(_ spec: FormatSpec) -> Sable.Core.String {
+        return spec.padded(match self {
+            case .I8                                => "I8"
+            case .I16                               => "I16"
+            case .I32                               => "I32"
+            case .I64                               => "I64"
+            case .U8                                => "U8"
+            case .U16                               => "U16"
+            case .U32                               => "U32"
+            case .U64                               => "U64"
+            case .F32                               => "F32"
+            case .F64                               => "F64"
+            case .Bool                              => "Bool"
+            case .String                            => "String"
+            case .Binary                            => "Binary"
+            case .Decimal(let precision, let scale) => "Decimal(\(precision), \(scale))"
+            case .Date                              => "Date"
+            case .Datetime(let unit, let zone)      => zone == none ? "Datetime(\(unit.symbol))" : "Datetime(\(unit.symbol), \(zone!))"
+            case .Duration(let unit)                => "Duration(\(unit.symbol))"
+            case .Categorical                       => "Categorical"
+        })
+    }
+}

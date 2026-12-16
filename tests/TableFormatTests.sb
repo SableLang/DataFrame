@@ -1,0 +1,20 @@
+module TableFormatTests
+
+import DataFrame
+import Sable.IO
+import Sable.Testing
+
+@test
+fn theDefaultsAreTheSameEverywhere() {
+    let format = TableFormat()
+    expect(format.width == 80 && format.rows == 10 && format.valueWidth == 32)
+}
+
+@test
+fn aTerminalsWidthIsItsOwn() {
+    let format = TableFormat.terminal
+    expect(format.rows == 10 && format.valueWidth == 32)
+    if !Console.isOutputTerminal {
+        expect(format == TableFormat())
+    }
+}

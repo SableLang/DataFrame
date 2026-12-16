@@ -1,0 +1,151 @@
+module DataFrame
+
+import Sable.IO
+
+// A frame as a table for a person to read.
+
+extension DataFrame: Formattable {
+    /// The frame as a table of text, without a line end after it: how many
+    /// rows and columns it has, then each column's name, type and values.
+    ///
+    /// What does not fit is left out, with `…` in its place: rows and columns
+    /// from the middle, and the end of a long text. The first column is always
+    /// there, and since numbers are not cut, one of long numbers may make a
+    /// table wider than asked.
+    ///
+    /// A null is `null`. Numbers are on the right, a column's all with as many
+    /// decimals as the one shown with most needs: up to 6 of a float, which
+    /// are rounded, and all of a Decimal's. A Datetime has a zone's local time
+    /// and its offset, and Binary is in hexadecimal. A line end, or another
+    /// character that a terminal would obey, is written as its escape.
+    ///
+    /// ```sable
+    /// let people = try! DataFrame([
+    ///     Series("name", ["ann", none]),
+    ///     Series("age", [31, 7]),
+    ///     Series("height", [1.5, 1.25]),
+    /// ])
+    /// assert(people.table() == """
+    ///     2 rows × 3 columns
+    ///     ┌────────┬─────┬────────┐
+    ///     │ name   │ age │ height │
+    ///     │ String │ I64 │    F64 │
+    ///     ╞════════╪═════╪════════╡
+    ///     │ ann    │  31 │   1.50 │
+    ///     │ null   │   7 │   1.25 │
+    ///     └────────┴─────┴────────┘
+    ///     """)
+    /// ```
+    public fn table(_ format: TableFormat = TableFormat()) -> String {
+        precondition(format.rows >= 0, "a table of \(format.rows) rows")
+        precondition(format.valueWidth > 0, "texts of \(format.valueWidth) columns")
+        precondition(format.width == none || format.width! > 0, "a table of \(format.width!) columns")
+
+        let isCut = rowCount > format.rows
+        let first = isCut ? (format.rows + 1) / 2 : rowCount
+        let last = isCut ? format.rows / 2 : 0
+        var rows = (0..<first).toArray()
+        for at in (rowCount - last)..<rowCount {
+            rows.append(at)
+        }
+
+        let shown = self.shownColumns(rows, gap: isCut ? first : none, format)
+        var lines: String[>..] = []
+        lines.append("\(rowCount) \(rowCount == 1 ? "row" : "rows") × \(columnCount) \(columnCount == 1 ? "column" : "columns")")
+        if columnCount == 0 {
+            return lines[0]
+        }
+
+        lines.append(rule("┌", "─", "┬", "┐", shown))
+        lines.append(line(of: shown) { $0.name })
+        lines.append(line(of: shown) { $0.type })
+        lines.append(rule("╞", "═", "╪", "╡", shown))
+        for at in 0..<shown[0].cells.count {
+            lines.append(line(of: shown) { $0.cells[at] })
+        }
+
+        lines.append(rule("└", "─", "┴", "┘", shown))
+        return lines.joined(separator: "\n")
+    }
+
+    /// The frame as `table()` gives it, so that `"\(frame)"` is its table. It
+    /// is the same wherever the program runs; `print` fits the terminal.
+    /// Nothing of the spec means anything to a table.
+    public fn format(_ spec: FormatSpec) -> String {
+        return self.table()
+    }
+
+    /// Writes the table to standard output, as wide as the terminal is unless
+    /// the format says otherwise.
+    ///
+    /// ```sable
+    /// try! DataFrame([Series("id", [1, 2])]).print()
+    /// ```
+    public fn print(_ format: TableFormat = .terminal) {
+        Console.writeLine(self.table(format))
+    }
+
+    /// The columns that fit, in order, one of `…` where others are left out.
+    /// Columns are made from both ends in, and no more than can be shown: a
+    /// frame may have thousands.
+    fn shownColumns(_ rows: Int[:], gap: Int?, _ format: TableFormat) -> TableColumn[>..] {
+        var left: TableColumn[>..] = []
+        var right: TableColumn[>..] = []
+        // What the columns made take: each a space on either side and a line.
+        var used = 1
+        while left.count + right.count < columnCount && (format.width == none || used <= format.width!) {
+            let isLeft = left.count == right.count
+            let at = isLeft ? left.count : columnCount - 1 - right.count
+            let made = TableColumn(columns[at], rows: rows, gap: gap, textWidth: format.valueWidth)
+            used += made.width + 3
+            if isLeft {
+                left.append(made)
+            } else {
+                right.append(made)
+            }
+        }
+
+        if let width = format.width {
+            let gapWidth = 4
+            var room = left.count + right.count == columnCount ? width : width - gapWidth
+            while used > room && left.count + right.count > 1 {
+                room = width - gapWidth
+                let dropped = left.count > right.count ? left.removeLast() : right.removeLast()
+                used -= dropped.width + 3
+            }
+
+            if used > room {
+                left[0].narrow(to: left[0].width - (used - room))
+            }
+        }
+
+        if left.count + right.count < columnCount {
+            left.append(TableColumn(gapOf: left[0].cells.count))
+        }
+
+        while !right.isEmpty {
+            left.append(right.removeLast())
+        }
+
+        return left
+    }
+}
+
+fn rule(_ start: String, _ fill: String, _ middle: String, _ end: String, _ columns: TableColumn[:]) -> String {
+    var text = start
+    for (at, column) in columns.enumerated() {
+        text += (at == 0 ? "" : middle) + fill.repeated(column.width + 2)
+    }
+
+    return text + end
+}
+
+fn line(of columns: TableColumn[:], _ cell: (TableColumn) -> String) -> String {
+    var text = "│"
+    for column in columns {
+        let padding = " ".repeated(column.width - terminalWidth(of: cell(column)))
+        text += column.isNumeric ? " \(padding)\(cell(column)) │" : " \(cell(column))\(padding) │"
+    }
+
+    return text
+}
