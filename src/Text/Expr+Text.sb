@@ -135,7 +135,7 @@ extension Expr {
     /// assert(try! frame.select([col("a").replacing("n", with: "$", maxCount: 1)]).columns[0].value(at: 0, as: String.self) == "a$n lee")
     /// ```
     public fn replacing(_ pattern: any Pattern, with replacement: String, maxCount: Int = .max) -> Expr {
-        let call = "replacing(\(patternText(pattern)), with: \"\(replacement)\"\(maxCount == .max ? "" : ", maxCount: \(maxCount)"))"
+        let call = "replacing(\(patternText(pattern)), with: \(quoted(replacement))\(maxCount == .max ? "" : ", maxCount: \(maxCount)"))"
         if let regex = pattern as? Regex {
             return self.text(call, .Text({ $0.replacing(regex, with: replacement, maxCount: maxCount) }), regex)
         }

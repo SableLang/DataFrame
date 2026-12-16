@@ -1,0 +1,72 @@
+module DataFrame
+
+/// What a step of a lazy query does with the frames of its inputs.
+union PlanOperation {
+    Scan(ScanStep)
+    Select(Expr[>..])
+    WithColumns(Expr[>..])
+    Rename(Dictionary<String, String>)
+    Filter(Expr)
+    Slice(SliceStep)
+    Sort(SortKey[>..])
+    Aggregate(by: Expr[>..], Expr[>..])
+
+    /// By every column where no keys are given, and so with nulls.
+    Unique(by: Expr[>..]?, KeptDuplicate)
+    DropNulls(in: Expr[>..]?)
+    Explode(String[>..])
+    Join(JoinStep)
+    CrossJoin(suffix: String)
+    Concatenate(ConcatenationKind, widensTypes: Bool)
+    Opaque(OpaqueStep)
+
+    /// The call as it is written, without its inputs.
+    var text: String {
+        get {
+            fn all(_ expressions: Expr[:]) -> String => "[\(listedText(expressions.map { "\($0)" }))]"
+            return match self {
+                case .Scan(let step)               => step.text
+                case .Select(let expressions)      => "select(\(all(expressions)))"
+                case .WithColumns(let expressions) => "withColumns(\(all(expressions)))"
+                case .Rename(let names) => {
+                    var pairs = names.map { "\(quoted($0.0)): \(quoted($0.1))" }
+                    pairs.sort()
+                    return "renamed([\(listedText(pairs))])"
+                }
+                case .Filter(let condition)                => "filter(\(condition))"
+                case .Slice(let step)                      => step.text
+                case .Sort(let keys)                       => "sorted(by: [\(listedText(keys.map { $0.text }))])"
+                case .Aggregate(let keys, let expressions) => "grouped(by: \(all(keys))).aggregated(\(all(expressions)))"
+                case .Unique(let keys, let kept)           => "unique(\(keys == none ? "" : "by: \(all(keys!)), ")keeping: .\(kept))"
+                case .DropNulls(let expressions)           => "droppingNulls(\(expressions == none ? "" : "in: \(all(expressions!))"))"
+                case .Explode(let names)                   => "exploded([\(listedText(names.map { quoted($0) }))])"
+                case .Join(let step)                       => step.text
+                case .CrossJoin(_)                         => "crossJoined()"
+                case .Concatenate(let kind, let isWide)    => "concatenated(kind: .\(kind)\(isWide ? ", widensTypes: true" : ""))"
+                case .Opaque(let step)                     => step.text
+            }
+        }
+    }
+
+    /// The frame that the eager operation makes of the inputs', where the
+    /// expressions given are worked out once.
+    fn run(_ frames: DataFrame[>..], sharing shared: BoundExpr[>..] = []) throws(FrameError) -> DataFrame {
+        return match self {
+            case .Scan(let step)                       => try step.run()
+            case .Select(let expressions)              => try frames[0].evaluated(expressions, rowCount: none, sharing: shared)
+            case .WithColumns(let expressions)         => try frames[0].withColumns(expressions, sharing: shared)
+            case .Rename(let names)                    => try frames[0].renamed(names)
+            case .Filter(let condition)                => try frames[0].filter(condition)
+            case .Slice(let step)                      => step.run(frames[0])
+            case .Sort(let keys)                       => try frames[0].sorted(by: keys)
+            case .Aggregate(let keys, let expressions) => try frames[0].grouped(by: keys).aggregated(expressions, sharing: shared)
+            case .Unique(let keys, let kept)           => try frames[0].unique(by: keys.map { $0 as Expr[:] }, keeping: kept)
+            case .DropNulls(let expressions)           => try frames[0].droppingNulls(in: expressions.map { $0 as Expr[:] })
+            case .Explode(let names)                   => try frames[0].exploded(names)
+            case .Join(let step)                       => try step.run(frames[0], frames[1])
+            case .CrossJoin(let suffix)                => try frames[0].crossJoined(with: frames[1], suffix: suffix)
+            case .Concatenate(let kind, let isWide)    => try .concatenated(frames, kind: kind, widensTypes: isWide)
+            case .Opaque(let step)                     => try step.run(frames)
+        }
+    }
+}

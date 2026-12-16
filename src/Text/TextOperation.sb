@@ -18,10 +18,29 @@ struct TextOperation {
     }
 }
 
+extension TextOperation {
+    /// Whether both do the same, as far as their calls say it: not where one
+    /// leaves something out.
+    fn isSame(as other: TextOperation) -> Bool {
+        if text != other.text || text.contains("…") {
+            return false
+        }
+
+        return match function {
+            // Of a collator only the locale is written.
+            case .Bytes(_) => false
+            default        => regex == none ? other.regex == none : other.regex != none && regex! === other.regex!
+        }
+    }
+}
+
+/// A text as source writes it.
+fn quoted(_ text: String) -> String => "\"\(text.replacing("\\", with: "\\\\").replacing("\"", with: "\\\""))\""
+
 /// A pattern as source writes it, as far as it says what it is.
 fn patternText(_ pattern: any Pattern) -> String {
     return match pattern {
-        case let text as String    => "\"\(text)\""
+        case let text as String    => quoted(text)
         case let character as Char => "'\(character)'"
         case let regex as Regex    => "Regex(\"\(regex.pattern)\")"
         default                    => "…"

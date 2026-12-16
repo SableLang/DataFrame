@@ -1,0 +1,12 @@
+module DataFrame
+
+/// What a pass of the optimizer made of each step, so that one that several
+/// others take is visited once and stays one.
+struct PlanMemo {
+    private var made: Dictionary<ObjectIdentity, PlanNode> = [:]
+
+    subscript(_ node: PlanNode) -> PlanNode? {
+        get => made[ObjectIdentity(node)]
+        set { made[ObjectIdentity(node)] = newValue }
+    }
+}

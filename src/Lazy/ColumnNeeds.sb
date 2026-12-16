@@ -1,0 +1,25 @@
+module DataFrame
+
+import Sable.Collections
+
+/// The columns of a step's result that those who take it use.
+union ColumnNeeds {
+    All
+    Some(Set<String>)
+
+    fn names(of schema: Schema) -> Set<String> {
+        return match self {
+            case .All             => Set(schema.names)
+            case .Some(let names) => names
+        }
+    }
+
+    /// What both use.
+    fn joined(with other: ColumnNeeds?) -> ColumnNeeds {
+        return match (self, other) {
+            case (_, .None)                          => self
+            case (.Some(let a), .Some(.Some(let b))) => .Some(a.union(b))
+            default                                  => .All
+        }
+    }
+}

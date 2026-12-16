@@ -1,0 +1,26 @@
+module DataFrame
+
+/// Makes a lazy query one that gives the same frame with less work.
+///
+/// A query that works gives the same frame, rows and columns in the same order.
+/// One that fails may come to work, where the value that failed turns out not to
+/// be needed; none that works comes to fail: what may fail is never worked out
+/// for rows that it was not asked of.
+struct PlanOptimizer {
+    /// The query after every pass. Throws where its expressions do not suit the
+    /// columns.
+    static fn optimized(_ plan: PlanNode) throws(FrameError) -> PlanNode {
+        let schema = try plan.schema()
+        var simplifier = PlanSimplifier()
+        var made = try simplifier.simplified(plan)
+        var pushing = FilterPushing(made)
+        made = try pushing.pushed(made)
+        var ordering = JoinOrdering(made)
+        made = try ordering.ordered(made)
+        var pruning = try ColumnPruning(made)
+        made = try pruning.pruned(made)
+        precondition(try made.schema() == schema, "the optimizer changed the columns of\n\(PlanPrinter(plan).text)\nto those of\n\(PlanPrinter(made).text)")
+        var sharing = WorkSharing()
+        return try sharing.shared(made)
+    }
+}

@@ -1,0 +1,26 @@
+module DataFrame
+
+/// Which rows of all, by their places.
+union SliceStep {
+    Head(Int)
+    Tail(Int)
+    Rows(Range<Int>)
+
+    var text: String {
+        get {
+            return match self {
+                case .Head(let count) => "head(\(count))"
+                case .Tail(let count) => "tail(\(count))"
+                case .Rows(let range) => "sliced(\(range.lowerBound)..<\(range.upperBound))"
+            }
+        }
+    }
+
+    fn run(_ frame: DataFrame) -> DataFrame {
+        return match self {
+            case .Head(let count) => frame.head(count)
+            case .Tail(let count) => frame.tail(count)
+            case .Rows(let range) => frame.sliced(range)
+        }
+    }
+}

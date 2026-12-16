@@ -1,0 +1,78 @@
+module DataFrame
+
+/// Works out what needs no rows, and writes operations as fewer kinds.
+struct PlanSimplifier {
+    private var memo = PlanMemo()
+
+    mutating fn simplified(_ node: PlanNode) throws(FrameError) -> PlanNode {
+        if let made = memo[node] {
+            return made
+        }
+
+        var inputs: PlanNode[>..] = []
+        for input in node.inputs {
+            inputs.append(try self.simplified(input))
+        }
+
+        let made = try self.withInputs(node, inputs)
+        memo[node] = made
+        return made
+    }
+
+    private fn withInputs(_ node: PlanNode, _ inputs: PlanNode[>..]) throws(FrameError) -> PlanNode {
+        let same = node.with(inputs)
+        fn made(_ operation: PlanOperation) -> PlanNode => PlanNode(operation, inputs)
+
+        match node.operation {
+            case .Select(let expressions)              => return made(.Select(folded(expressions)))
+            case .WithColumns(let expressions)         => return made(.WithColumns(folded(expressions)))
+            case .Aggregate(let keys, let expressions) => return made(.Aggregate(by: folded(keys), folded(expressions)))
+            case .Filter(let condition) => {
+                let folded = condition.node.foldedCondition
+                if folded.literalBool == true {
+                    return inputs[0]
+                }
+
+                if isNever(folded), let schema = try inputs[0].schema() {
+                    return PlanNode(.Scan(ScanStep { source: FrameSource(DataFrame(schema: schema)) }), [])
+                }
+
+                return made(.Filter(Expr(folded)))
+            }
+            case .Rename(let names) => {
+                guard let schema = try inputs[0].schema() else {
+                    return same
+                }
+
+                return made(.Select(schema.names.map { names[$0] == none ? col($0) : col($0).renamed(names[$0]!) }))
+            }
+            case .Unique(.None, let kept) => {
+                guard let schema = try inputs[0].schema() else {
+                    return same
+                }
+
+                return made(.Unique(by: schema.names.map { col($0) }, kept))
+            }
+            case .DropNulls(.None) => {
+                guard let schema = try inputs[0].schema() else {
+                    return same
+                }
+
+                return made(.DropNulls(in: schema.names.map { col($0) }))
+            }
+            default => return same
+        }
+    }
+}
+
+private fn folded(_ expressions: Expr[>..]) -> Expr[>..] => expressions.map { Expr($0.node.folded) }
+
+/// Whether a condition is false, or null, for every row.
+private fn isNever(_ condition: ExprNode) -> Bool {
+    return match condition {
+        case .Null              => true
+        case .Cast(.Null, _, _) => true
+        case .Value(let value)  => value.isNull(at: 0) || condition.literalBool == false
+        default                 => false
+    }
+}

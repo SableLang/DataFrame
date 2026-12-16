@@ -1,0 +1,142 @@
+module DataFrame
+
+// Expressions that come to the same, and those that cannot fail.
+
+extension BoundExpr {
+    /// Whether both are worked out the same way of the same frame. What cannot be
+    /// told apart is said not to be.
+    fn isSame(as other: BoundExpr) -> Bool {
+        if type != other.type || shape != other.shape {
+            return false
+        }
+
+        return match (node, other.node) {
+            case (.Column(let a), .Column(let b))                             => a == b
+            case (.Value(let a), .Value(let b))                               => isSameValue(a, b)
+            case (.RowCount, .RowCount)                                       => true
+            case (.Unary(let a, let x), .Unary(let b, let y))                 => a == b && x.isSame(as: y)
+            case (.Binary(let a, let x, let v), .Binary(let b, let y, let w)) => a == b && x.isSame(as: y) && v.isSame(as: w)
+            case (.Conditional(let a, let x, let v), .Conditional(let b, let y, let w)) =>
+                a.isSame(as: b) && x.isSame(as: y) && v.isSame(as: w)
+            case (.Cast(let x, let a), .Cast(let y, let b))                       => a == b && x.isSame(as: y)
+            case (.Nested(let a, let x), .Nested(let b, let y))                   => a == b && x.isSame(as: y)
+            case (.Temporal(let a, let x, _), .Temporal(let b, let y, _))         => a == b && x.isSame(as: y)
+            case (.Text(let a, let x), .Text(let b, let y))                       => a.isSame(as: b) && x.isSame(as: y)
+            case (.Structure(let a, let isWhole), .Structure(let b, let isOther)) => isWhole == isOther && areSame(a, b)
+            case (.Aggregate(let a, let x), .Aggregate(let b, let y))             => a == b && x.isSame(as: y)
+            case (.Moving(let a, let x, let v), .Moving(let b, let y, let w))     => a == b && v == w && x.isSame(as: y)
+            case (.Windowed(let a, let x), .Windowed(let b, let y))               => a == b && x.isSame(as: y)
+            case (.Over(let x, let a, let v, let s), .Over(let y, let b, let w, let t)) =>
+                x.isSame(as: y) && areSame(a, b) && areSame(v, w) && areSameWays(s, t)
+            default => false
+        }
+    }
+
+    /// What it works out, as it would be written: what it was bound from does not
+    /// say what the binder added.
+    var text: String {
+        get {
+            return match (node, source) {
+                case (.Cast(_, _), .Cast(_, _, _))  => source.text
+                case (.Cast(let x, _), _)           => "\(x.source.operandText).cast(to: \(type))"
+                case (.Moving(_, _, let window), _) => "\(source.operandText).\(window.text)"
+                default                             => source.text
+            }
+        }
+    }
+
+    /// What it is made of.
+    var parts: BoundExpr[>..] {
+        get {
+            return match node {
+                case .Column(_) | .Value(_) | .RowCount                => []
+                case .Unary(_, let x)                                  => [x]
+                case .Binary(_, let x, let y)                          => [x, y]
+                case .Conditional(let condition, let value, let other) => [condition, value, other]
+                case .Cast(let x, _)                                   => [x]
+                case .Nested(_, let x)                                 => [x]
+                case .Temporal(_, let x, _)                            => [x]
+                case .Text(_, let x)                                   => [x]
+                case .Structure(let parts, _)                          => parts
+                case .Aggregate(_, let x)                              => [x]
+                case .Moving(_, let x, _)                              => [x]
+                case .Windowed(_, let x)                               => [x]
+                case .Over(let x, _, _, _)                             => [x]
+            }
+        }
+    }
+
+    /// Whether it has a value for any row there may be, so that it may be worked
+    /// out for more rows than it was asked of.
+    var cannotFail: Bool {
+        get {
+            let isSafe = match node {
+                case .Unary(let operation, _)                                                  => operation != .Negate || isFloat(type)
+                case .Binary(let operation, _, _)                                              => operation.isLogic || operation.isComparison || operation == .Fill || isFloat(type) || type == .String
+                case .Cast(let x, let orNull)                                                  => orNull || ((isNumeric(type) || isText(type)) && commonType(x.type, type) == type)
+                case .Text(let operation, _)                                                   => operation.regex?.stepLimit == none
+                case .Temporal(_, _, _) | .RowCount                                            => false
+                case .Aggregate(_, _) | .Moving(_, _, _) | .Windowed(_, _) | .Over(_, _, _, _) => false
+                default                                                                        => true
+            }
+
+            return isSafe && parts.allSatisfy { $0.cannotFail }
+        }
+    }
+}
+
+fn areSame(_ a: BoundExpr[:], _ b: BoundExpr[:]) -> Bool {
+    return a.count == b.count && (0..<a.count).allSatisfy { a[$0].isSame(as: b[$0]) }
+}
+
+/// Whether the keys, whose expressions are compared elsewhere, go the same ways.
+fn areSameWays(_ a: SortKey[:], _ b: SortKey[:]) -> Bool {
+    return a.count == b.count && (0..<a.count).allSatisfy { a[$0].isDescending == b[$0].isDescending && a[$0].nulls == b[$0].nulls }
+}
+
+private fn isSameValue(_ a: Column, _ b: Column) -> Bool {
+    if a.type != b.type || a.isNull(at: 0) != b.isNull(at: 0) {
+        return false
+    }
+
+    // The text tells -0 from 0, and the values long Binary apart.
+    let (both, _) = oneAfterOther(a.whole, b.whole)
+    return byValue(both).count == 1 && valueText(a, at: 0) == valueText(b, at: 0)
+}
+
+/// The expressions that are in those given more than once, the widest, and cost
+/// something to work out.
+fn repeated(in expressions: BoundExpr[:]) -> BoundExpr[>..] {
+    var seen: BoundExpr[>..] = []
+    var found: BoundExpr[>..] = []
+    fn visit(_ expression: BoundExpr) {
+        match expression.node {
+            case .Column(_) | .Value(_) | .RowCount => return
+            default                                 => { }
+        }
+
+        if seen.contains(where: { $0.isSame(as: expression) }) {
+            if !found.contains(where: { $0.isSame(as: expression) }) {
+                found.append(expression)
+            }
+
+            return
+        }
+
+        seen.append(expression)
+        // What is within `over` is worked out for other rows.
+        if case .Over(_, _, _, _) = expression.node {
+            return
+        }
+
+        for part in expression.parts {
+            visit(part)
+        }
+    }
+
+    for expression in expressions {
+        visit(expression)
+    }
+
+    return found
+}

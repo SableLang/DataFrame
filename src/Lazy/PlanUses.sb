@@ -1,0 +1,35 @@
+module DataFrame
+
+/// How many steps take each step's result.
+struct PlanUses {
+    private var counts: Dictionary<ObjectIdentity, Int> = [:]
+
+    /// Every step once, after all that take its result.
+    private(set) var steps: PlanNode[>..] = []
+
+    init(_ plan: PlanNode) {
+        self.add(plan)
+        steps.reverse()
+    }
+
+    private mutating fn add(_ node: PlanNode) {
+        let count = counts[ObjectIdentity(node)] ?? 0
+        counts[ObjectIdentity(node)] = count + 1
+        if count == 0 {
+            for input in node.inputs {
+                self.add(input)
+            }
+
+            steps.append(node)
+        }
+    }
+
+    /// Whether more than one does, of what is more than a frame as it is.
+    fn isShared(_ node: PlanNode) -> Bool {
+        if case .Scan(let step) = node.operation, step.condition == none {
+            return false
+        }
+
+        return counts[ObjectIdentity(node)]! > 1
+    }
+}

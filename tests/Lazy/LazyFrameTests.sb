@@ -1,0 +1,265 @@
+module LazyFrameTests
+
+import DataFrame
+import Sable.Testing
+import Sable.Time
+
+fn error(_ body: () throws(FrameError) -> Void) -> String {
+    do {
+        try body()
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+/// The types and values as text, every digit of a float.
+fn written(_ frame: DataFrame) -> String {
+    var text = "\(frame.rowCount) rows of \(frame.schema)\n"
+    for column in frame.columns where column.type == .F64 {
+        text += "\(column.name): \(column.toArray(of: F64.self))\n"
+    }
+
+    return text + frame.table(TableFormat { width: none, rows: 1000, valueWidth: 200 })
+}
+
+/// Expects the query to make the eager frame, with the optimizer and without.
+fn same(_ query: LazyFrame, _ eager: () throws(FrameError) -> DataFrame) throws {
+    let expected = written(try eager())
+    let (plan, steps) = (try query.explain(), try query.explain(optimized: false))
+    expect(written(try query.collect(optimized: false)) == expected, "\(steps)")
+    expect(written(try query.collect()) == expected, "\(plan)")
+}
+
+/// In two chunks, with nulls and a NaN.
+fn left() -> DataFrame {
+    let whole = try! DataFrame([
+        Series("k", ["a", none, "b", "a", none, "c"]),
+        Series("n", [1, 2, 2, 1, none, 7]),
+        Series("x", [0.5, F64.nan, none, 2.5, -1.0, 0.1]),
+        Series("s", ["x y", "", "z", none, "x", "y x"]),
+    ])
+    return try! DataFrame.concatenated([whole.sliced(0..<3), whole.sliced(3..<6)])
+}
+
+fn right() -> DataFrame {
+    return try! DataFrame([Series("k", ["b", "a", "a", none, "d"]), Series("n", [2, 1, 5, 2, 9]), Series("y", [10, 20, 30, none, 50])])
+}
+
+@test
+fn rowsAndColumns() throws {
+    let (frame, query) = (left(), left().lazy())
+    try same(query) { frame }
+    try same(query.select([col("n") + 1, lit(2).renamed("two"), col("x").sum().renamed("total")])) {
+        try frame.select([col("n") + 1, lit(2).renamed("two"), col("x").sum().renamed("total")])
+    }
+    try same(query.select([col("x").max()])) { try frame.select([col("x").max()]) }
+    try same(query.withColumns([(col("x") * 2).renamed("n"), Expr.rowCount.renamed("all")])) { try frame.withColumns([(col("x") * 2).renamed("n"), Expr.rowCount.renamed("all")]) }
+    try same(query.renamed(["k": "n", "n": "k"])) { try frame.renamed(["k": "n", "n": "k"]) }
+    try same(query.filter(col("n") > 1)) { try frame.filter(col("n") > 1) }
+    try same(query.sliced(1..<4)) { frame.sliced(1..<4) }
+    try same(query.head(2)) { frame.head(2) }
+    try same(query.head()) { frame.head() }
+    try same(query.tail(2)) { frame.tail(2) }
+    try same(query.tail(100)) { frame.tail(100) }
+    try same(query.sorted(by: [col("k").descending(), col("x").ascending(nulls: .Last)])) {
+        try frame.sorted(by: [col("k").descending(), col("x").ascending(nulls: .Last)])
+    }
+}
+
+@test
+fn nullsAndDuplicates() throws {
+    let (frame, query) = (left(), left().lazy())
+    try same(query.droppingNulls()) { try frame.droppingNulls() }
+    try same(query.droppingNulls(in: [col("k"), col("n") + 1])) { try frame.droppingNulls(in: [col("k"), col("n") + 1]) }
+    try same(query.droppingNulls(in: [])) { try frame.droppingNulls(in: []) }
+    try same(query.unique()) { try frame.unique() }
+    for kept in [KeptDuplicate.First, .Last, .None] {
+        try same(query.unique(by: [col("k")], keeping: kept)) { try frame.unique(by: [col("k")], keeping: kept) }
+    }
+
+    try same(query.valueCounts(of: [col("k")])) { try frame.valueCounts(of: [col("k")]) }
+    try same(query.valueCounts(of: [col("k"), col("n")], named: "seen")) { try frame.valueCounts(of: [col("k"), col("n")], named: "seen") }
+}
+
+@test
+fn groups() throws {
+    let (frame, query) = (left(), left().lazy())
+    try same(query.grouped(by: [col("k")]).aggregated([col("x").sum(), (col("n") * 2).mean().renamed("m")])) {
+        try frame.grouped(by: [col("k")]).aggregated([col("x").sum(), (col("n") * 2).mean().renamed("m")])
+    }
+    try same(query.grouped(by: [col("k")]).aggregated([])) { try frame.grouped(by: [col("k")]).aggregated([]) }
+    try same(query.grouped(by: []).aggregated([col("x").max()])) { try frame.grouped(by: []).aggregated([col("x").max()]) }
+
+    let pivot = query.grouped(by: [col("k")]).pivoted(by: col("n"), [col("x").sum()])
+    try same(pivot) { try frame.grouped(by: [col("k")]).pivoted(by: col("n"), [col("x").sum()]) }
+    expect(try pivot.schema() == none)
+    // What follows a pivot goes by the values there are.
+    try same(pivot.filter(col("1") > 1).select([col("1")]).renamed(["1": "one"]).unique().droppingNulls()) {
+        try frame.grouped(by: [col("k")]).pivoted(by: col("n"), [col("x").sum()]).filter(col("1") > 1).select([col("1")]).renamed(["1": "one"]).unique().droppingNulls()
+    }
+    try same(pivot.joined(with: query, on: [col("k")]).filter(col("k") == "a")) {
+        try frame.grouped(by: [col("k")]).pivoted(by: col("n"), [col("x").sum()]).joined(with: frame, on: [col("k")]).filter(col("k") == "a")
+    }
+    try same(pivot.crossJoined(with: query).filter(col("k") == "a")) {
+        try frame.grouped(by: [col("k")]).pivoted(by: col("n"), [col("x").sum()]).crossJoined(with: frame).filter(col("k") == "a")
+    }
+}
+
+@test
+fn windowsOfTime() throws {
+    let frame = try DataFrame([Series("day", [0, 1, 7, 20]), Series("a", [1, 2, 3, 4]), Series("k", ["x", "y", "x", "x"])]).withColumns([col("day").cast(to: .Date)])
+    let windows = frame.lazy().grouped(inWindowsOf: col("day"), every: .days(7), includesEmpty: true, endNamed: "end", by: [col("k")])
+    try same(windows.aggregated([col("a").sum()])) {
+        try frame.grouped(inWindowsOf: col("day"), every: .days(7), includesEmpty: true, endNamed: "end", by: [col("k")]).aggregated([col("a").sum()])
+    }
+    try same(frame.lazy().grouped(inWindowsOf: col("day"), every: .days(7)).pivoted(by: col("k"), [col("a").sum()])) {
+        try frame.grouped(inWindowsOf: col("day"), every: .days(7)).pivoted(by: col("k"), [col("a").sum()])
+    }
+}
+
+@test
+fn joins() throws {
+    let (a, b) = (left(), right())
+    for kind in [JoinKind.Inner, .Left, .Right, .Full, .Semi, .Anti] {
+        for matchesNulls in [false, true] {
+            let query = a.lazy().joined(with: b.lazy(), on: [col("k")], kind: kind, matchesNulls: matchesNulls)
+            try same(query) { try a.joined(with: b, on: [col("k")], kind: kind, matchesNulls: matchesNulls) }
+            // Conditions on either side, the key and both.
+            for condition in [col("n") > 1, col("k") == "a", col("n").isNull, col("x") > 0 & col("s") == "x y"] {
+                try same(query.filter(condition)) {
+                    try a.joined(with: b, on: [col("k")], kind: kind, matchesNulls: matchesNulls).filter(condition)
+                }
+            }
+
+            if kind != .Semi && kind != .Anti {
+                for condition in [col("y") > 10, col("n_right") >= 2, col("n") < col("n_right"), col("y").isNull | (col("x") > 0)] {
+                    try same(query.filter(condition).select([col("n_right"), col("k")])) {
+                        try a.joined(with: b, on: [col("k")], kind: kind, matchesNulls: matchesNulls).filter(condition).select([col("n_right"), col("k")])
+                    }
+                }
+            }
+        }
+
+        try same(a.lazy().joined(with: b.lazy(), on: [col("k"), col("n") + 1], rightOn: [col("k"), col("n") * 2], kind: kind, suffix: "2")) {
+            try a.joined(with: b, on: [col("k"), col("n") + 1], rightOn: [col("k"), col("n") * 2], kind: kind, suffix: "2")
+        }
+        try same(a.lazy().joined(with: b.lazy(), on: [col("n")], rightOn: [col("y")], kind: kind).filter(col("n") > 1)) {
+            try a.joined(with: b, on: [col("n")], rightOn: [col("y")], kind: kind).filter(col("n") > 1)
+        }
+    }
+
+    try same(a.lazy().crossJoined(with: b.lazy(), suffix: "2").filter(col("n") == 2 & col("n2") == 2 & col("x").isNull)) {
+        try a.crossJoined(with: b, suffix: "2").filter(col("n") == 2 & col("n2") == 2 & col("x").isNull)
+    }
+
+    // Only the number of rows is asked of one side.
+    try same(a.lazy().crossJoined(with: b.lazy()).select([col("s")])) { try a.crossJoined(with: b).select([col("s")]) }
+
+    let (times, prices) = (try DataFrame([Series("t", [1, 5, 9])]), try DataFrame([Series("t", [0, 4, 8]), Series("p", [10, 20, 30])]))
+    try same(times.lazy().joinedAsOf(with: prices.lazy(), on: col("t"), within: 1)) { try times.joinedAsOf(with: prices, on: col("t"), within: 1) }
+}
+
+@test
+fn shapes() throws {
+    let (a, b) = (left(), right())
+    try same(LazyFrame.concatenated([a.lazy(), a.lazy().head(2)]).filter(col("n") == 1).select([col("x")])) {
+        try DataFrame.concatenated([a, a.head(2)]).filter(col("n") == 1).select([col("x")])
+    }
+    try same(LazyFrame.concatenated([a.lazy(), b.lazy()], kind: .Diagonal).filter(col("n") == 2)) {
+        try DataFrame.concatenated([a, b], kind: .Diagonal).filter(col("n") == 2)
+    }
+    try same(LazyFrame.concatenated([a.lazy().select([col("n")]), a.lazy().select([col("x").renamed("n")])], widensTypes: true).filter(col("n") > 1)) {
+        try DataFrame.concatenated([try a.select([col("n")]), try a.select([col("x").renamed("n")])], widensTypes: true).filter(col("n") > 1)
+    }
+    try same(a.lazy().unpivoted([col("n"), col("x")], keeping: [col("k")]).filter(col("k") == "a")) {
+        try a.unpivoted([col("n"), col("x")], keeping: [col("k")]).filter(col("k") == "a")
+    }
+    try same(b.lazy().select([col("n"), col("y")]).unpivoted()) { try b.select([col("n"), col("y")]).unpivoted() }
+
+    let lists = a.lazy().withColumns([col("s").split(by: " ").renamed("words")]).exploded(["words"]).filter(col("words") == "x" & col("n") > 0)
+    try same(lists) {
+        try a.withColumns([col("s").split(by: " ").renamed("words")]).exploded(["words"]).filter(col("words") == "x" & col("n") > 0)
+    }
+    let nested = a.lazy().select([col("k"), structOf([col("n"), col("x")]).renamed("pair")])
+    try same(nested.unnested("pair").filter(col("n") > 1)) {
+        try a.select([col("k"), structOf([col("n"), col("x")]).renamed("pair")]).unnested("pair").filter(col("n") > 1)
+    }
+    try same(nested.filter(col("pair").field("n") == 1)) {
+        try a.select([col("k"), structOf([col("n"), col("x")]).renamed("pair")]).filter(col("pair").field("n") == 1)
+    }
+}
+
+@test
+fn statistics() throws {
+    let frame = try right().select([col("n"), col("y")])
+    try same(frame.lazy().described(quantiles: [0.5])) { try frame.described(quantiles: [0.5]) }
+    try same(frame.lazy().described([col("n")])) { try frame.described([col("n")]) }
+    try same(frame.lazy().correlations()) { try frame.correlations() }
+    try same(frame.lazy().correlations([col("y")], names: "of")) { try frame.correlations([col("y")], names: "of") }
+    try same(frame.lazy().covariances()) { try frame.covariances() }
+    try same(frame.lazy().covariances([col("y")], .Population)) { try frame.covariances([col("y")], .Population) }
+    try same(frame.lazy().histogram(of: col("n"), bins: 2)) { try frame.histogram(of: col("n"), bins: 2) }
+}
+
+@test
+fn framesWithoutRowsOrColumns() throws {
+    let blank = try DataFrame([])
+    try same(blank.lazy()) { blank }
+    try same(blank.lazy().withColumns([lit(1).renamed("a")])) { try blank.withColumns([lit(1).renamed("a")]) }
+    try same(blank.lazy().withColumns([lit(3).renamed("a")]).filter(col("a") > 5)) {
+        try blank.withColumns([lit(3).renamed("a")]).filter(col("a") > 5)
+    }
+    try same(blank.lazy().select([]).unique()) { try blank.select([]).unique() }
+    try same(left().lazy().select([])) { try left().select([]) }
+    let empty = left().head(0)
+    try same(empty.lazy().filter(col("n") > 1).grouped(by: [col("k")]).aggregated([col("x").sum()])) {
+        try empty.grouped(by: [col("k")]).aggregated([col("x").sum()])
+    }
+    try same(empty.lazy().select([col("x").sum(), lit(1).renamed("one")])) { try empty.select([col("x").sum(), lit(1).renamed("one")]) }
+}
+
+@test
+fn schemasNeedNoRows() throws {
+    let query = left().lazy().withColumns([(col("n") / 2).renamed("half")]).select([col("half"), col("k")]).head(1)
+    expect(try query.schema() == Schema([Field("half", .F64), Field("k", .String)]))
+    expect(try query.sorted(by: [col("k").ascending()]).schema() == query.schema())
+}
+
+@test
+fn errorsComeWithTheRun() throws {
+    let query = left().lazy().select([col("k")]).filter(col("z") > 1)
+    let expected = error { _ = try left().select([col("k")]).filter(col("z") > 1) }
+    expect(expected.hasPrefix("there is no column 'z'"))
+    expect(error { _ = try query.collect() } == expected)
+    expect(error { _ = try query.collect(optimized: false) } == expected)
+    expect(error { _ = try query.schema() } == expected)
+    expect(error { _ = try query.explain() } == expected)
+    expect(try query.explain(optimized: false) == "filter(col(\"z\") > 1)\n  select([col(\"k\")])\n    scan 6 rows")
+
+    // One of a value, which only a run finds.
+    let failing = left().lazy().withColumns([col("s").cast(to: .I64).renamed("number")])
+    expect(try failing.schema()!.type(of: "number") == .I64)
+    let reason = error { _ = try left().withColumns([col("s").cast(to: .I64).renamed("number")]) }
+    expect(reason != "nothing")
+    expect(error { _ = try failing.collect() } == reason)
+    expect(error { _ = try failing.collect(optimized: false) } == reason)
+    // Nothing needs the value.
+    expect(try failing.select([col("k")]).collect().rowCount == 6)
+    expect(error { _ = try failing.select([col("k")]).collect(optimized: false) } == reason)
+}
+
+@test
+fn noConditionFailsForRowsThatItWasNotAskedOf() throws {
+    // Only the rows that the join leaves have numbers.
+    let a = try DataFrame([Series("id", [1, 2, 3]), Series("text", ["1", "x", "3"])])
+    let b = try DataFrame([Series("id", [1, 3])])
+    let isGreat = col("text").cast(to: .I64) > 2
+    try same(a.lazy().joined(with: b.lazy(), on: [col("id")]).filter(isGreat)) { try a.joined(with: b, on: [col("id")]).filter(isGreat) }
+    try same(a.lazy().filter(col("text") != "x").filter(isGreat)) { try a.filter(col("text") != "x").filter(isGreat) }
+    let nulls = try a.withColumns([when(col("text") == "x", then: Expr.null, otherwise: col("id")).renamed("id")])
+    try same(nulls.lazy().droppingNulls(in: [col("id")]).filter(isGreat)) { try nulls.droppingNulls(in: [col("id")]).filter(isGreat) }
+    let twice = try DataFrame([Series("k", ["1", "x", "x"])])
+    let isOne = col("k").cast(to: .I64) == 1
+    try same(twice.lazy().unique(by: [col("k")], keeping: .None).filter(isOne)) { try twice.unique(by: [col("k")], keeping: .None).filter(isOne) }
+}

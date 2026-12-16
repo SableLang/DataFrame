@@ -1,0 +1,190 @@
+module DataFrame
+
+import Sable.Collections
+
+/// Leaves out the columns that nothing uses, down to the scans, and what is
+/// worked out for them.
+///
+/// First each step is told which columns all that take its result need, then
+/// those that do without some are made again. A step may still give more than
+/// were asked for, in the order they had, and gives at least one, without which
+/// there are no rows.
+struct ColumnPruning {
+    private var needs: Dictionary<ObjectIdentity, ColumnNeeds> = [:]
+    private var memo = PlanMemo()
+
+    init(_ plan: PlanNode) throws(FrameError) {
+        needs[ObjectIdentity(plan)] = .All
+        for node in PlanUses(plan).steps {
+            let (_, inputs) = try lessened(node, needs[ObjectIdentity(node)]!)
+            for (input, need) in zip(node.inputs, inputs) {
+                needs[ObjectIdentity(input)] = need.joined(with: needs[ObjectIdentity(input)])
+            }
+        }
+    }
+
+    mutating fn pruned(_ node: PlanNode) throws(FrameError) -> PlanNode {
+        if let made = memo[node] {
+            return made
+        }
+
+        var inputs: PlanNode[>..] = []
+        for input in node.inputs {
+            inputs.append(try self.pruned(input))
+        }
+
+        let need = needs[ObjectIdentity(node)]!
+        let made = try assembled(try lessened(node, need).0, inputs, node, need)
+        memo[node] = made
+        return made
+    }
+}
+
+/// The step without what makes columns that are not needed, and what it needs of
+/// each input.
+private fn lessened(_ node: PlanNode, _ need: ColumnNeeds) throws(FrameError) -> (PlanOperation, ColumnNeeds[>..]) {
+    let all = node.inputs.map { _ in ColumnNeeds.All }
+    guard let schema = try node.schema(), schema.count > 0 else {
+        return (node.operation, all)
+    }
+
+    let needed = need.names(of: schema)
+    fn same(_ others: Set<String>) -> (PlanOperation, ColumnNeeds[>..]) => (node.operation, [.Some(needed.union(others))])
+
+    match node.operation {
+        case .Scan(let step) => {
+            let names = atLeastOne(schema.names, needed)
+            var made = step
+            made.names = names.count == step.source.schema.count ? none : names
+            return (.Scan(made), [])
+        }
+        case .Select(let expressions) => {
+            let kept = try enough(expressions, needed, node.inputs[0].schema())
+            return (.Select(kept), [.Some(references(kept))])
+        }
+        case .WithColumns(let expressions) => {
+            // Without any column, there may be more rows than before.
+            if try (node.inputs[0].schema()?.count ?? 0) == 0 {
+                return (node.operation, all)
+            }
+
+            let kept = expressions.filter { needed.contains($0.node.resultName) }
+            return (.WithColumns(kept), [.Some(needed.union(references(kept)))])
+        }
+        case .Aggregate(let keys, let expressions) => {
+            var kept = expressions.filter { needed.contains($0.node.resultName) }
+            if keys.isEmpty && kept.isEmpty {
+                kept = [expressions[0]]
+            }
+
+            return (.Aggregate(by: keys, kept), [.Some(references(keys).union(references(kept)))])
+        }
+        case .Filter(let condition)             => return same(condition.node.references)
+        case .Slice(_)                          => return same(Set())
+        case .Sort(let keys)                    => return same(references(keys.map { $0.expression }))
+        case .Unique(.Some(let keys), _)        => return same(references(keys))
+        case .DropNulls(.Some(let expressions)) => return same(references(expressions))
+        case .Explode(let names)                => return same(Set(names))
+        case .Join(let step) => {
+            let (left, right) = (try node.inputs[0].schema()!, try node.inputs[1].schema()!)
+            return (node.operation, sides(step.columns(left, right), needed, references(step.keys), references(step.rightKeys)))
+        }
+        case .CrossJoin(let suffix) => {
+            let (left, right) = (try node.inputs[0].schema()!, try node.inputs[1].schema()!)
+            return (node.operation, sides(besideNames(left.names, right.names, suffix: suffix), needed, Set(), Set()))
+        }
+        case .Concatenate(_, _) => {
+            let names = Set(atLeastOne(schema.names, needed))
+            return (node.operation, node.inputs.map { _ in ColumnNeeds.Some(names) })
+        }
+        default => return (node.operation, all)
+    }
+}
+
+/// The step of the inputs made, or only its input where nothing is left to do.
+private fn assembled(_ operation: PlanOperation, _ inputs: PlanNode[>..], _ node: PlanNode, _ need: ColumnNeeds) throws(FrameError) -> PlanNode {
+    match operation {
+        case .Select(let expressions) => {
+            let names = expressions.map { $0.node.resultName }
+            if try expressions.allSatisfy({ $0.node.column == $0.node.resultName }) && inputs[0].schema()?.names == names {
+                return inputs[0]
+            }
+        }
+        case .WithColumns(let expressions) => {
+            if expressions.isEmpty && try node.schema()!.count > 0 {
+                return inputs[0]
+            }
+        }
+        case .Concatenate(.Vertical, _) => {
+            // All must have the same ones.
+            guard let schema = try node.schema(), schema.count > 0 else {
+                return PlanNode(operation, inputs)
+            }
+
+            let names = atLeastOne(schema.names, need.names(of: schema))
+            return PlanNode(operation, try inputs.map { input throws(FrameError) in
+                try input.schema()!.count == names.count ? input : PlanNode(.Select(names.map { col($0) }), [input])
+            })
+        }
+        default => { }
+    }
+
+    return PlanNode(operation, inputs)
+}
+
+/// What a join needs of its sides, by what each column of its result is.
+private fn sides(_ columns: JoinedColumn[>..], _ needed: Set<String>, _ leftKeys: Set<String>, _ rightKeys: Set<String>) -> ColumnNeeds[>..] {
+    var (left, right) = (leftKeys, rightKeys)
+    for column in columns where needed.contains(column.name) {
+        if column.isLeft {
+            left.insert(column.own)
+            continue
+        }
+
+        right.insert(column.own)
+        if column.name != column.own {
+            // It has the suffix only beside the left's.
+            left.insert(column.own)
+        }
+    }
+
+    return [.Some(left), .Some(right)]
+}
+
+private fn references(_ expressions: Expr[>..]) -> Set<String> {
+    var all = Set<String>()
+    for expression in expressions {
+        all.formUnion(expression.node.references)
+    }
+
+    return all
+}
+
+private fn atLeastOne(_ names: String[>..], _ needed: Set<String>) -> String[>..] {
+    let kept = names.filter { needed.contains($0) }
+    return kept.isEmpty ? [names[0]] : kept
+}
+
+/// The expressions needed, with one that has a value for each row where any of
+/// them all does: without it there would be one row.
+private fn enough(_ expressions: Expr[>..], _ needed: Set<String>, _ schema: Schema?) throws(FrameError) -> Expr[>..] {
+    let kept = expressions.filter { needed.contains($0.node.resultName) }
+    let binder = ExprBinder(schema!)
+    fn isOfRows(_ expression: Expr) throws(FrameError) -> Bool => try binder.bind(expression.node).shape == .Rows
+
+    for expression in kept {
+        if try isOfRows(expression) {
+            return kept
+        }
+    }
+
+    for expression in expressions {
+        if try isOfRows(expression) {
+            var all = kept
+            all.append(expression)
+            return all
+        }
+    }
+
+    return kept.isEmpty ? [expressions[0]] : kept
+}

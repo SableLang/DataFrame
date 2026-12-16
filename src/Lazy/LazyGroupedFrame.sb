@@ -1,0 +1,52 @@
+module DataFrame
+
+/// A lazy query whose rows are in groups (`LazyFrame.grouped`), to make one row
+/// of each group's, as `GroupedFrame` is of a frame.
+///
+/// ```sable
+/// let sales = try! DataFrame([Series("shop", ["a", "b", "a"]), Series("price", [2, 5, 4])])
+/// let shops = sales.lazy().grouped(by: [col("shop")]).aggregated([col("price").sum()])
+/// assert(try! shops.collect().columns[1].toArray(of: Int.self) == [6, 5])
+/// ```
+public struct LazyGroupedFrame {
+    let plan: PlanNode
+
+    /// The keys; none where groups are by more than keys.
+    let keys: Expr[>..]?
+
+    /// The call that makes the groups, and what it makes of a frame.
+    let text: String
+    let grouped: (DataFrame) throws(FrameError) -> GroupedFrame
+
+    /// A query of one row for each group: its keys, then the expressions' results.
+    /// As `GroupedFrame.aggregated`.
+    public fn aggregated(_ expressions: Expr[:]) -> LazyFrame {
+        let wanted = expressions.toArray()
+        if let keys {
+            return LazyFrame(PlanNode(.Aggregate(by: keys, wanted), [plan]))
+        }
+
+        let grouped = grouped
+        let call = "\(text).aggregated([\(listedText(wanted.map { "\($0)" }))])"
+        return LazyFrame(PlanNode(.Opaque(OpaqueStep(call) { frames throws(FrameError) in try grouped(frames[0]).aggregated(wanted) }), [plan]))
+    }
+
+    /// A query of one row for each group, with a column of each expression for
+    /// every value that `key` has. As `GroupedFrame.pivoted`.
+    ///
+    /// What columns there are depends on the values, so that nothing after it is
+    /// optimized, and `LazyFrame.schema` is none.
+    ///
+    /// ```sable
+    /// let sales = try! DataFrame([Series("shop", ["a", "a"]), Series("month", ["may", "june"]), Series("price", [2, 5])])
+    /// let months = sales.lazy().grouped(by: [col("shop")]).pivoted(by: col("month"), [col("price").sum()])
+    /// assert(try! months.schema() == none)
+    /// assert(try! months.collect().schema.names == ["shop", "may", "june"])
+    /// ```
+    public fn pivoted(by key: Expr, _ expressions: Expr[:]) -> LazyFrame {
+        let wanted = expressions.toArray()
+        let grouped = grouped
+        let call = "\(text).pivoted(by: \(key), [\(listedText(wanted.map { "\($0)" }))])"
+        return LazyFrame(PlanNode(.Opaque(OpaqueStep(call, isSchemaKnown: false) { frames throws(FrameError) in try grouped(frames[0]).pivoted(by: key, wanted) }), [plan]))
+    }
+}

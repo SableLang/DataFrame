@@ -1,0 +1,16 @@
+module DataFrame
+
+/// Where the rows of a lazy query come from: a frame, or what reads a file.
+protocol ScanSource {
+    var schema: Schema { get }
+
+    /// What it is, as `LazyFrame.explain` has it.
+    var text: String { get }
+
+    /// Whether the other has the same rows, for sure.
+    fn isSame(as other: any ScanSource) -> Bool
+
+    /// The columns of the names, in their order, of the rows where the condition
+    /// holds. The condition goes by each row alone, and may use other columns.
+    fn read(_ names: String[>..], where condition: Expr?) throws(FrameError) -> DataFrame
+}

@@ -1,0 +1,303 @@
+module DataFrame
+
+import Sable.Math
+
+/// A query over frames that nothing has been worked out of yet. `DataFrame.lazy`
+/// starts one, its methods are those of `DataFrame` and add a step each, and
+/// `collect` runs them all.
+///
+/// Knowing the whole query, `collect` first makes it one with less work:
+///
+/// - Conditions go to where the rows come from, past what does not change them.
+/// - Columns that nothing uses are not read, and not worked out.
+/// - What needs no column is worked out once, and a condition that always or
+///   never holds leaves.
+/// - What is there more than once, in an expression or a whole part of the query,
+///   is worked out once.
+/// - A join that can only take rows away goes before one that may add some.
+///
+/// The frame is the same as that of the eager operations, its rows in the same
+/// order too. Only errors may differ: a query that fails for some value may work
+/// where that value is not needed, and the row an error names is one of the step
+/// that failed, which may have fewer rows than the eager one. Steps do not throw:
+/// `collect`, `schema` and `explain` do, as the eager operations would.
+///
+/// ```sable
+/// let sales = try! DataFrame([
+///     Series("shop", ["a", "b", "a", "c"]),
+///     Series("price", [2, 5, 4, 1]),
+///     Series("note", ["", "late", "", ""]),
+/// ])
+/// let query = sales.lazy()
+///     .withColumns([(col("price") * 2).renamed("double")])
+///     .filter(col("price") > 1)
+///     .grouped(by: [col("shop")])
+///     .aggregated([col("double").sum()])
+/// assert(try! query.collect().columns[1].toArray(of: Int.self) == [12, 10])
+/// assert(try! query.explain().contains("scan 4 rows, 2 of 3 columns: shop, price, where col(\"price\") > 1"))
+/// ```
+public struct LazyFrame {
+    let plan: PlanNode
+
+    init(_ plan: PlanNode) {
+        self.plan = plan
+    }
+
+    /// The frame that the query makes. Without `optimized` each step runs as it
+    /// is written, which is to find out whether the optimizer is to blame.
+    ///
+    /// Throws as the eager operations do; those that do not suit the columns
+    /// before a row is read, where it is optimized.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [3, 1, 2])])
+    /// let query = frame.lazy().sorted(by: [col("a").ascending()]).head(2)
+    /// assert(try! query.collect().columns[0].toArray(of: Int.self) == [1, 2])
+    /// assert(try! query.collect(optimized: false).columns[0].toArray(of: Int.self) == [1, 2])
+    /// ```
+    public fn collect(optimized: Bool = true) throws(FrameError) -> DataFrame {
+        let steps = optimized ? try PlanOptimizer.optimized(plan) : plan
+        var runner = PlanRunner(steps)
+        return try runner.run(steps)
+    }
+
+    /// The steps that `collect` runs, one on each line: the last first, and
+    /// below each, further in, what it takes its rows from. What an expression
+    /// needs more than once is after `once:`, and a part of the query that
+    /// several steps take is written out the first time.
+    ///
+    /// The text is for people, and may change. Throws as `schema` does, but not
+    /// for the steps as they are written, without `optimized`.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, 2]), Series("b", [3, 4])])
+    /// let query = frame.lazy().select([col("a") + (lit(1) + 2)]).filter(lit(true))
+    /// assert(try! query.explain(optimized: false) == "filter(true)\n  select([col(\"a\") + (1 + 2)])\n    scan 2 rows")
+    /// assert(try! query.explain() == "select([col(\"a\") + 3.cast(to: I64)])\n  scan 2 rows, 1 of 2 columns: a")
+    /// ```
+    public fn explain(optimized: Bool = true) throws(FrameError) -> String {
+        return PlanPrinter(optimized ? try PlanOptimizer.optimized(plan) : plan).text
+    }
+
+    /// The names and types of the result's columns, without reading a row; none
+    /// where they depend on the values, as those of a pivot. Throws where an
+    /// expression does not suit the columns, as the eager operation would.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, 2])])
+    /// assert(try! frame.lazy().select([col("a") / 2]).schema() == Schema([Field("a", .F64)]))
+    /// do {
+    ///     _ = try frame.lazy().filter(col("b") > 1).schema()
+    /// } catch {
+    ///     assert(error.description() == "there is no column 'b': there is only 'a'")
+    /// }
+    /// ```
+    public fn schema() throws(FrameError) -> Schema? => try plan.schema()
+
+    // The operations of `DataFrame`, which say what each does.
+
+    /// As `DataFrame.select`.
+    public fn select(_ expressions: Expr[:]) -> LazyFrame => self.then(.Select(expressions.toArray()))
+
+    /// As `DataFrame.withColumns`.
+    public fn withColumns(_ expressions: Expr[:]) -> LazyFrame => self.then(.WithColumns(expressions.toArray()))
+
+    /// As `DataFrame.renamed`.
+    public fn renamed(_ names: Dictionary<String, String>) -> LazyFrame => self.then(.Rename(names))
+
+    /// As `DataFrame.filter`.
+    public fn filter(_ condition: Expr) -> LazyFrame => self.then(.Filter(condition))
+
+    /// As `DataFrame.sliced`. Traps when run for a range past the rows.
+    public fn sliced(_ range: Range<Int>) -> LazyFrame => self.then(.Slice(.Rows(range)))
+
+    /// As `DataFrame.head`.
+    public fn head(_ count: Int = 5) -> LazyFrame {
+        precondition(count >= 0, "the first \(count) rows")
+        return self.then(.Slice(.Head(count)))
+    }
+
+    /// As `DataFrame.tail`.
+    public fn tail(_ count: Int = 5) -> LazyFrame {
+        precondition(count >= 0, "the last \(count) rows")
+        return self.then(.Slice(.Tail(count)))
+    }
+
+    /// As `DataFrame.sorted`.
+    public fn sorted(by keys: SortKey[:]) -> LazyFrame => self.then(.Sort(keys.toArray()))
+
+    /// As `DataFrame.droppingNulls`.
+    public fn droppingNulls(in expressions: Expr[:]? = none) -> LazyFrame => self.then(.DropNulls(in: expressions?.toArray()))
+
+    /// As `DataFrame.unique`.
+    public fn unique(by keys: Expr[:]? = none, keeping kept: KeptDuplicate = .First) -> LazyFrame {
+        return self.then(.Unique(by: keys?.toArray(), kept))
+    }
+
+    /// As `DataFrame.valueCounts`.
+    public fn valueCounts(of keys: Expr[:], named name: String = "count") -> LazyFrame {
+        return self.grouped(by: keys).aggregated([Expr.rowCount.renamed(name)]).sorted(by: [col(name).descending()])
+    }
+
+    /// As `DataFrame.exploded`.
+    public fn exploded(_ names: String[:]) -> LazyFrame => self.then(.Explode(names.toArray()))
+
+    /// As `DataFrame.unnested`.
+    public fn unnested(_ name: String) -> LazyFrame {
+        return self.then("unnested(\(quoted(name)))") { frame throws(FrameError) in try frame.unnested(name) }
+    }
+
+    /// As `DataFrame.unpivoted`.
+    public fn unpivoted(_ expressions: Expr[:]? = none, keeping kept: Expr[:] = [], names: String = "variable", values: String = "value") -> LazyFrame {
+        let (picked, others) = (expressions?.toArray(), kept.toArray())
+        let call = "unpivoted(\(picked == none ? "" : "\(listed(picked!)), ")keeping: \(listed(others)))"
+        return self.then(call) { frame throws(FrameError) in
+            try frame.unpivoted(picked.map { $0 as Expr[:] }, keeping: others, names: names, values: values)
+        }
+    }
+
+    /// As `DataFrame.grouped(by:)`.
+    public fn grouped(by keys: Expr[:]) -> LazyGroupedFrame {
+        let all = keys.toArray()
+        return LazyGroupedFrame { plan: plan, keys: all, text: "grouped(by: \(listed(all)))", grouped: { frame throws(FrameError) in try frame.grouped(by: all) } }
+    }
+
+    /// As `DataFrame.grouped(inWindowsOf:)`.
+    ///
+    /// ```sable
+    /// import Sable.Time
+    ///
+    /// let days = try! DataFrame([Series("day", [0, 1, 7]), Series("a", [1, 2, 3])]).lazy()
+    /// let weeks = days.withColumns([col("day").cast(to: .Date)]).grouped(inWindowsOf: col("day"), every: .days(7)).aggregated([col("a").sum()])
+    /// assert(try! weeks.collect().columns[1].toArray(of: Int.self) == [3, 3])
+    /// ```
+    public fn grouped(
+        inWindowsOf time: Expr,
+        every step: TimeStep,
+        period: TimeStep? = none,
+        offset: TimeStep = .days(0),
+        edges: WindowEdges = .Start,
+        includesEmpty: Bool = false,
+        endNamed: String? = none,
+        by keys: Expr[:] = []
+    ) -> LazyGroupedFrame {
+        let all = keys.toArray()
+        return LazyGroupedFrame {
+            plan: plan,
+            keys: none,
+            text: "grouped(inWindowsOf: \(time), every: .\(step)\(all.isEmpty ? "" : ", by: \(listed(all))"))",
+            grouped: { frame throws(FrameError) in
+                try frame.grouped(inWindowsOf: time, every: step, period: period, offset: offset, edges: edges, includesEmpty: includesEmpty, endNamed: endNamed, by: all)
+            },
+        }
+    }
+
+    /// As `DataFrame.joined`.
+    ///
+    /// ```sable
+    /// let people = try! DataFrame([Series("name", ["ann", "bob"]), Series("team", [2, 1])]).lazy()
+    /// let teams = try! DataFrame([Series("team", [1, 2]), Series("colour", ["red", "blue"])]).lazy()
+    /// let both = people.joined(with: teams, on: [col("team")]).filter(col("colour") == "red")
+    /// assert(try! both.collect().columns[0].toArray(of: String.self) == ["bob"])
+    /// assert(try! both.explain().contains("scan 2 rows, where col(\"colour\") == \"red\""))
+    /// ```
+    public fn joined(
+        with other: LazyFrame,
+        on keys: Expr[:],
+        rightOn rightKeys: Expr[:]? = none,
+        kind: JoinKind = .Inner,
+        matchesNulls: Bool = false,
+        suffix: String = "_right"
+    ) -> LazyFrame {
+        precondition(!keys.isEmpty, "a join without a key: crossJoined pairs every row with every other")
+        let others = rightKeys ?? keys
+        precondition(keys.count == others.count, "\(keys.count) keys of the left for \(others.count) of the right")
+        let step = JoinStep { keys: keys.toArray(), rightKeys: others.toArray(), kind: kind, matchesNulls: matchesNulls, suffix: suffix }
+        return LazyFrame(PlanNode(.Join(step), [plan, other.plan]))
+    }
+
+    /// As `DataFrame.crossJoined`.
+    public fn crossJoined(with other: LazyFrame, suffix: String = "_right") -> LazyFrame {
+        return LazyFrame(PlanNode(.CrossJoin(suffix: suffix), [plan, other.plan]))
+    }
+
+    /// As `DataFrame.joinedAsOf`.
+    public fn joinedAsOf(
+        with other: LazyFrame,
+        on key: Expr,
+        rightOn rightKey: Expr? = none,
+        by keys: Expr[:] = [],
+        rightBy rightKeys: Expr[:]? = none,
+        direction: AsOfDirection = .Backward,
+        within: (any ExprOperand)? = none,
+        suffix: String = "_right"
+    ) -> LazyFrame {
+        let (own, others) = (keys.toArray(), (rightKeys ?? keys).toArray())
+        let call = "joinedAsOf(on: \(key)\(own.isEmpty ? "" : ", by: \(listed(own))"), direction: .\(direction))"
+        let step = OpaqueStep(call) { frames throws(FrameError) in
+            try frames[0].joinedAsOf(with: frames[1], on: key, rightOn: rightKey, by: own, rightBy: others, direction: direction, within: within, suffix: suffix)
+        }
+
+        return LazyFrame(PlanNode(.Opaque(step), [plan, other.plan]))
+    }
+
+    /// As `DataFrame.concatenated`.
+    ///
+    /// ```sable
+    /// let may = try! DataFrame([Series("id", [1, 2])]).lazy()
+    /// let june = try! DataFrame([Series("id", [3])]).lazy()
+    /// assert(try! LazyFrame.concatenated([may, june]).collect().columns[0].toArray(of: Int.self) == [1, 2, 3])
+    /// ```
+    public static fn concatenated(_ frames: LazyFrame[:], kind: ConcatenationKind = .Vertical, widensTypes: Bool = false) -> LazyFrame {
+        return LazyFrame(PlanNode(.Concatenate(kind, widensTypes: widensTypes), frames.map { $0.plan }))
+    }
+
+    /// As `DataFrame.described`.
+    public fn described(_ expressions: Expr[:]? = none, quantiles shares: F64[:] = [0.25, 0.5, 0.75], names: String = "statistic") -> LazyFrame {
+        let (picked, places) = (expressions?.toArray(), shares.toArray())
+        return self.then("described(\(picked == none ? "" : listed(picked!)))") { frame throws(FrameError) in
+            try frame.described(picked.map { $0 as Expr[:] }, quantiles: places, names: names)
+        }
+    }
+
+    /// As `DataFrame.correlations`.
+    public fn correlations(_ expressions: Expr[:]? = none, names: String = "column") -> LazyFrame {
+        let picked = expressions?.toArray()
+        return self.then("correlations(\(picked == none ? "" : listed(picked!)))") { frame throws(FrameError) in
+            try frame.correlations(picked.map { $0 as Expr[:] }, names: names)
+        }
+    }
+
+    /// As `DataFrame.covariances`.
+    public fn covariances(_ expressions: Expr[:]? = none, _ kind: VarianceKind = .Sample, names: String = "column") -> LazyFrame {
+        let picked = expressions?.toArray()
+        return self.then("covariances(\(picked == none ? "" : "\(listed(picked!)), ").\(kind))") { frame throws(FrameError) in
+            try frame.covariances(picked.map { $0 as Expr[:] }, kind, names: names)
+        }
+    }
+
+    /// As `DataFrame.histogram`.
+    public fn histogram(of expression: Expr, bins: Int = 10, range: ClosedRange<F64>? = none) -> LazyFrame {
+        return self.then("histogram(of: \(expression), bins: \(bins))") { frame throws(FrameError) in
+            try frame.histogram(of: expression, bins: bins, range: range)
+        }
+    }
+
+    private fn then(_ operation: PlanOperation) -> LazyFrame => LazyFrame(PlanNode(operation, [plan]))
+
+    private fn then(_ call: String, _ run: @escaping (DataFrame) throws(FrameError) -> DataFrame) -> LazyFrame {
+        return self.then(.Opaque(OpaqueStep(call) { frames throws(FrameError) in try run(frames[0]) }))
+    }
+}
+
+private fn listed(_ expressions: Expr[:]) -> String => "[\(listedText(expressions.map { "\($0)" }))]"
+
+extension DataFrame {
+    /// A query over the frame, to be run by `LazyFrame.collect`.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, 2, 3])])
+    /// assert(try! frame.lazy().filter(col("a") > 1).collect().rowCount == 2)
+    /// ```
+    public fn lazy() -> LazyFrame => LazyFrame(PlanNode(.Scan(ScanStep { source: FrameSource(self) }), []))
+}

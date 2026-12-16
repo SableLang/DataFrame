@@ -1,0 +1,10 @@
+module DataFrame
+
+/// A column of a join's result, and which side's it is.
+struct JoinedColumn {
+    let name: String
+
+    /// Its name on that side.
+    let own: String
+    let isLeft: Bool
+}

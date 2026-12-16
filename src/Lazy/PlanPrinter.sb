@@ -1,0 +1,41 @@
+module DataFrame
+
+/// Writes a lazy query out: a step on each line, the last first, with what it
+/// takes its rows from below it and further in.
+struct PlanPrinter {
+    private let uses: PlanUses
+    private var numbers: Dictionary<ObjectIdentity, Int> = [:]
+    private(set) var text = ""
+
+    init(_ plan: PlanNode) {
+        uses = PlanUses(plan)
+        self.add(plan, 0)
+    }
+
+    private mutating fn add(_ node: PlanNode, _ depth: Int) {
+        if let number = numbers[ObjectIdentity(node)] {
+            self.line("shared \(number), as above", depth)
+            return
+        }
+
+        var mark = ""
+        if uses.isShared(node) {
+            let number = numbers.count + 1
+            numbers[ObjectIdentity(node)] = number
+            mark = "shared \(number): "
+        }
+
+        self.line(mark + node.operation.text, depth)
+        if !node.shared.isEmpty {
+            self.line("once: \(listedText(node.shared.map { $0.text }))", depth + 2)
+        }
+
+        for input in node.inputs {
+            self.add(input, depth + 1)
+        }
+    }
+
+    private mutating fn line(_ line: String, _ depth: Int) {
+        text += (text.isEmpty ? "" : "\n") + "  ".repeated(depth) + line
+    }
+}

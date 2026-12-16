@@ -1,0 +1,548 @@
+module PlanOptimizerTests
+
+import DataFrame
+import Sable.Testing
+import Sable.Text
+
+fn sales() -> LazyFrame {
+    return try! DataFrame([
+        Series("shop", ["a", "b", "a", "c"]),
+        Series("price", [2, 5, 4, 1]),
+        Series("share", [0.5, 0.25, 1.0, 0.0]),
+        Series("note", ["", "late", "", ""]),
+    ]).lazy()
+}
+
+fn shops() -> LazyFrame {
+    return try! DataFrame([Series("shop", ["a", "b", "b"]), Series("town", ["x", "y", "z"]), Series("note", ["1", "2", "3"])]).lazy()
+}
+
+/// Expects the steps of the query, and that they make what it does as written.
+fn runs(_ query: LazyFrame, _ steps: String, line: Int = #line) {
+    let plan = try! query.explain()
+    expect(plan == steps, "line \(line):\n\(plan)")
+    let (made, expected) = (try! query.collect(), try! query.collect(optimized: false))
+    expect(made.schema == expected.schema && made.table() == expected.table(), "line \(line):\n\(made)\n\(expected)")
+}
+
+@test
+fn conditionsGoToTheScan() {
+    // Past what makes a row of each, by the name that the column has there.
+    runs(
+        sales().withColumns([(col("price") * 2).renamed("double")]).renamed(["shop": "place"]).sorted(by: [col("double").ascending()]).filter(col("place") == "a"),
+        """
+        sorted(by: [col("double").ascending()])
+          select([col("shop").renamed("place"), col("price"), col("share"), col("note"), col("double")])
+            withColumns([(col("price") * 2).renamed("double")])
+              scan 4 rows, where col("shop") == "a"
+        """
+    )
+    // Those of a column made stay above it, and the others go on.
+    runs(
+        sales().withColumns([(col("price") * 2).renamed("double")]).filter(col("double") > 4 & col("price") < 5),
+        """
+        filter(col("double") > 4)
+          withColumns([(col("price") * 2).renamed("double")])
+            scan 4 rows, where col("price") < 5
+        """
+    )
+    runs(sales().filter(col("price") > 1).filter(col("price") < 5), "scan 4 rows, where (col(\"price\") > 1) & (col(\"price\") < 5)")
+}
+
+@test
+fn conditionsGoBelowGroupsAndDuplicatesByTheirKeys() {
+    runs(
+        sales().grouped(by: [col("shop")]).aggregated([col("price").sum()]).filter(col("shop") != "a" & col("price") > 1),
+        """
+        filter(col("price") > 1)
+          grouped(by: [col("shop")]).aggregated([col("price").sum()])
+            scan 4 rows, 2 of 4 columns: shop, price, where col("shop") != "a"
+        """
+    )
+    // 0 and -0 are one group, and what its key is goes by the rows there are.
+    runs(
+        sales().unique(by: [col("shop"), col("share")]).filter(col("shop") == "a" & col("share") > 0),
+        """
+        filter(col("share") > 0)
+          unique(by: [col("shop"), col("share")], keeping: .First)
+            scan 4 rows, where col("shop") == "a"
+        """
+    )
+    runs(
+        sales().droppingNulls(in: [col("note")]).filter(col("shop") == "a"),
+        """
+        droppingNulls(in: [col("note")])
+          scan 4 rows, where col("shop") == "a"
+        """
+    )
+}
+
+@test
+fn conditionsGoToTheirSideOfAJoin() {
+    let both = sales().joined(with: shops(), on: [col("shop")])
+    runs(
+        both.filter(col("price") > 1 & col("note_right") == "2" & col("town") != col("note")),
+        """
+        filter(col("town") != col("note"))
+          joined(on: [col("shop")], kind: .Inner)
+            scan 4 rows, where col("price") > 1
+            scan 3 rows, where col("note") == "2"
+        """
+    )
+    // A row of the left without one of the right has nulls.
+    runs(
+        sales().joined(with: shops(), on: [col("shop")], kind: .Left).filter(col("price") > 1 & col("town") == "x"),
+        """
+        filter(col("town") == "x")
+          joined(on: [col("shop")], kind: .Left)
+            scan 4 rows, where col("price") > 1
+            scan 3 rows
+        """
+    )
+    runs(
+        sales().joined(with: shops(), on: [col("shop")], kind: .Right).filter(col("price") > 1 & col("town") == "x"),
+        """
+        filter(col("price") > 1)
+          joined(on: [col("shop")], kind: .Right)
+            scan 4 rows
+            scan 3 rows, where col("town") == "x"
+        """
+    )
+    runs(
+        LazyFrame.concatenated([sales(), sales().head(1)]).filter(col("price") > 1),
+        """
+        concatenated(kind: .Vertical)
+          scan 4 rows, where col("price") > 1
+          filter(col("price") > 1)
+            head(1)
+              scan 4 rows
+        """
+    )
+}
+
+@test
+fn conditionsStayAboveWhatGoesByAllRows() {
+    runs(
+        sales().head(2).filter(col("price") > 2),
+        """
+        filter(col("price") > 2)
+          head(2)
+            scan 4 rows
+        """
+    )
+    runs(
+        sales().withColumns([col("price").sum().over([col("shop")]).renamed("all")]).filter(col("price") > 2),
+        """
+        filter(col("price") > 2)
+          withColumns([col("price").sum().over([col("shop")]).renamed("all")])
+            scan 4 rows
+        """
+    )
+    runs(
+        sales().filter(col("price") > col("price").mean()).filter(col("shop") == "a"),
+        """
+        filter(col("shop") == "a")
+          filter(col("price") > col("price").mean())
+            scan 4 rows
+        """
+    )
+}
+
+@test
+fn slicesGoBelowWhatMakesARowOfEach() {
+    runs(
+        sales().select([(col("price") * 2).renamed("double")]).head(2),
+        """
+        select([(col("price") * 2).renamed("double")])
+          head(2)
+            scan 4 rows, 1 of 4 columns: price
+        """
+    )
+    runs(
+        sales().select([col("price").sum().cumulative()]).tail(2),
+        """
+        tail(2)
+          select([col("price").sum().cumulative()])
+            scan 4 rows, 1 of 4 columns: price
+        """
+    )
+}
+
+@test
+fn columnsThatNothingUsesAreNotRead() {
+    runs(
+        sales().withColumns([(col("price") * 2).renamed("double"), (col("share") * 2).renamed("other")]).select([col("double")]),
+        """
+        select([col("double")])
+          withColumns([(col("price") * 2).renamed("double")])
+            scan 4 rows, 1 of 4 columns: price
+        """
+    )
+    // The left's 'note' is why the right's has its name.
+    runs(
+        sales().joined(with: shops(), on: [col("shop")]).select([col("price"), col("note_right")]),
+        """
+        select([col("price"), col("note_right")])
+          joined(on: [col("shop")], kind: .Inner)
+            scan 4 rows, 3 of 4 columns: shop, price, note
+            scan 3 rows, 2 of 3 columns: shop, note
+        """
+    )
+    runs(
+        sales().grouped(by: [col("shop")]).aggregated([col("price").sum(), col("share").max()]).select([col("price")]),
+        """
+        select([col("price")])
+          grouped(by: [col("shop")]).aggregated([col("price").sum()])
+            scan 4 rows, 2 of 4 columns: shop, price
+        """
+    )
+    // There are as many rows still, of a column that nothing asked for.
+    runs(
+        sales().select([Expr.rowCount.renamed("rows")]),
+        """
+        select([Expr.rowCount.renamed("rows")])
+          scan 4 rows, 1 of 4 columns: shop
+        """
+    )
+    runs(
+        sales().select([lit(1).renamed("one"), col("price")]).select([lit(2).renamed("two"), col("one")]),
+        """
+        select([2.renamed("two"), col("one")])
+          select([1.renamed("one"), col("price")])
+            scan 4 rows, 1 of 4 columns: price
+        """
+    )
+}
+
+@test
+fn whatNeedsNoColumnIsWorkedOutOnce() {
+    runs(
+        sales().select([col("price") * (lit(60) * 60 + 1)]),
+        """
+        select([col("price") * 3601.cast(to: I64)])
+          scan 4 rows, 1 of 4 columns: price
+        """
+    )
+    runs(sales().filter(lit(2) > 1 & col("price") > 1), "scan 4 rows, where col(\"price\") > 1")
+    runs(sales().filter(lit(1) == 1), "scan 4 rows")
+    runs(sales().filter(col("price") > 1 & (lit(1) > 2)), "scan 0 rows")
+    runs(sales().filter(lit(1) > 2 | (col("price") > 1)), "scan 4 rows, where col(\"price\") > 1")
+    runs(sales().filter(lit(2) > 1 | (col("price") > 1)), "scan 4 rows")
+    runs(sales().filter(!(!(col("price") > 1))), "scan 4 rows, where col(\"price\") > 1")
+    runs(sales().filter(Expr.null), "scan 0 rows")
+    // Its name and type stay.
+    runs(
+        sales().select([(lit(1) + 2).renamed("three"), lit(true) & Expr.null, col("price")]),
+        """
+        select([3.cast(to: I64).renamed("three"), null, col("price")])
+          scan 4 rows, 1 of 4 columns: price
+        """
+    )
+}
+
+@test
+fn whatIsThereTwiceIsWorkedOutOnce() {
+    let cost = col("price") * col("share")
+    runs(
+        sales().select([(cost + 1).renamed("a"), (cost * 2).renamed("b"), cost.sum().renamed("c")]),
+        """
+        select([((col("price") * col("share")) + 1).renamed("a"), ((col("price") * col("share")) * 2).renamed("b"), (col("price") * col("share")).sum().renamed("c")])
+            once: col("price") * col("share")
+          scan 4 rows, 2 of 4 columns: price, share
+        """
+    )
+    runs(
+        sales().grouped(by: [col("shop")]).aggregated([(col("price").sum() + 1).renamed("a"), (col("price").sum() * 2).renamed("b")]),
+        """
+        grouped(by: [col("shop")]).aggregated([(col("price").sum() + 1).renamed("a"), (col("price").sum() * 2).renamed("b")])
+            once: col("price").sum()
+          scan 4 rows, 2 of 4 columns: shop, price
+        """
+    )
+}
+
+@test
+fn whatDiffersInAnythingIsNotTheSame() throws {
+    let (price, share, note) = (col("price"), col("share"), col("note"))
+    let time = price.cast(to: .Datetime(unit: .Second, zone: none))
+    let expressions: Expr[>..] = [
+        price + 1, price + 2, price - 1, price + share, share + price, -price, -share, price + 1.5,
+        share * 0.0, share * -0.0, share == F64.nan, price > 1, !(price > 1),
+        when(price > 1, then: price, otherwise: 0), when(price > 1, then: 0, otherwise: price), when(price > 2, then: price, otherwise: 0),
+        price.cast(to: .String), price.cast(to: .I8), note.cast(to: .I64, orNull: true), share.cast(to: .I8),
+        note.hasPrefix("l"), note.hasPrefix("a"), note.hasSuffix("e"), note.uppercased(), note + "\"", note + "'",
+        note.contains("a\"b"), note.contains("late"), note.length(in: .Scalars), note.length(in: .Bytes),
+        price.sum(), price.max(), share.sum(), price.quantile(0.5), price.quantile(0.25), price.covariance(with: share), share.covariance(with: share),
+        price.sum().rolling(2), price.sum().rolling(3), price.sum().rolling(2, minimumCount: 1), price.sum().cumulative(), price.max().cumulative(),
+        price.shifted(), price.shifted(by: 2), price.difference(), share.ranked(), share.ranked(isDescending: true), share.ranked(.Dense),
+        price.sum().over([col("shop")]), price.sum().over([note]), price.shifted().over([col("shop")], orderedBy: [share.ascending()]),
+        price.shifted().over([col("shop")], orderedBy: [share.descending()]),
+        structOf([price, share]).field("price"), structOf([share, price]).field("share"), note.split(by: " ").element(at: 0), note.split(by: "a").element(at: 0),
+        note.split(by: "a").elementCount(), structOf([price.renamed("a")]).field("a"), time.part(.Year), time.part(.Second), time.truncated(to: .minutes(1)),
+        price.filled(with: 1), Expr.rowCount, Expr.rowCount + 1,
+    ]
+    // Each is there twice, so that all are asked about.
+    var columns: Expr[>..] = []
+    for (at, expression) in expressions.enumerated() {
+        columns.append(expression.renamed("a\(at)"))
+        columns.append(expression.renamed("b\(at)"))
+    }
+
+    let query = sales().withColumns(columns)
+    let (made, expected) = (try query.collect(), try query.collect(optimized: false))
+    for at in 0..<expected.columns.count {
+        let name = expected.columns[at].name
+        let (a, b) = (try made.select([col(name)]), try expected.select([col(name)]))
+        expect(a.table() == b.table(), "\(at >= 4 ? "\(columns[at - 4])" : name)")
+    }
+
+    let once = try query.explain().split(separator: '\n').first(where: { $0.contains("once: ") })!
+    expect(once.contains("col(\"price\").sum().rolling(2), col(\"price\").sum().rolling(3)"), "\(once)")
+}
+
+@test
+fn partsOfTheQueryThatAreTheSameRunOnce() {
+    // Written twice, and one that both sides take.
+    fn totals(_ frame: LazyFrame) -> LazyFrame => frame.grouped(by: [col("shop")]).aggregated([col("price").sum()])
+    let frame = sales()
+    let steps = """
+    joined(on: [col("shop")], kind: .Inner)
+      shared 1: grouped(by: [col("shop")]).aggregated([col("price").sum()])
+        scan 4 rows, 2 of 4 columns: shop, price
+      shared 1, as above
+    """
+    runs(totals(frame).joined(with: totals(frame), on: [col("shop")]), steps)
+    let one = totals(frame)
+    runs(one.joined(with: one, on: [col("shop")]), steps)
+    // A condition on one side would have it run for each.
+    runs(
+        one.joined(with: one, on: [col("shop")]).filter(col("price_right") > 5),
+        """
+        joined(on: [col("shop")], kind: .Inner)
+          shared 1: grouped(by: [col("shop")]).aggregated([col("price").sum()])
+            scan 4 rows, 2 of 4 columns: shop, price
+          filter(col("price") > 5)
+            shared 1, as above
+        """
+    )
+
+    // However often it doubles, each step is there once.
+    var query = sales().select([col("price")]).unique()
+    for _ in 0..<40 {
+        query = LazyFrame.concatenated([query, query]).unique()
+    }
+
+    expect(try! query.collect().rowCount == 4)
+    expect(try! query.collect(optimized: false).rowCount == 4)
+    expect(try! query.explain().split(separator: '\n').count < 200)
+}
+
+@test
+fn everyStepThatIsTheSameIsFound() {
+    let calls: ((LazyFrame) -> LazyFrame)[>..] = [
+        { $0.filter(col("price") > col("price").mean()) },
+        { $0.sorted(by: [col("price").descending()]) },
+        { $0.head(3) },
+        { $0.tail(3) },
+        { $0.sliced(1..<3) },
+        { $0.unique(by: [col("shop")]) },
+        { $0.droppingNulls(in: [col("shop")]) },
+        { $0.withColumns([col("note").uppercased()]) },
+        { $0.withColumns([col("note").replacing(" ", with: "\"")]) },
+        { $0.withColumns([col("note").split(by: " ")]).exploded(["note"]) },
+        { $0.crossJoined(with: $0) },
+        { $0.joined(with: $0, on: [col("shop")], kind: .Semi) },
+        { LazyFrame.concatenated([$0, $0]) },
+    ]
+    let frame = sales()
+    for call in calls {
+        let plan = try! LazyFrame.concatenated([call(frame), call(frame)]).explain()
+        expect(plan.contains("shared 1, as above"), "\(plan)")
+    }
+
+    for one in calls {
+        for (at, other) in calls.enumerated() {
+            let query = LazyFrame.concatenated([one(frame).select([col("shop")]), other(frame).select([col("shop")])])
+            expect(try! query.collect().table() == query.collect(optimized: false).table(), "\(at)")
+        }
+    }
+}
+
+@test
+fn joinsThatTakeRowsAwayGoFirst() {
+    let few = try! DataFrame([Series("shop", ["a"])]).lazy()
+    runs(
+        sales().joined(with: shops(), on: [col("shop")]).joined(with: few, on: [col("shop")], kind: .Semi),
+        """
+        joined(on: [col("shop")], kind: .Inner)
+          joined(on: [col("shop")], kind: .Semi)
+            scan 4 rows
+            scan 1 row
+          scan 3 rows
+        """
+    )
+    // One of each key, which the groups say; the columns have their order back.
+    let totals = shops().grouped(by: [col("shop")]).aggregated([Expr.rowCount.renamed("towns")])
+    runs(
+        sales().select([col("shop"), col("price")]).joined(with: shops().select([col("shop"), col("town")]), on: [col("shop")], kind: .Left).joined(with: totals, on: [col("shop")]),
+        """
+        select([col("shop"), col("price"), col("town"), col("towns")])
+          joined(on: [col("shop")], kind: .Left)
+            joined(on: [col("shop")], kind: .Inner)
+              scan 4 rows, 2 of 4 columns: shop, price
+              grouped(by: [col("shop")]).aggregated([Expr.rowCount.renamed("towns")])
+                scan 3 rows, 1 of 3 columns: shop
+            scan 3 rows, 2 of 3 columns: shop, town
+        """
+    )
+    // Each pair once, and so a shop twice.
+    let pairs = shops().unique(by: [col("shop"), col("town")]).renamed(["town": "other", "note": "more"])
+    expect(try! sales().joined(with: shops(), on: [col("shop")]).joined(with: pairs, on: [col("shop")]).explain().hasPrefix("joined(on: [col(\"shop\")], kind: .Inner)\n  joined"))
+    // The keys may be there twice: the rows would have another order.
+    let plan = try! sales().joined(with: shops(), on: [col("shop")]).joined(with: few, on: [col("shop")]).explain()
+    expect(plan.hasPrefix("joined(on: [col(\"shop\")], kind: .Inner)\n  joined"))
+}
+
+@test
+fn uniqueKeysAreKnownThroughOtherSteps() {
+    let keyed = shops().unique(by: [col("shop")])
+    let sides: (LazyFrame, Bool)[>..] = [
+        (keyed, true),
+        (keyed.filter(col("town") != "x").sorted(by: [col("town").ascending()]).droppingNulls().head(5), true),
+        (keyed.renamed(["shop": "place", "town": "where"]).renamed(["place": "shop"]), true),
+        (keyed.select([col("shop"), col("town").renamed("where")]), true),
+        (keyed.withColumns([lit(1).renamed("one")]), true),
+        (keyed.withColumns([col("town").renamed("shop")]), false),
+        (shops().unique(by: [col("shop"), col("town")]), false),
+        (shops().unique(by: [col("town")]), false),
+        (shops().unique(by: [col("shop").uppercased()]), false),
+        (keyed.renamed(["shop": "place"]).withColumns([col("town").renamed("shop")]), false),
+    ]
+    for (at, (side, isMoved)) in sides.enumerated() {
+        let right = side.withColumns([lit(1).renamed("extra")]).select([col("shop"), col("extra")])
+        let query = sales().joined(with: shops(), on: [col("shop")]).joined(with: right, on: [col("shop")])
+        let plan = try! query.explain()
+        expect(plan.hasPrefix("select(") == isMoved, "\(at):\n\(plan)")
+        expect(try! query.collect().table() == query.collect(optimized: false).table(), "\(at)")
+    }
+}
+
+/// A query of steps taken at random, of columns that are there.
+struct QueryMaker {
+    var random: SeededRandomNumberGenerator
+
+    mutating fn pick(_ count: Int) -> Int => Int.random(in: 0..<count, using: &random)
+
+    mutating fn frame() -> LazyFrame {
+        let count = self.pick(10) == 0 ? 0 : 4 + self.pick(9)
+        var (keys, numbers, floats): (String?[>..], Int?[>..], F64?[>..]) = ([], [], [])
+        let values: F64?[>..] = [0.0, -0.0, 1.5, F64.nan, none, -2.0]
+        for _ in 0..<count {
+            let (key, number) = (self.pick(4), self.pick(6))
+            keys.append(key == 3 ? none : ["a", "b", "c"][key])
+            numbers.append(number == 5 ? none : number - 1)
+            floats.append(values[self.pick(values.count)])
+        }
+
+        return try! DataFrame([Series("k", keys), Series("n", numbers), Series("x", floats)]).lazy()
+    }
+
+    mutating fn name(_ schema: Schema, _ suits: (DataType) -> Bool) -> Expr? {
+        let names = schema.names.filter { suits(schema.type(of: $0)!) }
+        return names.isEmpty ? none : col(names[self.pick(names.count)])
+    }
+
+    mutating fn number(_ schema: Schema) -> Expr {
+        let number = self.name(schema) { $0 == .I64 || $0 == .F64 } ?? lit(1)
+        return match self.pick(8) {
+            case 0  => number + 1
+            case 1  => number * (lit(2) + 1)
+            case 2  => number - (self.name(schema) { $0 == .I64 || $0 == .F64 } ?? lit(0.5))
+            case 3  => number % 2
+            case 4  => when(self.condition(schema, 1), then: number, otherwise: 0)
+            case 5  => number.filled(with: 3)
+            default => number
+        }
+    }
+
+    mutating fn condition(_ schema: Schema, _ depth: Int = 0) -> Expr {
+        let kind = self.pick(depth > 1 ? 4 : 8)
+        return match kind {
+            case 0     => (self.name(schema) { $0 == .String } ?? lit("b")) == "a"
+            case 1     => (self.name(schema) { _ in true } ?? lit(1)).isNull == (self.pick(4) == 0)
+            case 2 | 3 => self.number(schema) > self.pick(3) - 2
+            case 4 | 5 => self.condition(schema, depth + 1) & self.condition(schema, depth + 1)
+            case 6     => self.condition(schema, depth + 1) | self.condition(schema, depth + 1)
+            default    => self.pick(2) == 0 ? !self.condition(schema, depth + 1) : self.condition(schema, depth + 1) & (lit(self.pick(6)) > 0)
+        }
+    }
+
+    mutating fn step(_ query: LazyFrame, _ depth: Int) -> LazyFrame {
+        let schema = try! query.schema()!
+        let any = self.name(schema) { _ in true }!
+        match self.pick(17) {
+            case 0 | 1 | 2 => return query.filter(self.condition(schema))
+            case 3         => return query.select([any, self.number(schema).renamed("m\(self.pick(3))"), lit(1).renamed("one")])
+            case 4 | 5     => return query.withColumns([self.number(schema).renamed(schema.names[self.pick(schema.count)]), self.number(schema).renamed("w")])
+            case 6         => return query.withColumns([self.number(schema).sum().over([any]).renamed("o"), Expr.rowCount.renamed("rows")])
+            case 7         => return query.sorted(by: [any.descending(), self.number(schema).ascending()])
+            case 8         => return self.pick(2) == 0 ? query.head(2 + self.pick(9)) : query.tail(2 + self.pick(9))
+            case 9         => return query.unique(by: [any], keeping: [KeptDuplicate.First, .Last, .None][self.pick(3)])
+            case 10        => return query.droppingNulls(in: [any])
+            case 11        => return query.grouped(by: [any]).aggregated([self.number(schema).sum().renamed("sum"), (self.number(schema).max() + 1).renamed("max")])
+            case 12        => return LazyFrame.concatenated([query, query.filter(self.condition(schema))])
+            case 13        => return query.renamed([schema.names[0]: "z\(self.pick(100))"])
+            case 14 | 15 => {
+                let other = depth > 1 ? self.frame() : self.query(depth + 1, steps: 2)
+                let (a, b) = (schema, try! other.schema()!)
+                let names = a.names.filter { b.type(of: $0) == a.type(of: $0) }
+                // The suffix may name a column that is there.
+                guard !names.isEmpty && a.count + b.count < 14 else {
+                    return query.filter(self.condition(schema))
+                }
+
+                let kinds: JoinKind[>..] = [.Inner, .Left, .Right, .Full, .Semi, .Anti]
+                return query.joined(with: other, on: [col(names[self.pick(names.count)])], kind: kinds[self.pick(6)], suffix: "_\(self.pick(1000))")
+            }
+            default => return query.select([self.number(schema).sum().renamed("all"), self.number(schema).renamed("each")])
+        }
+    }
+
+    mutating fn query(_ depth: Int, steps: Int) -> LazyFrame {
+        var query = self.frame()
+        for _ in 0..<steps {
+            let next = self.step(query, depth)
+            // Two columns of one name.
+            if (try? next.schema()) != none {
+                query = next
+            }
+        }
+
+        return query
+    }
+}
+
+fn outcome(_ query: LazyFrame, optimized: Bool) -> String {
+    do {
+        let frame = try query.collect(optimized: optimized)
+        var text = "\(frame.rowCount) \(frame.schema)\n"
+        for column in frame.columns where column.type == .F64 {
+            text += "\(column.toArray(of: F64.self))\n"
+        }
+
+        return text + frame.table(TableFormat { width: none, rows: 1000 })
+    } catch {
+        return "error"
+    }
+}
+
+@test
+fn queriesMakeTheSameFrame() {
+    forAll(Gen<Int>.number(in: 0...1_000_000_000)) { (seed: Int) in
+        var maker = QueryMaker { random: SeededRandomNumberGenerator(seed: U64(seed)) }
+        for _ in 0..<5 {
+            let query = maker.query(0, steps: 6)
+            expect(outcome(query, optimized: true) == outcome(query, optimized: false), "\(try! query.explain(optimized: false))\n\(try! query.explain())")
+        }
+    }
+}

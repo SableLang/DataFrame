@@ -1,0 +1,27 @@
+module DataFrame
+
+/// What expressions that others have in common came to, once they are worked out.
+final class SharedValues {
+    private let expressions: BoundExpr[>..]
+    private var columns: Column?[>..]
+
+    init(_ expressions: BoundExpr[>..]) {
+        self.expressions = expressions
+        columns = expressions.map { _ in none as Column? }
+    }
+
+    /// The expression's values, by 'made' only for the first that asks.
+    fn column(_ expression: BoundExpr, _ made: () throws(FrameError) -> Column) throws(FrameError) -> Column {
+        guard let at = expressions.firstIndex(where: { $0.isSame(as: expression) }) else {
+            return try made()
+        }
+
+        if let column = columns[at] {
+            return column
+        }
+
+        let column = try made()
+        columns[at] = column
+        return column
+    }
+}

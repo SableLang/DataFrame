@@ -16,8 +16,10 @@ their memory with `Tensor`. Expressions are in: select, filter, columns added
 or replaced, rename and cast; and so are sorting, joins, group-by with its
 aggregates, pivot, unpivot, concat, explode, window functions, the parts, zones
 and windows of time, text, what cleans data of nulls and duplicates, and
-statistics. Columns may hold Lists and Structs, one in the other too. The lazy
-engine, reading and writing files, and what comes after are not there yet.
+statistics. Columns may hold Lists and Structs, one in the other too. All of it
+runs lazily as well: a `LazyFrame` makes the whole query one with less work
+before it runs. Running in parallel or in pieces, reading and writing files, and
+what comes after are not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -331,6 +333,40 @@ assert(bins.columns[2].toArray(of: Int.self) == [3, 2])
 
 `covariance` and `correlation` are aggregates as `mean` is, so they go with
 groups, `over` and `rolling`. Rows where either number is null are left out.
+
+## Lazy queries
+
+```sable
+import DataFrame
+
+let sales = try! DataFrame([
+    Series("shop", ["a", "b", "a", "c"]),
+    Series("price", [2, 5, 4, 1]),
+    Series("note", ["", "late", "", ""]),
+])
+let query = sales.lazy()
+    .withColumns([(col("price") * 2).renamed("double")])
+    .filter(col("price") > 1)
+    .grouped(by: [col("shop")])
+    .aggregated([col("double").sum()])
+assert(try! query.collect().columns[1].toArray(of: Int.self) == [12, 10])
+print(try! query.explain())
+```
+
+prints the steps that `collect` runs, the last first:
+
+```
+grouped(by: [col("shop")]).aggregated([col("double").sum()])
+  withColumns([(col("price") * 2).renamed("double")])
+    scan 4 rows, 2 of 3 columns: shop, price, where col("price") > 1
+```
+
+A `LazyFrame` has the operations of `DataFrame`, which add a step each and throw
+nothing until `collect`. Conditions and columns are pushed down to the scans,
+what needs no column is folded, what is there twice is worked out once, and a
+join that can only take rows away goes before one that may add some. The result
+is that of the eager operations, its rows in the same order. Only errors may
+differ: a value that nothing needs does not fail a query.
 
 ## Lists and Structs
 

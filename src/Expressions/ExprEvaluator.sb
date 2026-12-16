@@ -11,19 +11,31 @@ struct ExprEvaluator {
     /// Whether the groups are partitions of rows, so that an error is a row's.
     let isPartitioned: Bool
 
-    init(_ frame: DataFrame, _ groups: Grouping = Grouping.whole) {
-        self.init(frame.columns, rowCount: frame.rowCount, groups, isPartitioned: false)
+    /// What is worked out once for all that use it.
+    let shared: SharedValues?
+
+    init(_ frame: DataFrame, _ groups: Grouping = Grouping.whole, sharing shared: BoundExpr[>..] = []) {
+        self.init(frame.columns, rowCount: frame.rowCount, groups, isPartitioned: false, shared.isEmpty ? none : SharedValues(shared))
     }
 
-    init(_ columns: Series[>..], rowCount: Int, _ groups: Grouping, isPartitioned: Bool) {
+    init(_ columns: Series[>..], rowCount: Int, _ groups: Grouping, isPartitioned: Bool, _ shared: SharedValues? = none) {
         self.columns = columns
         self.rowCount = rowCount
         self.groups = groups
         self.isPartitioned = isPartitioned
+        self.shared = shared
     }
 
     /// The expression's values, as many as its shape says.
     fn evaluate(_ bound: BoundExpr) throws(FrameError) -> Column {
+        guard let shared else {
+            return try self.workOut(bound)
+        }
+
+        return try shared.column(bound) { () throws(FrameError) in try self.workOut(bound) }
+    }
+
+    private fn workOut(_ bound: BoundExpr) throws(FrameError) -> Column {
         match bound.node {
             case .Column(let index) => {
                 return columns[index].column

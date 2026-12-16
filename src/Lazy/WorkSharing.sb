@@ -1,0 +1,106 @@
+module DataFrame
+
+/// Has what is in a query more than once worked out once: steps that are the
+/// same, and expressions within a step.
+struct WorkSharing {
+    private var seen: PlanNode[>..] = []
+    private var memo = PlanMemo()
+
+    mutating fn shared(_ node: PlanNode) throws(FrameError) -> PlanNode {
+        if let made = memo[node] {
+            return made
+        }
+
+        var inputs: PlanNode[>..] = []
+        for input in node.inputs {
+            inputs.append(try self.shared(input))
+        }
+
+        for other in seen {
+            if try isSame(node.operation, inputs, other) {
+                memo[node] = other
+                return other
+            }
+        }
+
+        let made = PlanNode(node.operation, inputs, sharing: try common(node.operation, inputs))
+        seen.append(made)
+        memo[node] = made
+        return made
+    }
+}
+
+/// The expressions that those of the step have in common.
+private fn common(_ operation: PlanOperation, _ inputs: PlanNode[>..]) throws(FrameError) -> BoundExpr[>..] {
+    fn found(_ expressions: Expr[>..], isGrouped: Bool) throws(FrameError) -> BoundExpr[>..] {
+        guard let schema = try inputs[0].schema() else {
+            return []
+        }
+
+        return repeated(in: try bound(expressions, schema, isGrouped: isGrouped))
+    }
+
+    return match operation {
+        case .Select(let expressions)       => try found(expressions, isGrouped: false)
+        case .WithColumns(let expressions)  => try found(expressions, isGrouped: false)
+        case .Aggregate(_, let expressions) => try found(expressions, isGrouped: true)
+        default                             => []
+    }
+}
+
+private fn bound(_ expressions: Expr[>..], _ schema: Schema, isGrouped: Bool) throws(FrameError) -> BoundExpr[>..] {
+    let binder = ExprBinder(schema, isGrouped: isGrouped)
+    return try expressions.map { expression throws(FrameError) in try binder.bind(expression.node) }
+}
+
+/// Whether the operation on the inputs is the same as another step.
+private fn isSame(_ operation: PlanOperation, _ inputs: PlanNode[>..], _ other: PlanNode) throws(FrameError) -> Bool {
+    if inputs.count != other.inputs.count || !(0..<inputs.count).allSatisfy({ inputs[$0] === other.inputs[$0] }) {
+        return false
+    }
+
+    if case .Scan(let a) = operation, case .Scan(let b) = other.operation {
+        return try a.source.isSame(as: b.source) && a.names == b.names && areSame(listed(a.condition), listed(b.condition), a.source.schema)
+    }
+
+    if case .Opaque(let a) = operation, case .Opaque(let b) = other.operation {
+        return a === b
+    }
+
+    guard !inputs.isEmpty, let schema = try inputs[0].schema() else {
+        return false
+    }
+
+    return match (operation, other.operation) {
+        case (.Select(let a), .Select(let b))                             => try areSame(a, b, schema)
+        case (.WithColumns(let a), .WithColumns(let b))                   => try areSame(a, b, schema)
+        case (.Filter(let a), .Filter(let b))                             => try areSame([a], [b], schema)
+        case (.Aggregate(let a, let x), .Aggregate(let b, let y))         => try areSame(a, b, schema) && areSame(x, y, schema, isGrouped: true)
+        case (.Unique(.Some(let a), let x), .Unique(.Some(let b), let y)) => try x == y && areSame(a, b, schema)
+        case (.DropNulls(.Some(let a)), .DropNulls(.Some(let b)))         => try areSame(a, b, schema)
+        case (.Slice(let a), .Slice(let b))                               => a.text == b.text
+        case (.Explode(let a), .Explode(let b))                           => a == b
+        case (.CrossJoin(let a), .CrossJoin(let b))                       => a == b
+        case (.Concatenate(let a, let x), .Concatenate(let b, let y))     => a == b && x == y
+        case (.Sort(let a), .Sort(let b)) =>
+            try areSameWays(a, b) && areSame(a.map { $0.expression }, b.map { $0.expression }, schema)
+        case (.Join(let a), .Join(let b)) => {
+            guard let right = try inputs[1].schema() else {
+                return false
+            }
+
+            return try a.kind == b.kind && a.matchesNulls == b.matchesNulls && a.suffix == b.suffix && areSame(a.keys, b.keys, schema) && areSame(a.rightKeys, b.rightKeys, right)
+        }
+        default => false
+    }
+}
+
+private fn listed(_ expression: Expr?) -> Expr[>..] => expression == none ? [] : [expression!]
+
+private fn areSame(_ a: Expr[>..], _ b: Expr[>..], _ schema: Schema, isGrouped: Bool = false) throws(FrameError) -> Bool {
+    if a.map({ $0.node.resultName }) != b.map({ $0.node.resultName }) {
+        return false
+    }
+
+    return areSame(try bound(a, schema, isGrouped: isGrouped), try bound(b, schema, isGrouped: isGrouped))
+}

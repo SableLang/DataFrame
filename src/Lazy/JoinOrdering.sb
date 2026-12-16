@@ -1,0 +1,127 @@
+module DataFrame
+
+import Sable.Collections
+
+/// Puts a join that can only take rows away before one that may add some, where
+/// its keys are of columns that are there already.
+///
+/// Those are semi and anti joins, and inner ones with a right side that has each
+/// key once. Others would change the order of the rows.
+struct JoinOrdering {
+    private let uses: PlanUses
+    private var memo = PlanMemo()
+
+    init(_ plan: PlanNode) {
+        uses = PlanUses(plan)
+    }
+
+    mutating fn ordered(_ node: PlanNode) throws(FrameError) -> PlanNode {
+        if let made = memo[node] {
+            return made
+        }
+
+        var inputs: PlanNode[>..] = []
+        for input in node.inputs {
+            inputs.append(try self.ordered(input))
+        }
+
+        // A join that others take too is run for them anyhow.
+        let isOwn = !node.inputs.isEmpty && !uses.isShared(node.inputs[0])
+        let made = isOwn ? try moved(node.with(inputs)) : node.with(inputs)
+        memo[node] = made
+        return made
+    }
+}
+
+/// The join below the one that is its left side, if it may be.
+private fn moved(_ made: PlanNode) throws(FrameError) -> PlanNode {
+    guard case .Join(let last) = made.operation, case .Join(let first) = made.inputs[0].operation, first.kind == .Inner || first.kind == .Left else {
+        return made
+    }
+
+    let (a, b, c) = (made.inputs[0].inputs[0], made.inputs[0].inputs[1], made.inputs[1])
+    guard let left = try a.schema(), let both = try made.inputs[0].schema(), let right = try c.schema(), let all = try made.schema() else {
+        return made
+    }
+
+    // The left's columns keep their names.
+    let own = Set(left.names)
+    for key in last.keys {
+        let isKnown = key.node.isRowwise && !key.node.references.isEmpty && key.node.references.isSubset(of: own)
+        if !isKnown || !(try ExprBinder(left).bind(key.node).cannotFail) {
+            return made
+        }
+    }
+
+    if last.kind == .Inner {
+        let added = last.columns(both, right).filter { !$0.isLeft }
+        if !added.allSatisfy({ both.index(of: $0.own) == none }) || !(try hasEachOnce(c, right, last, left)) {
+            return made
+        }
+    } else if last.kind != .Semi && last.kind != .Anti {
+        return made
+    }
+
+    let fewer = try moved(PlanNode(.Join(last), [a, c]))
+    let result = PlanNode(.Join(first), [fewer, b])
+    return try result.schema() == all ? result : PlanNode(.Select(all.names.map { col($0) }), [result])
+}
+
+/// Whether no two rows of the right side have the same keys, by how it is made.
+private fn hasEachOnce(_ node: PlanNode, _ schema: Schema, _ step: JoinStep, _ left: Schema) throws(FrameError) -> Bool {
+    var keys = Set<String>()
+    for at in 0..<step.keys.count {
+        guard let name = step.rightKeys[at].node.column else {
+            continue
+        }
+
+        // As another type two keys may become one.
+        if try ExprBinder(left).bind(step.keys[at].node).type == schema.type(of: name)! {
+            keys.insert(name)
+        }
+    }
+
+    guard let unique = uniqueNames(node) else {
+        return false
+    }
+
+    return unique.isSubset(of: keys)
+}
+
+/// Columns that no two rows have the same values of together; none where none are
+/// known.
+private fn uniqueNames(_ node: PlanNode) -> Set<String>? {
+    match node.operation {
+        case .Aggregate(let keys, _) => return Set(keys.map { $0.node.resultName })
+        case .Unique(.Some(let keys), _) => {
+            let names = keys.compactMap { $0.node.column }
+            return names.count == keys.count ? Set(names) : none
+        }
+        case .Filter(_) | .Slice(_) | .Sort(_) | .DropNulls(_) => return uniqueNames(node.inputs[0])
+        case .Select(let expressions) => {
+            guard let names = uniqueNames(node.inputs[0]) else {
+                return none
+            }
+
+            // Under the names that they have now, if they are all there still.
+            var found = Set<String>()
+            for name in names {
+                guard let expression = expressions.first(where: { $0.node.column == name }) else {
+                    return none
+                }
+
+                found.insert(expression.node.resultName)
+            }
+
+            return found
+        }
+        case .WithColumns(let expressions) => {
+            guard let names = uniqueNames(node.inputs[0]) else {
+                return none
+            }
+
+            return names.isDisjoint(with: Set(expressions.map { $0.node.resultName })) ? names : none
+        }
+        default => return none
+    }
+}

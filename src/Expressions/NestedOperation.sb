@@ -11,7 +11,7 @@ union NestedOperation {
     var text: String {
         get {
             return match self {
-                case .FieldNamed(let name) => "field(\"\(name)\")"
+                case .FieldNamed(let name) => "field(\(quoted(name)))"
                 case .ElementAt(let index) => "element(at: \(index))"
                 case .ElementCount         => "elementCount()"
             }

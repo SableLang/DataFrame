@@ -42,14 +42,16 @@ public struct GroupedFrame {
     /// group's, counted as they are in the result;
     /// `FrameError.NotAggregated` for an expression of a value for each row;
     /// and `.RepeatedName` where a result has a key's name.
-    public fn aggregated(_ expressions: Expr[:]) throws(FrameError) -> DataFrame {
+    public fn aggregated(_ expressions: Expr[:]) throws(FrameError) -> DataFrame => try self.aggregated(expressions, sharing: [])
+
+    fn aggregated(_ expressions: Expr[:], sharing shared: BoundExpr[>..]) throws(FrameError) -> DataFrame {
         var columns = keys
-        columns.append(contentsOf: try self.results(expressions, groups))
+        columns.append(contentsOf: try self.results(expressions, groups, sharing: shared))
         return try DataFrame(columns)
     }
 
     /// The expressions' results, one value for each of the groups given.
-    fn results(_ expressions: Expr[:], _ groups: Grouping) throws(FrameError) -> Series[>..] {
+    fn results(_ expressions: Expr[:], _ groups: Grouping, sharing shared: BoundExpr[>..] = []) throws(FrameError) -> Series[>..] {
         let binder = ExprBinder(frame.schema, isGrouped: true)
         var bound: BoundExpr[>..] = []
         for expression in expressions {
@@ -61,7 +63,7 @@ public struct GroupedFrame {
             bound.append(one)
         }
 
-        let evaluator = ExprEvaluator(frame, groups)
+        let evaluator = ExprEvaluator(frame, groups, sharing: shared)
         var results: Series[>..] = []
         for (at, one) in bound.enumerated() {
             let column = try evaluator.evaluate(one)

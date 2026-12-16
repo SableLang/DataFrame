@@ -1,0 +1,42 @@
+module DataFrame
+
+/// What a lazy query reads of a source.
+struct ScanStep {
+    let source: any ScanSource
+
+    /// The columns read; none for all.
+    var names: String[>..]? = none
+
+    /// The rows read; none for all.
+    var condition: Expr? = none
+
+    var text: String {
+        get {
+            var text = "scan \(source.text)"
+            if let names {
+                text += ", \(names.count) of \(source.schema.count) columns: \(listedText(names))"
+            }
+
+            return condition == none ? text : "\(text), where \(condition!)"
+        }
+    }
+
+    fn run() throws(FrameError) -> DataFrame => try source.read(names ?? source.schema.names, where: condition)
+
+    fn schema() throws(FrameError) -> Schema {
+        guard let names else {
+            return source.schema
+        }
+
+        return try Schema(names.map { Field($0, source.schema.type(of: $0)!) })
+    }
+}
+
+fn listedText(_ texts: String[:]) -> String {
+    var text = ""
+    for (at, one) in texts.enumerated() {
+        text += at == 0 ? one : ", \(one)"
+    }
+
+    return text
+}

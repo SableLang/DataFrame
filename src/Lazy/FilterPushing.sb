@@ -1,0 +1,267 @@
+module DataFrame
+
+import Sable.Collections
+
+/// Moves conditions, and slices, to where there are the fewest rows yet to work
+/// on: into the scans, if nothing keeps them.
+///
+/// Nothing goes into a step that several others take: it is run once, for all.
+struct FilterPushing {
+    private let uses: PlanUses
+    private var memo = PlanMemo()
+
+    init(_ plan: PlanNode) {
+        uses = PlanUses(plan)
+    }
+
+    mutating fn pushed(_ node: PlanNode) throws(FrameError) -> PlanNode => try self.pushed(node, [])
+
+    /// The node's rows where all the conditions hold, which go by each row alone.
+    private mutating fn pushed(_ node: PlanNode, _ conditions: ExprNode[>..]) throws(FrameError) -> PlanNode {
+        if !uses.isShared(node) {
+            return try self.moved(node, conditions)
+        }
+
+        if memo[node] == none {
+            memo[node] = try self.moved(node, [])
+        }
+
+        return filtered(memo[node]!, conditions)
+    }
+
+    private mutating fn moved(_ node: PlanNode, _ conditions: ExprNode[>..]) throws(FrameError) -> PlanNode {
+        if node.inputs.isEmpty {
+            return try self.scanned(node, conditions)
+        }
+
+        let schema = try node.inputs[0].schema()
+        match node.operation {
+            case .Filter(let condition) => {
+                if !condition.node.isRowwise {
+                    return try self.parted(node, conditions) { _ in none }
+                }
+
+                // Those from above see only the rows that this leaves.
+                let safe = try conditions.filter { one throws(FrameError) in try cannotFail(one, schema) }
+                let others = try conditions.filter { one throws(FrameError) in !(try cannotFail(one, schema)) }
+                var all = condition.node.conjuncts
+                all.append(contentsOf: safe)
+                return filtered(try self.pushed(node.inputs[0], all), others)
+            }
+            case .Select(let expressions) => {
+                let names = plainNames(expressions)
+                let keepsRows = expressions.allSatisfy { $0.node.isRowwise } && expressions.contains(where: { !$0.node.references.isEmpty })
+                return try self.parted(node, conditions) { keepsRows ? renamed($0, names) : none }
+            }
+            case .WithColumns(let expressions) => {
+                if !expressions.allSatisfy({ $0.node.isRowwise }) || (schema?.count ?? 0) == 0 {
+                    return try self.parted(node, conditions) { _ in none }
+                }
+
+                var names: Dictionary<String, String> = [:]
+                for name in schema!.names {
+                    names[name] = name
+                }
+
+                let made = plainNames(expressions)
+                for expression in expressions {
+                    names[expression.node.resultName] = made[expression.node.resultName]
+                }
+
+                return try self.parted(node, conditions) { renamed($0, names) }
+            }
+            case .Sort(let keys) => {
+                let isRowwise = keys.allSatisfy { $0.expression.node.isRowwise }
+                return try self.parted(node, conditions) { isRowwise ? $0 : none }
+            }
+            case .DropNulls(.Some(let expressions)) => {
+                let isRowwise = expressions.allSatisfy { $0.node.isRowwise }
+                return try self.parted(node, conditions) { one throws(FrameError) in isRowwise && (try cannotFail(one, schema)) ? one : none }
+            }
+            case .Explode(let names) => {
+                return try self.parted(node, conditions) { $0.references.isDisjoint(with: Set(names)) ? $0 : none }
+            }
+            case .Aggregate(let keys, _) => {
+                let names = keys.allSatisfy { $0.node.isRowwise } ? groupingNames(keys, schema) : [:]
+                return try self.parted(node, conditions) { renamed($0, names) }
+            }
+            case .Unique(.Some(let keys), let kept) => {
+                var names: Dictionary<String, String> = [:]
+                for (_, name) in keys.allSatisfy({ $0.node.isRowwise }) ? groupingNames(keys, schema) : [:] {
+                    names[name] = name
+                }
+
+                // Some keys may be in no row that is left.
+                return try self.parted(node, conditions) { one throws(FrameError) in
+                    let isSafe = try kept != .None || cannotFail(one, schema)
+                    return isSafe ? renamed(one, names) : none
+                }
+            }
+            case .Concatenate(.Vertical, let isWide) => {
+                if isWide {
+                    return filtered(node.with(try self.apart(node.inputs)), conditions)
+                }
+
+                return node.with(try self.each(node.inputs, conditions))
+            }
+            case .Join(let step) => {
+                guard let schema, let right = try node.inputs[1].schema() else {
+                    return filtered(node.with(try self.apart(node.inputs)), conditions)
+                }
+
+                let takesLeft = step.kind != .Right && step.kind != .Full
+                let takesRight = step.kind == .Right || step.kind == .Inner
+                return try self.joined(node, conditions, step.columns(schema, right), takesLeft: takesLeft, takesRight: takesRight)
+            }
+            case .CrossJoin(let suffix) => {
+                guard let schema, let right = try node.inputs[1].schema() else {
+                    return filtered(node.with(try self.apart(node.inputs)), conditions)
+                }
+
+                return try self.joined(node, conditions, besideNames(schema.names, right.names, suffix: suffix), takesLeft: true, takesRight: true)
+            }
+            case .Slice(let step) => {
+                return filtered(sliced(step, try self.pushed(node.inputs[0], [])), conditions)
+            }
+            default => return filtered(node.with(try self.apart(node.inputs)), conditions)
+        }
+    }
+
+    /// The node with the conditions that pass below it there, as they are there, and
+    /// the others above.
+    private mutating fn parted(_ node: PlanNode, _ conditions: ExprNode[>..], _ passes: (ExprNode) throws(FrameError) -> ExprNode?) throws(FrameError) -> PlanNode {
+        var (below, above): (ExprNode[>..], ExprNode[>..]) = ([], [])
+        for condition in conditions {
+            if let passed = try passes(condition) {
+                below.append(passed)
+            } else {
+                above.append(condition)
+            }
+        }
+
+        return filtered(node.with([try self.pushed(node.inputs[0], below)]), above)
+    }
+
+    private mutating fn apart(_ nodes: PlanNode[>..]) throws(FrameError) -> PlanNode[>..] {
+        return try self.each(nodes, [])
+    }
+
+    private mutating fn each(_ nodes: PlanNode[>..], _ conditions: ExprNode[>..]) throws(FrameError) -> PlanNode[>..] {
+        var made: PlanNode[>..] = []
+        for node in nodes {
+            made.append(try self.pushed(node, conditions))
+        }
+
+        return made
+    }
+
+    /// A join with the conditions on one side's columns alone put to that side.
+    private mutating fn joined(_ node: PlanNode, _ conditions: ExprNode[>..], _ columns: JoinedColumn[>..], takesLeft: Bool, takesRight: Bool) throws(FrameError) -> PlanNode {
+        var (left, right, above): (ExprNode[>..], ExprNode[>..], ExprNode[>..]) = ([], [], [])
+        fn names(_ isLeft: Bool) -> Dictionary<String, String> {
+            var names: Dictionary<String, String> = [:]
+            for column in columns {
+                if column.isLeft == isLeft {
+                    names[column.name] = column.own
+                }
+            }
+
+            return names
+        }
+
+        let (leftNames, rightNames) = (names(true), names(false))
+        for condition in conditions {
+            // A side has rows that match none, and so are in no result.
+            if takesLeft, let passed = renamed(condition, leftNames), try cannotFail(passed, node.inputs[0].schema()) {
+                left.append(passed)
+            } else if takesRight, let passed = renamed(condition, rightNames), try cannotFail(passed, node.inputs[1].schema()) {
+                right.append(passed)
+            } else {
+                above.append(condition)
+            }
+        }
+
+        return filtered(node.with([try self.pushed(node.inputs[0], left), try self.pushed(node.inputs[1], right)]), above)
+    }
+
+    private fn scanned(_ node: PlanNode, _ conditions: ExprNode[>..]) throws(FrameError) -> PlanNode {
+        guard case .Scan(let step) = node.operation, step.condition == none, !conditions.isEmpty else {
+            return filtered(node, conditions)
+        }
+
+        var made = step
+        made.condition = Expr(all(conditions))
+        return PlanNode(.Scan(made), [])
+    }
+}
+
+private fn all(_ conditions: ExprNode[>..]) -> ExprNode {
+    var all = conditions[0]
+    for condition in conditions[1...] {
+        all = .Binary(.And, all, condition)
+    }
+
+    return all
+}
+
+private fn filtered(_ node: PlanNode, _ conditions: ExprNode[>..]) -> PlanNode {
+    return conditions.isEmpty ? node : PlanNode(.Filter(Expr(all(conditions))), [node])
+}
+
+/// The slice of what makes a row of each alone, made of a slice.
+private fn sliced(_ step: SliceStep, _ node: PlanNode) -> PlanNode {
+    let isRowwise = match node.operation {
+        case .Select(let expressions) =>
+            expressions.allSatisfy { $0.node.isRowwise } && expressions.contains(where: { !$0.node.references.isEmpty })
+        case .WithColumns(let expressions) =>
+            // Without columns there may be more rows than before.
+            expressions.allSatisfy { $0.node.isRowwise } && (((try? node.inputs[0].schema()) ?? none)?.count ?? 0) > 0
+        default => false
+    }
+
+    return isRowwise ? node.with([sliced(step, node.inputs[0])]) : PlanNode(.Slice(step), [node])
+}
+
+/// The columns that expressions only give another name, or none, by the name
+/// they give.
+private fn plainNames(_ expressions: Expr[>..]) -> Dictionary<String, String> {
+    var names: Dictionary<String, String> = [:]
+    for expression in expressions {
+        if let column = expression.node.column {
+            names[expression.node.resultName] = column
+        }
+    }
+
+    return names
+}
+
+/// The plain keys whose values are all alike within a group: a float's may be
+/// 0 and -0, and so may those in Lists and Structs.
+private fn groupingNames(_ keys: Expr[>..], _ schema: Schema?) -> Dictionary<String, String> {
+    return plainNames(keys).filter { _, column in
+        guard let type = schema?.type(of: column) else {
+            return false
+        }
+
+        return !isFloat(type) && !isNested(type)
+    }
+}
+
+/// The condition of the columns by their other names; none where it has any that
+/// has none, or no column at all.
+private fn renamed(_ condition: ExprNode, _ names: Dictionary<String, String>) -> ExprNode? {
+    let references = condition.references
+    if references.isEmpty || !references.toArray().allSatisfy({ names[$0] != none }) {
+        return none
+    }
+
+    return condition.renaming(names)
+}
+
+private fn cannotFail(_ condition: ExprNode, _ schema: Schema?) throws(FrameError) -> Bool {
+    guard let schema else {
+        return false
+    }
+
+    return try ExprBinder(schema).bind(condition).cannotFail
+}

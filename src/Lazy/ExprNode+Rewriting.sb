@@ -1,0 +1,190 @@
+module DataFrame
+
+// Expressions made of others, for the optimizer.
+
+import Sable.Collections
+
+extension ExprNode {
+    /// The same with each of its parts changed.
+    fn mapped(_ change: (ExprNode) -> ExprNode) -> ExprNode {
+        return match self {
+            case .Reference(_) | .Value(_) | .Null | .RowCount     => self
+            case .Unary(let operation, let node)                   => .Unary(operation, change(node))
+            case .Binary(let operation, let left, let right)       => .Binary(operation, change(left), change(right))
+            case .Conditional(let condition, let value, let other) => .Conditional(condition: change(condition), value: change(value), other: change(other))
+            case .Cast(let node, let type, let orNull)             => .Cast(change(node), type: type, orNull: orNull)
+            case .Renamed(let node, let name)                      => .Renamed(change(node), name: name)
+            case .Nested(let operation, let node)                  => .Nested(operation, change(node))
+            case .Temporal(let operation, let node)                => .Temporal(operation, change(node))
+            case .Text(let operation, let node)                    => .Text(operation, change(node))
+            case .Structure(let nodes)                             => .Structure(nodes.map { change($0) })
+            case .Aggregate(let aggregation, let node)             => .Aggregate(aggregation, change(node))
+            case .Paired(let aggregation, let left, let right)     => .Paired(aggregation, change(left), change(right))
+            case .Moving(let node, let window)                     => .Moving(change(node), window)
+            case .Windowed(let function, let node)                 => .Windowed(function, change(node))
+            case .Over(let node, let keys, let order) => .Over(
+                change(node),
+                by: keys.map { change($0) },
+                orderedBy: order.map { SortKey { expression: Expr(change($0.expression.node)), isDescending: $0.isDescending, nulls: $0.nulls } }
+            )
+        }
+    }
+
+    /// The name of the column that it is, under whatever name; none where it is
+    /// more than that.
+    var column: String? {
+        get {
+            return match self {
+                case .Reference(let name)  => name
+                case .Renamed(let node, _) => node.column
+                default                    => none
+            }
+        }
+    }
+
+    /// The names of all columns in it.
+    var references: Set<String> {
+        get {
+            if case .Reference(let name) = self {
+                return Set([name])
+            }
+
+            var all = Set<String>()
+            for part in parts {
+                all.formUnion(part.references)
+            }
+
+            return all
+        }
+    }
+
+    /// Whether each row's value is of that row alone, whatever others there are.
+    var isRowwise: Bool {
+        get {
+            return match self {
+                case .RowCount | .Aggregate(_, _) | .Paired(_, _, _) | .Moving(_, _) | .Windowed(_, _) | .Over(_, _, _) => false
+                default                                                                                                 => parts.allSatisfy { $0.isRowwise }
+            }
+        }
+    }
+
+    /// The same of columns under other names.
+    fn renaming(_ names: Dictionary<String, String>) -> ExprNode {
+        if case .Reference(let name) = self {
+            let other = names[name] ?? name
+            return other == name ? self : .Reference(name: other)
+        }
+
+        // A field of a Struct is named after what it is made of.
+        if case .Structure(let nodes) = self {
+            return .Structure(nodes.map { node in
+                let made = node.renaming(names)
+                return made.name == node.name ? made : .Renamed(made, name: node.name ?? "literal")
+            })
+        }
+
+        return self.mapped { $0.renaming(names) }
+    }
+
+    /// The conditions that all hold where this one does.
+    var conjuncts: ExprNode[>..] {
+        get {
+            guard case .Binary(.And, let left, let right) = self else {
+                return [self]
+            }
+
+            var all = left.conjuncts
+            all.append(contentsOf: right.conjuncts)
+            return all
+        }
+    }
+
+    /// The name that the result's column has.
+    var resultName: String => self.name ?? "literal"
+
+    /// The Bool that it is written as; none for anything else, or a null.
+    var literalBool: Bool? {
+        get {
+            if case .Value(let value) = self, value.type == .Bool {
+                return value.value(at: 0, as: Bool.self)
+            }
+
+            return none
+        }
+    }
+
+    /// Whether it is a null of no type yet, which beside a Bool is one.
+    private var isNull: Bool {
+        get {
+            return match self {
+                case .Null                 => true
+                case .Renamed(let node, _) => node.isNull
+                default                    => false
+            }
+        }
+    }
+
+    /// The expression with everything in it worked out that needs no column.
+    var folded: ExprNode {
+        get {
+            let node = self.mapped { $0.folded }
+            return node.simplified.called(self.name)
+        }
+    }
+
+    private fn called(_ name: String?) -> ExprNode => name == none || self.name == name ? self : .Renamed(self, name: name!)
+
+    private var simplified: ExprNode {
+        get {
+            match self {
+                case .Reference(_) | .Value(_) | .Null | .RowCount | .Renamed(_, _) | .Structure(_) => return self
+                case .Cast(.Value(_), _, _) | .Cast(.Null, _, _)                                    => return self
+                case .Binary(.And, let left, let right) => {
+                    if (left.literalBool == true || right.literalBool == true) && !left.isNull && !right.isNull {
+                        return left.literalBool == true ? right : left
+                    }
+                }
+                case .Binary(.Or, let left, let right) => {
+                    if (left.literalBool == false || right.literalBool == false) && !left.isNull && !right.isNull {
+                        return left.literalBool == false ? right : left
+                    }
+                }
+                case .Unary(.Not, .Unary(.Not, let node)) where !node.isNull => return node
+                default                                                      => { }
+            }
+
+            if !isRowwise || !references.isEmpty {
+                return self
+            }
+
+            // One that fails is left to fail where it is used.
+            guard let bound = try? ExprBinder(noColumns).bind(self), let value = try? ExprEvaluator(DataFrame(schema: noColumns)).evaluate(bound), !isNested(bound.type) else {
+                return self
+            }
+
+            // A value gives way to what is beside it, and this did not.
+            return bound.type == .Bool ? .Value(value) : .Cast(.Value(value), type: bound.type, orNull: false)
+        }
+    }
+
+    /// A condition folded, with what settles it alone: it is known for every row
+    /// where one side is.
+    var foldedCondition: ExprNode {
+        get {
+            let node = self.folded
+            return match node {
+                case .Binary(.And, let left, let right) => {
+                    let (a, b) = (left.foldedCondition, right.foldedCondition)
+                    return a.literalBool == false || b.literalBool == false ? .Value(Column([false])) : ExprNode.Binary(.And, a, b).simplified
+                }
+                case .Binary(.Or, let left, let right) => {
+                    let (a, b) = (left.foldedCondition, right.foldedCondition)
+                    return a.literalBool == true || b.literalBool == true ? .Value(Column([true])) : ExprNode.Binary(.Or, a, b).simplified
+                }
+                default => node
+            }
+        }
+    }
+}
+
+private let noColumns: Schema = try! Schema([])
