@@ -21,7 +21,7 @@ fn parquetChunk(_ column: ParquetColumn, _ data: U8[>..], _ ends: I64[>..], _ bi
         }
         case (.Int64, _)                       => return chunk(resized(data.reinterpreted(as: I64.self), column.type))
         case (.Int96, .Datetime(let unit, _))  => return chunk(try days(data, unit).bytes)
-        case (.FixedBytes(2), .F32)            => return chunk(data.reinterpreted(as: U16.self).map { F32(F16.fromBits($0)) }.bytes)
+        case (.FixedBytes(2), .F32)            => return chunk(data.reinterpreted(as: U16.self).map { widened($0) }.bytes)
         case (.FixedBytes(_), .Datetime(_, _)) => return chunk(try moments(data).bytes)
         case (_, .Decimal(let digits, _)) => {
             let width = column.storage.width
@@ -134,4 +134,14 @@ private fn moments(_ bytes: U8[>..]) throws(ParquetFailure) -> I64[>..] {
     }
 
     return made
+}
+
+/// A Float16 by its bits. Which NaN it becomes differs by the machine, so that is made
+/// here: the quiet one of the same sign and payload, as most make it.
+private fn widened(_ bits: U16) -> F32 {
+    if (bits & 0x7FFF) <= 0x7C00 {
+        return F32(F16.fromBits(bits))
+    }
+
+    return .fromBits(U32(bits & 0x8000) << 16 | 0x7FC0_0000 | U32(bits & 0x03FF) << 13)
 }
