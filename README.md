@@ -13,7 +13,7 @@ chunks, with builders and slices that share storage. So are frames: a
 `DataFrame` of named `Series`, with its `Schema`, printed as a table, and made
 of rows of a `Serializable` struct and read back as them. Numeric columns share
 their memory with `Tensor`. Expressions are in: select, filter, columns added
-or replaced, rename and cast; and so are sorting and group-by with its
+or replaced, rename and cast; and so are sorting, joins, and group-by with its
 aggregates, but for the one that makes lists (#18). Everything after them is
 not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
@@ -151,6 +151,28 @@ The aggregates are `sum`, `mean`, `min`, `max`, `count`, `uniqueCount`, `first`,
 Outside of a group they are over the whole frame. They leave nulls out, but
 `first`, `last` and `uniqueCount` do not, as in Polars; a null key is a group
 of its own. Groups are in the order their first rows were in.
+
+## Joins
+
+```sable
+import DataFrame
+
+let people = try! DataFrame([Series("name", ["ann", "bob", "cyd"]), Series("team", [2, 1, 9])])
+let teams = try! DataFrame([Series("id", [1, 2]), Series("colour", ["red", "blue"])])
+let all = try! people.joined(with: teams, on: [col("team")], rightOn: [col("id")], kind: .Left)
+assert(all.columns[2].toArray(of: String.self) == ["blue", "red", none])
+
+let trades = try! DataFrame([Series("at", [3, 10]), Series("size", [5, 7])])
+let quotes = try! DataFrame([Series("at", [2, 5, 9]), Series("price", [20, 50, 90])])
+let priced = try! trades.joinedAsOf(with: quotes, on: col("at"))
+assert(priced.columns[2].toArray(of: Int.self) == [20, 90])
+```
+
+The kinds are `.Inner`, `.Left`, `.Right`, `.Full`, `.Semi` and `.Anti`, with
+`crossJoined` for every pair of rows. A null key equals nothing, as in Polars,
+unless `matchesNulls`; rows keep the order of the left. `joinedAsOf` takes the
+row of the nearest key before, after or on either side, and needs neither frame
+sorted.
 
 ## Columns
 

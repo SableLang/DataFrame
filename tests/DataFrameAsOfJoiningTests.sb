@@ -1,0 +1,160 @@
+module DataFrameAsOfJoiningTests
+
+import DataFrame
+import Sable.Testing
+import Sable.Time
+
+/// The right's row for each left key.
+fn found(_ left: Column, _ right: Column, _ direction: AsOfDirection = .Backward, within: (any ExprOperand)? = none) throws(FrameError) -> Int?[>..] {
+    let a = try DataFrame([Series("at", left)])
+    let b = try DataFrame([Series("at", right), Series("row", (0..<right.count).map { $0 })])
+    let made = try a.joinedAsOf(with: b, on: col("at"), direction: direction, within: within)
+    expect(made.schema.names == ["at", "row"] && made.rowCount == left.count)
+    return made.columns[1].toArray(of: Int.self)
+}
+
+fn error(_ body: () throws(FrameError) -> Void) -> String {
+    do {
+        try body()
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+@test
+fn eachDirectionTakesItsRow() throws {
+    let left = Column([5, 1, 4, none, 12, 6])
+    let right = Column([9, 4, none, 2, 4, 9])
+    expect(try found(left, right) == [4, none, 4, none, 5, 4])
+    expect(try found(left, right, .Forward) == [0, 3, 1, none, none, 0])
+    // 6 is nearer to 4 than to 9.
+    expect(try found(left, right, .Nearest) == [4, 3, 4, none, 5, 4])
+}
+
+@test
+fn asNearIsTheOneBefore() throws {
+    expect(try found(Column([5, 6, 7]), Column([4, 6, 8]), .Nearest) == [0, 1, 1])
+    expect(try found(Column([5, 6]), Column([3, 6.5]), .Nearest) == [1, 1])
+}
+
+@test
+fn tooFarIsNone() throws {
+    let left = Column([5, 1, 12, none])
+    let right = Column([2, 9])
+    expect(try found(left, right, within: 3) == [0, none, 1, none])
+    expect(try found(left, right, within: 2) == [none, none, none, none])
+    expect(try found(left, right, .Forward, within: 1) == [none, 0, none, none])
+    expect(try found(left, right, .Nearest, within: 3) == [0, 0, 1, none])
+}
+
+@test
+fn anEmptySideHasNoRow() throws {
+    let nothing: Int[>..] = []
+    for direction in [AsOfDirection.Backward, .Forward, .Nearest] {
+        expect(try found(Column([1, 2]), Column(nothing), direction, within: 5) == [none, none])
+        expect(try found(Column(nothing), Column([1, 2]), direction, within: 5) == [])
+        expect(try found(Column(nothing), Column(nothing), direction) == [])
+    }
+}
+
+@test
+fn everyOrderedTypeIsAKey() throws {
+    let numbers = try DataFrame([Series("a", [100, 1, none, 50])])
+    for type in [DataType.I8, .I16, .I32, .I64, .U8, .U16, .U32, .U64, .F32, .F64, .Decimal(precision: 5, scale: 1)] {
+        let key = try numbers.select([col("a").cast(to: type)]).columns[0].column
+        let low = key.sliced(1..<2)
+        expect(try found(key, low) == [0, 0, none, 0], "\(type)")
+        expect(try found(low, key, .Forward) == [1], "\(type)")
+        expect(try found(key, key.sliced(0..<2), .Nearest) == [0, 1, none, 1], "\(type)")
+        expect(try found(key, low, within: 49) == [none, 0, none, 0], "\(type)")
+    }
+
+    // Further apart than their type holds.
+    let (low, high): (I8[>..], I8[>..]) = ([-100], [100])
+    expect(try found(Column(high), Column(low), within: 150) == [none] && found(Column(high), Column(low), within: 200) == [0])
+
+    expect(try found(Column(["b", "d", "a"]), Column(["c", "b"])) == [1, 0, none])
+    expect(try found(Column(["b", "d", "a"], type: .Categorical), Column(["c", "b"]), .Forward) == [1, none, 1])
+    expect(try found(Column([true, false]), Column([false])) == [0, 0])
+}
+
+@test
+fn timesAreKeys() throws {
+    let noon = UtcDateTime.unixEpoch
+    fn after(_ seconds: Int) -> UtcDateTime => noon.adding(Duration.seconds(seconds))
+    let quotes = try Column([after(0), after(10)], type: .Datetime(unit: .Second, zone: "Europe/Prague"))
+    let trades = try Column([after(9), after(10), after(30)])
+    expect(try found(trades, quotes) == [0, 1, 1] && found(trades, quotes, .Nearest) == [1, 1, 1])
+    expect(try found(trades, quotes, within: Duration.seconds(9)) == [0, 1, none])
+    let days = try Column([noon.local.date, after(86400 * 3).local.date])
+    expect(try found(days, days.sliced(0..<1), within: Duration.days(2)) == [0, none])
+    let spans = try Column([Duration.seconds(5), Duration.seconds(1)])
+    expect(try found(spans, spans.sliced(1..<2), .Nearest, within: Duration.seconds(4)) == [0, 0])
+}
+
+@test
+fn aNaNIsNearNothing() throws {
+    expect(try found(Column([F64.nan, 2]), Column([1, F64.nan])) == [none, 0])
+    expect(try found(Column([F64.nan, 2]), Column([1, F64.nan]), .Forward) == [none, none])
+    let (a, b): (F32[>..], F32[>..]) = ([F32.nan, 2], [F32.nan, 3])
+    expect(try found(Column(a), Column(b), .Nearest) == [none, 1])
+}
+
+@test
+fn onlyEqualRowsOfByMatch() throws {
+    let trades = try DataFrame([Series("at", [5, 5, 5, 9]), Series("of", ["x", "y", none, "z"]), Series("price", [1, 2, 3, 4])])
+    let quotes = try DataFrame([Series("at", [1, 2, 3, 4]), Series("of", ["x", "y", "x", none]), Series("price", [10, 20, 30, 40])])
+    let made = try trades.joinedAsOf(with: quotes, on: col("at"), by: [col("of")])
+    expect(made.schema.names == ["at", "of", "price", "price_right"])
+    expect(made.columns[3].toArray(of: Int.self) == [30, 20, none, none])
+
+    let other = try quotes.renamed(["at": "time", "of": "what"])
+    let named = try trades.joinedAsOf(with: other, on: col("at"), rightOn: col("time"), by: [col("of")], rightBy: [col("what")], suffix: "2")
+    expect(named.schema.names == ["at", "of", "price", "time", "price2"])
+    expect(named.columns[3].toArray(of: Int.self) == [3, 2, none, none])
+
+    let shifted = try trades.joinedAsOf(with: quotes, on: col("at") - 3, rightOn: col("at"))
+    expect(shifted.schema.names == ["at", "of", "price", "at_right", "of_right", "price_right"])
+    expect(shifted.columns[3].toArray(of: Int.self) == [2, 2, 2, 4])
+}
+
+@test
+fn whatHasNoDistanceIsRefused() {
+    let text = Column(["a"])
+    let wanted = "col(\"at\") - col(\"at\"): there is no such operation on String and String"
+    expect(error { _ = try found(text, text, .Nearest) } == wanted && error { _ = try found(text, text, within: 1) } == wanted)
+    expect(error { _ = try found(Column([1]), text) }.contains("I64 and String"))
+    expect(error { _ = try found(Column([1]), Column([1]), within: Duration.seconds(1)) }.contains("no such operation on I64 and Duration"))
+}
+
+@test
+fn rowsAreThoseOfASearch() {
+    forAll { (first: U8[>..], second: U8[>..]) in
+        let a = first.map { Int($0) }
+        let b = second.map { Int($0) }
+        let before: Int?[>..] = a.map { key in
+            var best: Int? = none
+            for row in 0..<b.count {
+                if b[row] <= key && (best == none || b[row] >= b[best!]) {
+                    best = row
+                }
+            }
+
+            return best
+        }
+
+        let after: Int?[>..] = a.map { key in
+            var best: Int? = none
+            for row in 0..<b.count {
+                if b[row] >= key && (best == none || b[row] < b[best!]) {
+                    best = row
+                }
+            }
+
+            return best
+        }
+
+        expect(try! found(Column(a), Column(b)) == before && found(Column(a), Column(b), .Forward) == after)
+    }
+}

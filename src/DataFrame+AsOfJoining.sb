@@ -1,0 +1,68 @@
+module DataFrame
+
+// Rows of two frames put together by the nearest key, as for time series.
+
+extension DataFrame {
+    /// Each row of this frame, the left, with the row of another, the right,
+    /// whose key is nearest in the direction: for each trade, the last quote
+    /// before it. Where there is none, the right's columns are null.
+    ///
+    /// The keys may be of any types `<` compares, and for `.Nearest` and
+    /// `within` of numbers or times. Neither side need be in their order, and
+    /// the result is in the left's. A null key and a NaN match nothing. With
+    /// `by`, only rows equal in those keys match, as in `joined`. `within` is how
+    /// far apart two keys may be, that far included: a number, or a `Duration`
+    /// between times.
+    ///
+    /// The result has the left's columns, then the right's, named as `joined`
+    /// names them. Pairs of `by` that are columns are one column, the left's.
+    /// The right's own key is there only where its name is not the left key's:
+    /// name it anew first to see which row was taken.
+    ///
+    /// Throws and traps as `joined` does, and throws
+    /// `FrameError.UnsupportedOperation` where `within` does not suit the keys.
+    ///
+    /// ```sable
+    /// let trades = try! DataFrame([Series("at", [3, 10, 1]), Series("size", [5, 7, 2])])
+    /// let quotes = try! DataFrame([Series("at", [2, 5, 9]), Series("price", [20, 50, 90])])
+    /// let priced = try! trades.joinedAsOf(with: quotes, on: col("at"))
+    /// assert(priced.schema.names == ["at", "size", "price"])
+    /// assert(priced.columns[2].toArray(of: Int.self) == [20, 90, none])
+    ///
+    /// let nearest = try! trades.joinedAsOf(with: quotes, on: col("at"), direction: .Nearest, within: 1)
+    /// assert(nearest.columns[2].toArray(of: Int.self) == [20, 90, 20])
+    /// ```
+    public fn joinedAsOf(
+        with other: DataFrame,
+        on key: Expr,
+        rightOn rightKey: Expr? = none,
+        by keys: Expr[:] = [],
+        rightBy rightKeys: Expr[:]? = none,
+        direction: AsOfDirection = .Backward,
+        within: (any ExprOperand)? = none,
+        suffix: String = "_right"
+    ) throws(FrameError) -> DataFrame {
+        let own = rightKey ?? key
+        let values = try JoinKeys(self, other, [key], [own]).chunks[0]
+        if (direction == .Nearest || within != none) && !isNumeric(values.type) && !isTime(values.type) {
+            throw .UnsupportedOperation(expression: "\(key.node.operandText) - \(own.node.operandText)", types: [values.type, values.type])
+        }
+
+        let pairs = try JoinKeys(self, other, keys, rightKeys ?? keys)
+        let (ids, idCount) = keys.isEmpty ? (Int[>..](repeating: 0, count: values.count), 1) : pairs.ids(matchesNulls: false)
+        let search = AsOfSearch { values: values, ids: ids, idCount: idCount, leftCount: rowCount }
+        let rows = match direction {
+            case .Backward => try search.rows(isBackward: true, within: within)
+            case .Forward  => try search.rows(isBackward: false, within: within)
+            case .Nearest =>
+                try search.nearer(search.rows(isBackward: true, within: within), search.rows(isBackward: false, within: within))
+        }
+
+        var dropped = pairs.columns.compactMap { $0 }.map { $0.1 }
+        if case .Reference(let name) = key.node, case .Reference(let rightName) = own.node, name == rightName {
+            dropped.append(other.schema.index(of: name)!)
+        }
+
+        return try besides(self, other, (0..<rowCount).map { $0 }, rows, dropping: [], dropped, suffix: suffix)
+    }
+}

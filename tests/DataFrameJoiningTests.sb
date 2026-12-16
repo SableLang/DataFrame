@@ -1,0 +1,264 @@
+module DataFrameJoiningTests
+
+import DataFrame
+import Sable.Math
+import Sable.Testing
+import Sable.Time
+
+let every: JoinKind[>..] = [.Inner, .Left, .Right, .Full, .Semi, .Anti]
+
+/// Keys with a repeat, a null and one the other side lacks; `l` and `r` number
+/// the rows.
+fn left() -> DataFrame => try! DataFrame([Series("k", [2, 1, none, 2, 7]), Series("l", [0, 1, 2, 3, 4])])
+
+fn right() -> DataFrame => try! DataFrame([Series("k", [2, none, 2, 1, 9]), Series("r", [0, 1, 2, 3, 4])])
+
+fn ints(_ frame: DataFrame, _ name: String) -> Int?[>..] => try! frame.column(name).toArray(of: Int.self)
+
+fn error(_ body: () throws(FrameError) -> DataFrame) -> String {
+    do {
+        _ = try body()
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+@test
+fn innerPairsEqualKeys() throws {
+    let made = try left().joined(with: right(), on: [col("k")])
+    expect(made.schema.names == ["k", "l", "r"])
+    expect(ints(made, "k") == [2, 2, 1, 2, 2] && ints(made, "l") == [0, 0, 1, 3, 3] && ints(made, "r") == [0, 2, 3, 0, 2])
+}
+
+@test
+fn leftKeepsItsRows() throws {
+    let made = try left().joined(with: right(), on: [col("k")], kind: .Left)
+    expect(made.schema.names == ["k", "l", "r"])
+    expect(ints(made, "k") == [2, 2, 1, none, 2, 2, 7] && ints(made, "l") == [0, 0, 1, 2, 3, 3, 4])
+    expect(ints(made, "r") == [0, 2, 3, none, 0, 2, none])
+}
+
+@test
+fn rightKeepsTheOthersRows() throws {
+    let made = try left().joined(with: right(), on: [col("k")], kind: .Right)
+    expect(made.schema.names == ["l", "k", "r"])
+    expect(ints(made, "k") == [2, 2, none, 2, 2, 1, 9] && ints(made, "l") == [0, 3, none, 0, 3, 1, none])
+    expect(ints(made, "r") == [0, 0, 1, 2, 2, 3, 4])
+}
+
+@test
+fn fullKeepsBoth() throws {
+    let made = try left().joined(with: right(), on: [col("k")], kind: .Full)
+    expect(made.schema.names == ["k", "l", "r"])
+    expect(ints(made, "k") == [2, 2, 1, none, 2, 2, 7, none, 9])
+    expect(ints(made, "l") == [0, 0, 1, 2, 3, 3, 4, none, none] && ints(made, "r") == [0, 2, 3, none, 0, 2, none, 1, 4])
+}
+
+@test
+fn semiAndAntiPartTheLeft() throws {
+    let present = try left().joined(with: right(), on: [col("k")], kind: .Semi)
+    let others = try left().joined(with: right(), on: [col("k")], kind: .Anti)
+    expect(present.schema.names == ["k", "l"] && ints(present, "l") == [0, 1, 3])
+    expect(others.schema.names == ["k", "l"] && ints(others, "l") == [2, 4])
+}
+
+@test
+fn nullsMatchWhenToldTo() throws {
+    let made = try left().joined(with: right(), on: [col("k")], kind: .Full, matchesNulls: true)
+    expect(ints(made, "l") == [0, 0, 1, 2, 3, 3, 4, none] && ints(made, "r") == [0, 2, 3, 1, 0, 2, none, 4])
+    expect(try ints(left().joined(with: right(), on: [col("k")], kind: .Anti, matchesNulls: true), "l") == [4])
+    expect(try ints(left().joined(with: right(), on: [col("k")], kind: .Semi, matchesNulls: true), "l") == [0, 1, 2, 3])
+}
+
+@test
+fn anEmptySideMatchesNothing() throws {
+    let (a, b) = (left(), right())
+    for (kind, withoutRight, withoutLeft) in [(JoinKind.Inner, 0, 0), (.Left, 5, 0), (.Right, 0, 5), (.Full, 5, 5), (.Semi, 0, 0), (.Anti, 5, 0)] {
+        let alone = try a.joined(with: b.head(0), on: [col("k")], kind: kind)
+        let other = try a.head(0).joined(with: b, on: [col("k")], kind: kind)
+        let neither = try a.head(0).joined(with: b.head(0), on: [col("k")], kind: kind)
+        expect(alone.rowCount == withoutRight && other.rowCount == withoutLeft && neither.rowCount == 0, "\(kind)")
+        expect(alone.schema == other.schema && alone.schema == neither.schema, "\(kind)")
+        if kind == .Left || kind == .Full {
+            expect(ints(alone, "k") == ints(a, "k") && alone.columns[2].nullCount == 5, "\(kind)")
+        }
+
+        if kind == .Right || kind == .Full {
+            expect(ints(other, "k") == ints(b, "k") && ints(other, "r") == ints(b, "r"), "\(kind)")
+        }
+    }
+
+    expect(try a.joined(with: DataFrame(schema: b.schema), on: [col("k")], kind: .Left).rowCount == 5)
+}
+
+@test
+fn everyKeyMustBeEqual() throws {
+    let a = try DataFrame([Series("x", [1, 1, 2, none]), Series("y", ["a", "b", "a", "a"]), Series("l", [0, 1, 2, 3])])
+    let b = try DataFrame([Series("y", ["b", "a", "a", none]), Series("z", [1, 2, none, 1]), Series("r", [0, 1, 2, 3])])
+    let keys = [col("x"), col("y")]
+    let made = try a.joined(with: b, on: keys, rightOn: [col("z"), col("y")])
+    expect(made.schema.names == ["x", "y", "l", "r"] && ints(made, "l") == [1, 2] && ints(made, "r") == [0, 1])
+
+    let full = try a.joined(with: b, on: keys, rightOn: [col("z"), col("y")], kind: .Full)
+    expect(ints(full, "x") == [1, 1, 2, none, none, 1])
+    expect(try full.column("y").toArray(of: String.self) == ["a", "b", "a", "a", "a", none])
+
+    let right = try a.joined(with: b, on: keys, rightOn: [col("z"), col("y")], kind: .Right)
+    expect(right.schema.names == ["l", "y", "z", "r"] && ints(right, "l") == [1, 2, none, none])
+}
+
+@test
+fn everyTypeIsAKey() throws {
+    let noon = UtcDateTime.unixEpoch
+    let later = noon.adding(Duration.days(1))
+    let (one, two): (U8[:], U8[:]) = ([1], [1, 2])
+    var keys: Column[>..] = [
+        Column([true, none, false]),
+        Column(["x", none, "y"]),
+        Column(["x", none, "y"], type: .Categorical),
+        Column([one, none, two]),
+        try Column([noon, none, later]),
+        try Column([noon.local, none, later.local]),
+        try Column([noon.local.date, none, later.local.date]),
+        try Column([Duration.zero, none, Duration.seconds(1)]),
+    ]
+    let numbers = try DataFrame([Series("a", [1, none, 2])])
+    for type in [DataType.I8, .I16, .I32, .I64, .U8, .U16, .U32, .U64, .F32, .F64, .Decimal(precision: 5, scale: 1)] {
+        keys.append(try numbers.select([col("a").cast(to: type)]).columns[0].column)
+    }
+
+    for key in keys {
+        let a = try DataFrame([Series("k", key), Series("l", [0, 1, 2])])
+        let b = try DataFrame([Series("k", key.sliced(1..<3)), Series("r", [1, 2])])
+        for kind in every {
+            let made = try a.joined(with: b, on: [col("k")], kind: kind)
+            expect(try made.column("k").type == key.type, "\(key.type) \(kind)")
+        }
+
+        let full = try a.joined(with: b, on: [col("k")], kind: .Full)
+        expect(ints(full, "l") == [0, 1, 2, none] && ints(full, "r") == [none, none, 2, 1], "\(key.type)")
+        expect(try full.column("k").nullCount == 2, "\(key.type)")
+    }
+}
+
+/// How many rows the two keys pair, and the type of the one key they make.
+fn paired(_ a: Column, _ b: Column) throws(FrameError) -> (Int, DataType) {
+    let (a, b) = (try DataFrame([Series("k", a)]), try DataFrame([Series("k", b)]))
+    return (try a.joined(with: b, on: [col("k")]).rowCount, try a.joined(with: b, on: [col("k")], kind: .Full).schema.fields[0].type)
+}
+
+@test
+fn keysOfTwoTypesAreComparedAsEqualsDoes() throws {
+    let eight: I8[>..] = [1, -1]
+    expect(try paired(Column(eight), Column([1, 300])) == (1, .I64))
+    // As floats these two would be one.
+    let big: U64[>..] = [9223372036854775807, 9223372036854775808]
+    expect(try paired(Column([Int.max]), Column(big)) == (1, .Decimal(precision: 38, scale: 0)))
+    expect(try paired(Column([1.0, 2.5]), Column([1, 2])) == (1, .F64))
+    expect(try paired(Column(["a", "b"]), Column(["b"], type: .Categorical)) == (1, .String))
+    let prices = try Column([Decimal(150, scale: 2), Decimal(2)], type: .Decimal(precision: 9, scale: 2))
+    expect(try paired(prices, Column([Decimal(15, scale: 1)], type: .Decimal(precision: 4, scale: 1))) == (1, .Decimal(precision: 38, scale: 2)))
+    expect(try paired(prices, Column([2, 3])) == (1, .Decimal(precision: 38, scale: 2)))
+
+    let noon = UtcDateTime.unixEpoch
+    let there = try Column([noon, noon.adding(Duration.seconds(1))], type: .Datetime(unit: .Second, zone: "Europe/Prague"))
+    expect(try paired(there, Column([noon], type: .Datetime(unit: .Millisecond, zone: "UTC"))) == (1, .Datetime(unit: .Millisecond, zone: "Europe/Prague")))
+    expect(try paired(Column([noon.local.date]), Column([noon.local], type: .Datetime(unit: .Microsecond, zone: none))) == (1, .Datetime(unit: .Microsecond, zone: none)))
+    expect(try paired(Column([Duration.seconds(1)], type: .Duration(unit: .Second)), Column([Duration.seconds(1)], type: .Duration(unit: .Millisecond))) == (1, .Duration(unit: .Millisecond)))
+}
+
+@test
+fn floatsThatAreEqualMatch() throws {
+    let (count, _) = try paired(Column([0.0, F64.nan]), Column([-0.0, -F64.nan]))
+    expect(count == 2)
+}
+
+@test
+fn keysMayBeWorkedOut() throws {
+    let a = try DataFrame([Series("name", ["ann", "bob"]), Series("n", [1, 2])])
+    let b = try DataFrame([Series("n", [10, 20]), Series("name", ["x", "y"])])
+    let made = try a.joined(with: b, on: [col("n") * 10], rightOn: [col("n")], kind: .Full)
+    expect(made.schema.names == ["name", "n", "n_right", "name_right"] && ints(made, "n_right") == [10, 20])
+    // One value for every row pairs those it equals.
+    expect(try a.joined(with: b, on: [lit(20)], rightOn: [col("n")]).rowCount == 2)
+    expect(try a.joined(with: b, on: [col("n").max() * 10], rightOn: [col("n")], kind: .Semi).rowCount == 2)
+}
+
+@test
+fn aNameOfBothGetsTheSuffix() throws {
+    let a = try DataFrame([Series("k", [1]), Series("v", [2])])
+    let b = try DataFrame([Series("k", [1]), Series("v", [3])])
+    expect(try a.joined(with: b, on: [col("k")]).schema.names == ["k", "v", "v_right"])
+    expect(try a.joined(with: b, on: [col("k")], suffix: "2").schema.names == ["k", "v", "v2"])
+    expect(try a.joined(with: b, on: [col("k")], kind: .Right).schema.names == ["v", "k", "v_right"])
+    expect(error { try a.joined(with: b, on: [col("k")], suffix: "") } == "columns 1 and 2 are both named 'v'")
+    expect(try a.crossJoined(with: b, suffix: "_b").schema.names == ["k", "v", "k_b", "v_b"])
+}
+
+@test
+fn whatCannotBeJoinedIsRefused() {
+    let names = try! DataFrame([Series("k", ["a"])])
+    expect(error { try left().joined(with: names, on: [col("k")]) } == "col(\"k\") == col(\"k\"): there is no such operation on I64 and String")
+    expect(error { try left().joined(with: right(), on: [col("l")]) }.hasPrefix("there is no column 'l'"))
+    expect(error { try left().joined(with: right(), on: [col("r")]) }.hasPrefix("there is no column 'r'"))
+    expectPanic { _ = try? left().joined(with: right(), on: []) }
+    expectPanic { _ = try? left().joined(with: right(), on: [col("k")], rightOn: [col("k"), col("r")]) }
+}
+
+@test
+fn severalChunksAreOne() throws {
+    let a = try DataFrame([Series("k", Column([1, 2]).appending(Column([3]))), Series("l", Column([0]).appending(Column([1, 2])))])
+    let b = try DataFrame([Series("k", Column([3]).appending(Column([1]))), Series("r", [0, 1])])
+    let made = try a.joined(with: b, on: [col("k")], kind: .Left)
+    expect(ints(made, "l") == [0, 1, 2] && ints(made, "r") == [1, none, 0])
+}
+
+@test
+fn crossPairsEveryRow() throws {
+    let made = try left().crossJoined(with: right().head(2))
+    expect(made.rowCount == 10 && made.schema.names == ["k", "l", "k_right", "r"])
+    expect(ints(made, "l") == [0, 0, 1, 1, 2, 2, 3, 3, 4, 4] && ints(made, "r") == [0, 1, 0, 1, 0, 1, 0, 1, 0, 1])
+    expect(try left().crossJoined(with: right().head(0)).rowCount == 0 && left().head(0).crossJoined(with: right()).rowCount == 0)
+}
+
+@test
+fn joinsAreThoseOfTwoLoops() {
+    forAll { (first: U8[>..], second: U8[>..]) in
+        let a: Int?[>..] = first.map { $0 % 7 == 0 ? none : Int($0 % 9) }
+        let b: Int?[>..] = second.map { $0 % 7 == 0 ? none : Int($0 % 9) }
+        let x = try! DataFrame([Series("k", a), Series("l", (0..<a.count).map { $0 })])
+        let y = try! DataFrame([Series("k", b), Series("r", (0..<b.count).map { $0 })])
+        var rows: (Int?, Int?)[>..] = []
+        var isMatched = Bool[>..](repeating: false, count: b.count)
+        var (inner, semi) = (0, 0)
+        for l in 0..<a.count {
+            let before = rows.count
+            for r in 0..<b.count {
+                if a[l] != none && a[l] == b[r] {
+                    rows.append((l, r))
+                    isMatched[r] = true
+                    inner += 1
+                }
+            }
+
+            if rows.count == before {
+                rows.append((l, none))
+            } else {
+                semi += 1
+            }
+        }
+
+        let leftCount = rows.count
+        for r in 0..<b.count {
+            if !isMatched[r] {
+                rows.append((none, r))
+            }
+        }
+
+        let full = try! x.joined(with: y, on: [col("k")], kind: .Full)
+        expect(ints(full, "l") == rows.map { $0.0 } && ints(full, "r") == rows.map { $0.1 })
+        let counts = every.map { try! x.joined(with: y, on: [col("k")], kind: $0).rowCount }
+        expect(counts == [inner, leftCount, inner + rows.count - leftCount, rows.count, semi, a.count - semi])
+    }
+}

@@ -1,0 +1,26 @@
+module DataFrame
+
+/// Which rows `DataFrame.joined` makes of those of two frames, the left one
+/// being the one it is called on.
+@derive(Equatable, Hashable, Debug)
+public enum JoinKind: Sendable {
+    /// One for each pair of rows with equal keys.
+    Inner
+
+    /// Those of `Inner`, and each left row that matches none, with nulls for
+    /// the right's columns.
+    Left
+
+    /// Those of `Inner`, and each right row that matches none, with nulls for
+    /// the left's columns.
+    Right
+
+    /// Those of `Inner`, and each row of either side that matches none.
+    Full
+
+    /// Each left row that matches any, once, with the left's columns only.
+    Semi
+
+    /// Each left row that matches none, with the left's columns only.
+    Anti
+}

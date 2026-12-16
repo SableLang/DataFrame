@@ -1,0 +1,17 @@
+module DataFrame
+
+/// Which right row `DataFrame.joinedAsOf` takes for a left one's key.
+@derive(Equatable, Hashable, Debug)
+public enum AsOfDirection: Sendable {
+    /// The one of the greatest key that is not past the left's; the last of
+    /// equal ones.
+    Backward
+
+    /// The one of the least key that is not before the left's; the first of
+    /// equal ones.
+    Forward
+
+    /// The nearer of those two, `Backward`'s where they are as near, as in
+    /// pandas; Polars takes the later.
+    Nearest
+}

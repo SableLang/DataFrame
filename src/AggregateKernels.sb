@@ -242,7 +242,7 @@ fn endRows(_ chunk: ColumnChunk, _ groups: Grouping, isFirst: Bool) -> Int[>..] 
 }
 
 /// The values at the rows, a null for each -1.
-fn picked(_ chunk: ColumnChunk, _ rows: Int[>..]) -> ColumnChunk {
+fn picked(_ chunk: ColumnChunk, _ rows: Int[:]) -> ColumnChunk {
     if rows.allSatisfy({ $0 >= 0 }) {
         return chunk.taking(rows)
     }

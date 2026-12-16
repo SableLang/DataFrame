@@ -1,0 +1,93 @@
+module DataFrame
+
+/// The keys of both sides of a join, worked out and brought to one type for
+/// each pair, so that equal ones are stored alike.
+struct JoinKeys {
+    /// The values of each pair: the left's rows, then the right's.
+    let chunks: ColumnChunk[>..]
+
+    /// The columns each pair is of; none where either is worked out.
+    let columns: (Int, Int)?[>..]
+
+    init(_ left: DataFrame, _ right: DataFrame, _ leftKeys: Expr[:], _ rightKeys: Expr[:]) throws(FrameError) {
+        precondition(leftKeys.count == rightKeys.count, "\(leftKeys.count) keys of the left for \(rightKeys.count) of the right")
+        var chunks: ColumnChunk[>..] = []
+        var columns: (Int, Int)?[>..] = []
+        for at in 0..<leftKeys.count {
+            let (first, second) = (leftKeys[at].node, rightKeys[at].node)
+            let a = try ExprBinder(left.schema).bind(first)
+            let b = try ExprBinder(right.schema).bind(second)
+            guard let type = keyType(a.type, b.type) else {
+                throw .UnsupportedOperation(expression: "\(first.operandText) == \(second.operandText)", types: [a.type, b.type])
+            }
+
+            var parts = try values(of: a, as: type, left).chunks
+            parts.append(contentsOf: try values(of: b, as: type, right).chunks)
+            chunks.append(Column(type, ofChecked: parts).whole)
+            if case .Column(let i) = a.node, case .Column(let j) = b.node {
+                columns.append((i, j))
+            } else {
+                columns.append(none)
+            }
+        }
+
+        self.chunks = chunks
+        self.columns = columns
+    }
+
+    /// A number for each row, the left's and then the right's, the same for
+    /// rows equal in every key; -1 for one that matches nothing, as a null
+    /// does not unless told to. And how many numbers there are.
+    fn ids(matchesNulls: Bool) -> (Int[>..], Int) {
+        let groups = Grouping.by(chunks)
+        var ids = groups.ids
+        if !matchesNulls {
+            for chunk in chunks {
+                if chunk.validity != none {
+                    for row in 0..<ids.count {
+                        if chunk.isNull(at: row) {
+                            ids[row] = -1
+                        }
+                    }
+                }
+            }
+        }
+
+        return (ids, groups.count)
+    }
+}
+
+/// The expression's value, of the type, for each row of the frame.
+private fn values(of bound: BoundExpr, as type: DataType, _ frame: DataFrame) throws(FrameError) -> Column {
+    var own = type
+    if case .Datetime(let unit, _) = type, case .Datetime(_, let zone) = bound.type {
+        own = .Datetime(unit: unit, zone: zone)
+    }
+
+    var column = try ExprEvaluator(frame).evaluate(cast(bound, own))
+    if own != type {
+        // A moment is the same in any zone.
+        column = relabelled(column, type)
+    }
+
+    return bound.isConstant ? column.repeated(frame.rowCount) : column
+}
+
+/// The one type that keys of two types are compared as, by what `==` makes of
+/// them; none where it does not compare them.
+fn keyType(_ a: DataType, _ b: DataType) -> DataType? {
+    if a == b {
+        return a
+    }
+
+    guard let (first, second) = comparedTypes(a, b) else {
+        return none
+    }
+
+    return match (first, second) {
+        case (.Decimal(_, let s), .Decimal(_, let t))          => .Decimal(precision: 38, scale: larger(s, t))
+        case (.Datetime(let u, let zone), .Datetime(let v, _)) => .Datetime(unit: finer(u, v), zone: zone)
+        case (.Duration(let u), .Duration(let v))              => .Duration(unit: finer(u, v))
+        default                                                => first
+    }
+}

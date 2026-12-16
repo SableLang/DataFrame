@@ -1,0 +1,104 @@
+module DataFrame
+
+// Rows of two frames put together by equal keys.
+
+extension DataFrame {
+    /// The rows of this frame, the left, put together with those of another,
+    /// the right, that are equal in every key; `kind` says which are kept.
+    ///
+    /// Keys are expressions over each side, `rightOn` those of the right where
+    /// they differ. They are compared as `==` does it, so their types may
+    /// differ; but every NaN is the same, and a null equals nothing, as in SQL
+    /// and Polars, unless `matchesNulls`, which is how pandas has it.
+    ///
+    /// The result has the left's columns, then the right's, where one whose
+    /// name the left has gets the suffix. A pair of keys that are both columns
+    /// is one column: the left's, or for `.Right` the right's; for `.Full` it
+    /// is in the left's place, with the key of whichever side there is, as in
+    /// pandas, where Polars has both. A key that is worked out is in no column.
+    ///
+    /// Rows are in the order of the left, or of the right for `.Right`, and
+    /// those that match one row in the order of their own side. The right's
+    /// unmatched ones of `.Full` come last.
+    ///
+    /// Throws as `select` does for a key that does not suit its side,
+    /// `FrameError.UnsupportedOperation` for a pair that cannot be compared, and
+    /// `.RepeatedName` where a name is taken even with the suffix. Traps
+    /// without a key, or for more on one side than on the other.
+    ///
+    /// ```sable
+    /// let people = try! DataFrame([Series("name", ["ann", "bob", "cyd"]), Series("team", [2, 1, 9])])
+    /// let teams = try! DataFrame([Series("id", [1, 2, 3]), Series("name", ["red", "blue", "green"])])
+    ///
+    /// let both = try! people.joined(with: teams, on: [col("team")], rightOn: [col("id")])
+    /// assert(both.schema.names == ["name", "team", "name_right"])
+    /// assert(both.columns[2].toArray(of: String.self) == ["blue", "red"])
+    ///
+    /// let all = try! people.joined(with: teams, on: [col("team")], rightOn: [col("id")], kind: .Left)
+    /// assert(all.columns[2].toArray(of: String.self) == ["blue", "red", none])
+    ///
+    /// let lost = try! people.joined(with: teams, on: [col("team")], rightOn: [col("id")], kind: .Anti)
+    /// assert(lost.columns[0].toArray(of: String.self) == ["cyd"])
+    /// ```
+    public fn joined(
+        with other: DataFrame,
+        on keys: Expr[:],
+        rightOn rightKeys: Expr[:]? = none,
+        kind: JoinKind = .Inner,
+        matchesNulls: Bool = false,
+        suffix: String = "_right"
+    ) throws(FrameError) -> DataFrame {
+        precondition(!keys.isEmpty, "a join without a key: crossJoined pairs every row with every other")
+        let pairs = try JoinKeys(self, other, keys, rightKeys ?? keys)
+        let (ids, idCount) = pairs.ids(matchesNulls: matchesNulls)
+        let left = ids[0..<rowCount]
+        let right = ids[rowCount..<ids.count]
+        if kind == .Semi || kind == .Anti {
+            let rows = present(left, in: right, idCount: idCount, kind == .Semi)
+            return DataFrame(columns.map { Series($0.name, gathered($0.column, rows)) }, schema: schema, rowCount: rows.count)
+        }
+
+        let shared = pairs.columns.compactMap { $0 }
+        if kind == .Right {
+            let (rightRows, leftRows) = matched(right, left, idCount: idCount, keepsUnmatched: true)
+            return try besides(self, other, leftRows, rightRows, dropping: shared.map { $0.0 }, [], suffix: suffix)
+        }
+
+        var (leftRows, rightRows) = matched(left, right, idCount: idCount, keepsUnmatched: kind != .Inner)
+        var merged: Dictionary<Int, Column> = [:]
+        if kind == .Full {
+            for row in present(right, in: left, idCount: idCount, false) {
+                leftRows.append(-1)
+                rightRows.append(row)
+            }
+
+            let either = (0..<leftRows.count).map { leftRows[$0] >= 0 ? leftRows[$0] : rowCount + rightRows[$0] }
+            for (at, pair) in pairs.columns.enumerated() {
+                if let pair {
+                    merged[pair.0] = Column(pairs.chunks[at].taking(either))
+                }
+            }
+        }
+
+        return try besides(self, other, leftRows, rightRows, dropping: [], shared.map { $0.1 }, merged: merged, suffix: suffix)
+    }
+
+    /// Every row of this frame with every one of another: all of them with the
+    /// first row of this one, then all with the second, and so on. Names are as
+    /// `joined` makes them, and a name taken even so throws
+    /// `FrameError.RepeatedName`.
+    ///
+    /// ```sable
+    /// let sizes = try! DataFrame([Series("size", ["S", "M"])])
+    /// let colours = try! DataFrame([Series("colour", ["red", "blue"])])
+    /// let all = try! sizes.crossJoined(with: colours)
+    /// assert(all.columns[0].toArray(of: String.self) == ["S", "S", "M", "M"])
+    /// assert(all.columns[1].toArray(of: String.self) == ["red", "blue", "red", "blue"])
+    /// ```
+    public fn crossJoined(with other: DataFrame, suffix: String = "_right") throws(FrameError) -> DataFrame {
+        let count = rowCount * other.rowCount
+        let leftRows = (0..<count).map { $0 / other.rowCount }
+        let rightRows = (0..<count).map { $0 % other.rowCount }
+        return try besides(self, other, leftRows, rightRows, dropping: [], [], suffix: suffix)
+    }
+}

@@ -1,0 +1,88 @@
+module DataFrame
+
+/// Finds the right's rows whose keys are nearest the left's.
+struct AsOfSearch {
+    /// The keys: the left's rows, then the right's.
+    let values: ColumnChunk
+
+    /// What else rows must be equal in to match, as `JoinKeys.ids` has it.
+    let ids: Int[>..]
+    let idCount: Int
+    let leftCount: Int
+
+    /// For each left row the right one of the greatest key not past its own, or
+    /// with `isBackward` false of the least not before it; -1 where there is
+    /// none, or none within the distance.
+    fn rows(isBackward: Bool, within: (any ExprOperand)?) throws(FrameError) -> Int[>..] {
+        // Where keys are equal the right's rows are to be met first, and the
+        // sort keeps the order given.
+        var rows: Int[>..] = []
+        let sides = [0..<leftCount, leftCount..<ids.count]
+        for side in isBackward ? [sides[1], sides[0]] : sides {
+            for row in side {
+                if ids[row] >= 0 && !isMissing(values, at: row) {
+                    rows.append(row)
+                }
+            }
+        }
+
+        let sorted = sortedRows(rows, by: values, isDescending: false)
+        var met = Int[>..](repeating: -1, count: idCount)
+        var found = Int[>..](repeating: -1, count: leftCount)
+        for at in 0..<sorted.count {
+            let row = sorted[isBackward ? at : sorted.count - 1 - at]
+            if row < leftCount {
+                found[row] = met[ids[row]]
+            } else {
+                met[ids[row]] = row - leftCount
+            }
+        }
+
+        guard let within else {
+            return found
+        }
+
+        let frame = try DataFrame([self.keys("left", (0..<leftCount).map { $0 }), self.rightKeys("right", found)])
+        let distance = isBackward ? col("left") - col("right") : col("right") - col("left")
+        let isNear = try frame.select([(distance <= within).renamed("isNear")]).columns[0]
+        return (0..<leftCount).map { isNear.value(at: $0, as: Bool.self) == true ? found[$0] : -1 }
+    }
+
+    /// The nearer of the two right rows for each left one, the first where
+    /// they are as near.
+    fn nearer(_ before: Int[>..], _ after: Int[>..]) throws(FrameError) -> Int[>..] {
+        let left = col("left")
+        let frame = try DataFrame([
+            self.keys("left", (0..<leftCount).map { $0 }),
+            self.rightKeys("before", before),
+            self.rightKeys("after", after),
+        ])
+        let isAfter = when(col("before").isNull, then: col("after").isNotNull, otherwise: col("after") - left < left - col("before"))
+        let takesAfter = try frame.select([isAfter]).columns[0]
+        return (0..<leftCount).map { takesAfter.value(at: $0, as: Bool.self) == true ? after[$0] : before[$0] }
+    }
+
+    fn rightKeys(_ name: String, _ rows: Int[>..]) -> Series {
+        return self.keys(name, rows.map { $0 < 0 ? -1 : $0 + leftCount })
+    }
+
+    /// The keys at the rows. Small integers are widened: the distance between
+    /// two may be past their type.
+    fn keys(_ name: String, _ rows: Int[>..]) -> Series {
+        let taken = Column(picked(values, rows))
+        return Series(name, isSigned(values.type) ? try! castColumn(taken, to: .I64, orNull: false) : taken)
+    }
+}
+
+/// Whether the value is a null or a NaN, which is near nothing.
+private fn isMissing(_ chunk: ColumnChunk, at row: Int) -> Bool {
+    if chunk.isNull(at: row) {
+        return true
+    }
+
+    return match chunk.type {
+        case .F32 => chunk.values(as: F32.self)[row].isNaN
+        case .F64 => chunk.values(as: F64.self)[row].isNaN
+        default   => false
+    }
+}
