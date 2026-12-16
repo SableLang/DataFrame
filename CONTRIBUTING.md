@@ -7,12 +7,28 @@
 | `package.sb` | the manifest: the modules and their tiers |
 | `sable-toolchain` | the toolchain version this repository is built with |
 | `src/lib.sb` | the `DataFrame` module's index: its comment, and no declarations |
-| `src/<Type>.sb` | one file per type, named after it |
-| `tests/<Type>Tests.sb` | one per type, its module `<Type>Tests` |
+| `src/<Folder>/<Type>.sb` | one file per type, named after it |
+| `tests/<Folder>/<Type>Tests.sb` | one per type, its module `<Type>Tests` |
 | `tools/` | the checks CI runs that the toolchain does not have |
 
 **One public type per file, named after it**, and nothing else in it: see
 [AGENTS.md](AGENTS.md).
+
+The folders are the same in `src/` and `tests/`, and only group files: all are of
+the module `DataFrame`.
+
+| Folder | What |
+|---|---|
+| `Types` | `DataType` and its units, `Field`, `Schema` |
+| `Columns` | `Column`, its chunks and builders, the types of elements, casts |
+| `Frames` | `DataFrame`, `Series`, `FrameError`, sorting, and frames put together or turned |
+| `Rows` | frames made of and read as typed rows |
+| `Printing` | frames as tables |
+| `Expressions` | `Expr`, what it is bound to, and the loops that work it out |
+| `Grouping` | `GroupedFrame`, the aggregates, pivot |
+| `Joins` | joins by equal keys and by the nearest |
+| `Windows` | partitions, rolling and cumulative windows, rank |
+| `Time` | parts of dates and times, zones, windows of time |
 
 ## The commands
 
@@ -61,7 +77,8 @@ Everything is in the one module `DataFrame` until a part earns its own.
 3. Add the module to `modules:` in `package.sb` with its tier, `.core` or
    `.extension`. A core module may not import an extension one.
 
-`tests/PackageLayoutTests.sb` checks the listing and the index files.
+`tests/PackageLayoutTests.sb` checks the listing and the index files. A folder
+whose files are of the module `DataFrame` is none of this: just make it.
 
 ## Before opening a pull request
 

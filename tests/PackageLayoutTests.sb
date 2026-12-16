@@ -1,9 +1,10 @@
 module PackageLayoutTests
 
-// The package's layout, as AGENTS.md lays it down: every directory under
-// src/ is a module listed in package.sb with a tier, and holds the index
-// file named after the module's last segment; every listed module has its
-// directory. Run from the repository root, as every test here is.
+// The package's layout, as AGENTS.md lays it down: every file under src/ is of
+// a module listed in package.sb with a tier, and every listed module has its
+// directory with the index file named after its last segment. Other folders
+// only group files of one module. Run from the repository root, as every test
+// here is.
 
 import Sable.IO
 import Sable.Testing
@@ -15,23 +16,22 @@ fn theRootModuleIsListedAndHasItsIndex() throws {
 }
 
 @test
-fn everyModuleDirectoryIsListedAndHasItsIndex() throws {
+fn everyFileIsOfAListedModule() throws {
     let manifest = try File.read("package.sb")
-    for directory in try Directory.list("src") {
-        if !Directory.exists("src/\(directory)") {
-            continue
-        }
-
-        let name = "DataFrame.\(directory)"
-        expect(manifest.contains(".core(\"\(name)\")") || manifest.contains(".extension(\"\(name)\")"), "\(name) is not listed in package.sb")
-        let segments = directory.split(separator: '.')
-        let index = "src/\(directory)/\(segments[segments.count - 1]).sb"
-        expect(File.exists(index), "\(name) has no index file \(index)")
+    var count = 0
+    for try entry in try Directory.glob("src", "**/*.sb") {
+        let path = "\(entry.path)"
+        let line = try File.readLines(path).first(where: { $0.hasPrefix("module ") }) ?? ""
+        let name = String(line.dropFirst("module ".count))
+        expect(manifest.contains(".core(\"\(name)\")") || manifest.contains(".extension(\"\(name)\")"), "\(path): '\(name)' is not listed in package.sb")
+        count += 1
     }
+
+    expect(count > 100, "only \(count) files were found")
 }
 
 @test
-fn everyListedModuleHasItsDirectory() throws {
+fn everyListedModuleHasItsIndex() throws {
     for line in try File.readLines("package.sb") {
         let trimmed = line.trimmed()
         if !trimmed.hasPrefix(".core(\"DataFrame.") && !trimmed.hasPrefix(".extension(\"DataFrame.") {
@@ -40,6 +40,8 @@ fn everyListedModuleHasItsDirectory() throws {
 
         let name = trimmed.split(separator: '"')[1]
         let directory = String(name.dropFirst("DataFrame.".count))
-        expect(Directory.exists("src/\(directory)"), "\(name) is listed but src/\(directory) does not exist")
+        let segments = directory.split(separator: '.')
+        let index = "src/\(directory)/\(segments[segments.count - 1]).sb"
+        expect(File.exists(index), "\(name) is listed but has no index file \(index)")
     }
 }

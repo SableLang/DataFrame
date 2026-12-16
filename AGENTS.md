@@ -35,6 +35,10 @@ is what to hold to while changing things.
   it is used elsewhere it gets its own file.
   `python3 -I tools/check-type-files.py`, run by CI, fails when one is named
   from another file.
+- **Files are in folders by what they are for:** `src/Columns/`, `src/Time/`.
+  Such a folder is no module: its files say `module DataFrame`, and it has no
+  index file. [CONTRIBUTING.md](CONTRIBUTING.md) says what is where. A type's
+  tests are in the folder of the same name in `tests/`.
 - **Each module has an index file,** `src/<Module>/<Module>.sb` (`src/lib.sb`
   for `DataFrame` itself), holding the module's own comment and declaring
   nothing at all.
@@ -67,7 +71,7 @@ sable fmt --check
 
 - `expect`, `require`, `expectThrows`, cases with `@test(arguments:)`,
   fixtures, `forAll`. One test file per type, named `<Type>Tests.sb` in
-  `tests/`, its module `<Type>Tests`. What an extension file adds may have one
+  the type's folder in `tests/`, its module `<Type>Tests`. What an extension file adds may have one
   of its own, named after it: `DataFrame+Rows.sb`, `DataFrameRowsTests.sb`.
 - **No test may depend on the clock, the network or scheduling.** A time or
   memory target is a benchmark, never a test assertion.
