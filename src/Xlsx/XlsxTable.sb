@@ -1,0 +1,220 @@
+module DataFrame
+
+import Sable.Concurrency
+import Sable.Time
+
+/// The table that the pieces of a sheet have, one after another.
+struct XlsxTable {
+    private let pieces: XlsxPiece[>..]
+    private let strings: ColumnChunk
+    private let options: XlsxOptions
+    private let isFrom1904: Bool
+
+    /// Of each piece, the first row of the table that is in it.
+    private var starts: Int[>..] = []
+
+    init(_ pieces: XlsxPiece[>..], _ strings: ColumnChunk, _ options: XlsxOptions, isFrom1904: Bool) {
+        self.pieces = pieces
+        self.strings = strings
+        self.options = options
+        self.isFrom1904 = isFrom1904
+        starts = pieces.map { piece in
+            piece.rows.firstIndex(where: { $0 > options.skippedRows }) ?? piece.rows.count
+        }
+    }
+
+    mutating fn frame() throws(FrameError) -> DataFrame {
+        // Whatever column has a cell in it, also in the header.
+        let width = pieces.reduce(0) { larger($0, $1.columns.count) }
+        var used = (0..<width).filter { self.isUsed($0) }
+        if used.isEmpty {
+            return try DataFrame([])
+        }
+
+        let left = used[0]
+        var names: Dictionary<Int, String> = [:]
+        if options.hasHeader {
+            let first = (0..<pieces.count).first(where: { starts[$0] < pieces[$0].rows.count })!
+            let piece = pieces[first]
+            for column in 0..<piece.columns.count {
+                let own = piece.columns[column]
+                let at = own.first(from: starts[first])
+                if at < own.rows.count && Int(own.rows[at]) == starts[first] {
+                    let name = self.text(piece, own, at)
+                    names[column] = name.isEmpty ? none : name
+                }
+            }
+
+            starts[first] += 1
+            used = used.filter { names[$0] != none || self.isUsed($0) }
+        }
+
+        let (table, degree) = (self, options.degree)
+        let fields = used.map { (names[$0] ?? "column_\($0 - left + 1)", $0) }
+        let types = fields.parallel.withDegree(degree).withGrain(1).map { table.type(of: $0.1) }
+        _ = try Schema((0..<fields.count).map { Field(fields[$0].0, types[$0]) })
+        for name in options.types.map({ $0.0 }).sorted() {
+            if !fields.contains(where: { $0.0 == name }) {
+                throw .UnknownColumn(name: name, known: fields.map { $0.0 })
+            }
+        }
+
+        // Each piece's rows of each column.
+        let places = (0..<fields.count).flatMap { field in
+            (0..<pieces.count).map { (field, $0) }
+        }
+
+        let made = try places.parallel.withDegree(degree).withGrain(1).map { place throws(FrameError) in
+            let (name, column) = fields[place.0]
+            return try table.chunk(name, column, place.1, types[place.0])
+        }
+
+        let series = (0..<fields.count).map { field in
+            let chunks = made[(field * pieces.count)..<((field + 1) * pieces.count)]
+            return Series(fields[field].0, Column(options.types[fields[field].0] ?? types[field], ofChecked: chunks))
+        }
+
+        return try DataFrame(series)
+    }
+
+    private fn isUsed(_ column: Int) -> Bool {
+        return (0..<pieces.count).contains(where: { at in
+            column < pieces[at].columns.count && (pieces[at].columns[column].rows.last.map { Int($0) >= starts[at] } ?? false)
+        })
+    }
+
+    /// The type that holds all of a column's values.
+    private fn type(of column: Int) -> DataType {
+        var kinds: XlsxCellKind[>..] = []
+        var isWhole = true
+        for (at, piece) in pieces.enumerated() where column < piece.columns.count {
+            let own = piece.columns[column]
+            for cell in own.first(from: starts[at])..<own.rows.count {
+                let kind = own.kinds[cell] == .Own ? .Shared : own.kinds[cell]
+                if kind != .Null {
+                    if kinds.last != kind && !kinds.contains(kind) {
+                        kinds.append(kind)
+                    }
+
+                    isWhole = isWhole && isExact(own.values[cell])
+                }
+            }
+        }
+
+        if kinds.count == 2 && kinds.contains(.Date) && kinds.contains(.Datetime) {
+            return .Datetime(unit: .Millisecond, zone: none)
+        }
+
+        if kinds.count != 1 {
+            return .String
+        }
+
+        return match kinds[0] {
+            case .Number           => isWhole ? .I64 : .F64
+            case .Bool             => .Bool
+            case .Date | .Datetime => isWhole && kinds[0] == .Date ? .Date : .Datetime(unit: .Millisecond, zone: none)
+            case .Duration         => .Duration(unit: .Millisecond)
+            default                => .String
+        }
+    }
+
+    /// The values of a column in a piece, as the type that was given for it if one was.
+    private fn chunk(_ name: String, _ column: Int, _ at: Int, _ type: DataType) throws(FrameError) -> ColumnChunk {
+        let piece = pieces[at]
+        let count = piece.rows.count - starts[at]
+        if column >= piece.columns.count {
+            return nulls(of: options.types[name] ?? type, count)
+        }
+
+        let wanted = options.types[name] ?? type
+        let cells = piece.columns[column]
+        // A number is a time as Excel counts it, and not as the cast would; and a fraction
+        // is not cut off.
+        var own = type
+        if wanted != type {
+            if isTime(wanted) && (type == .I64 || type == .F64 || isTime(type)) {
+                own = match wanted {
+                    case .Duration(_) => .Duration(unit: .Millisecond)
+                    default           => .Datetime(unit: .Millisecond, zone: none)
+                }
+            } else if type == .F64 && isInteger(wanted) {
+                own = .String
+            }
+
+            if !canCast(own, to: wanted) {
+                throw .UnsupportedOperation(expression: "\(Expr(.Reference(name: name))) of a sheet as \(wanted)", types: [type])
+            }
+        }
+
+        do {
+            return try castChunk(CastSource { chunk: self.read(piece, cells, starts[at], own), row: 0, type: wanted, orNull: options.invalidAsNull })
+        } catch {
+            let before = (0..<at).reduce(0) { $0 + pieces[$1].rows.count - starts[$1] }
+            let cell = cellName(piece.rows[starts[at] + error.row], column)
+            throw .InvalidValue(name: name, row: before + error.row, reason: "\(error.reason), in cell \(cell)")
+        }
+    }
+
+    /// The cells from a row on, as a type that holds them.
+    private fn read(_ piece: XlsxPiece, _ cells: XlsxColumn, _ start: Int, _ type: DataType) -> ColumnChunk {
+        let count = piece.rows.count - start
+        let first = cells.first(from: start)
+        // Which cell each row has.
+        var places = Int[>..](repeating: -1, count: count)
+        var nullCount = count
+        for cell in first..<cells.rows.count where cells.kinds[cell] != .Null {
+            places[Int(cells.rows[cell]) - start] = cell
+            nullCount -= 1
+        }
+
+        if type == .String {
+            let kinds = cells.kinds[first...]
+            for (kind, texts) in [(XlsxCellKind.Shared, strings), (.Own, piece.texts)] {
+                if kinds.allSatisfy({ $0 == kind || $0 == .Null }) {
+                    return picked(texts, places.map { $0 < 0 ? -1 : Int(cells.values[$0]) })
+                }
+            }
+
+            var builder = ColumnBuilder(.String)
+            for place in places {
+                builder.append(place < 0 ? none : self.text(piece, cells, place))
+            }
+
+            return builder.finish()
+        }
+
+        let validity = nullCount == 0 ? none : packed(count) { places[$0] >= 0 }
+        fn made<T: FixedWidthElement>(_ zero: T, _ value: (F64) -> T) -> ColumnChunk {
+            return numbers(type, places.map { $0 < 0 ? zero : value(cells.values[$0]) }, validity)
+        }
+
+        return match type {
+            case .Bool           => bools(packed(count) { places[$0] >= 0 && cells.values[places[$0]] != 0 }, validity)
+            case .I64            => made(0 as I64) { I64(Int($0)) }
+            case .F64            => made(0 as F64) { $0 }
+            case .Date           => made(0 as I32) { I32(floorQuotient(Int(moment($0, isFrom1904)), perDay).0) }
+            case .Datetime(_, _) => made(0 as I64) { moment($0, isFrom1904) }
+            default              => made(0 as I64) { milliseconds($0) }
+        }
+    }
+
+    /// What a cell has, as text: for a name, and among texts.
+    private fn text(_ piece: XlsxPiece, _ cells: XlsxColumn, _ at: Int) -> String {
+        let value = cells.values[at]
+        fn time(_ type: DataType, _ count: I64) -> String => valueText(Column(numbers(type, [count], none)), at: 0)
+
+        return match cells.kinds[at] {
+            case .Null                      => ""
+            case .Number                    => isExact(value) ? "\(Int(value))" : "\(value)"
+            case .Shared                    => .load(from: strings, at: Int(value))
+            case .Own                       => .load(from: piece.texts, at: Int(value))
+            case .Bool                      => value == 0 ? "false" : "true"
+            case .Date where isExact(value) => Date.fromDaysSinceEpoch(Int(floorQuotient(moment(value, isFrom1904), I64(perDay)).0)).toString()
+            case .Date | .Datetime          => time(.Datetime(unit: .Millisecond, zone: none), moment(value, isFrom1904))
+            case .Duration                  => time(.Duration(unit: .Millisecond), milliseconds(value))
+        }
+    }
+}
+
+/// Whether it is an integer that no other is taken for.
+private fn isExact(_ value: F64) -> Bool => value.abs() <= 9_007_199_254_740_992 && value == value.floor()

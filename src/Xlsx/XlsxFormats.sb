@@ -1,0 +1,110 @@
+module DataFrame
+
+import Sable.Serialize.Xml
+
+/// What numbers are, by the style of their cells: only the format that a style shows
+/// them in says that one is a time.
+struct XlsxFormats {
+    private var kinds: XlsxCellKind[>..] = []
+
+    /// None where a workbook has no styles.
+    init(_ bytes: U8[>..]?) throws(XlsxFailure) {
+        guard let bytes else {
+            return
+        }
+
+        var formats: Dictionary<Int, String> = [:]
+        var isInCells = false
+        var found: XlsxCellKind[>..] = []
+        try eachElement(bytes, "its styles") { reader, name, isStart in
+            match name {
+                case "cellXfs" => isInCells = isStart
+                case "numFmt" where isStart => {
+                    // Those of a style that a condition gives are no cell's.
+                    if let number = reader.number("numFmtId"), let code = reader.attribute("formatCode"), formats[number] == none {
+                        formats[number] = code
+                    }
+                }
+                case "xf" where isStart && isInCells => {
+                    let number = reader.number("numFmtId") ?? 0
+                    found.append(formats[number].map { xlsxKind(of: $0) } ?? xlsxKind(builtIn: number))
+                }
+                default => { }
+            }
+        }
+
+        kinds = found
+    }
+
+    /// What a number in a cell of the style is.
+    fn kind(_ style: Int) -> XlsxCellKind => style >= 0 && style < kinds.count ? kinds[style] : .Number
+}
+
+/// What the formats are that a workbook has without saying what they are. Some are only
+/// so in East Asia, where they are dates too, and elsewhere no one has them.
+private fn xlsxKind(builtIn number: Int) -> XlsxCellKind {
+    return match number {
+        case 14 | 15 | 16 | 17 | 27 | 28 | 29 | 30 | 31 | 36 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 58 => .Date
+        case 18 | 19 | 20 | 21 | 32 | 33 | 34 | 35 | 45 | 46 | 47                                         => .Duration
+        case 22                                                                                           => .Datetime
+        default                                                                                           => .Number
+    }
+}
+
+/// What a format shows, by the letters in it that stand for parts of a time.
+fn xlsxKind(of code: String) -> XlsxCellKind {
+    let bytes = code.utf8.toArray().map { $0 >= 0x41 && $0 <= 0x5A ? $0 + 32 : $0 }
+    var (hasDay, hasTime, hasMonth) = (false, false, false)
+    var at = 0
+    while at < bytes.count {
+        let byte = bytes[at]
+        at += 1
+        match byte {
+            // The first part is for what is not less than 0; the others show it alike.
+            case 0x3B => break
+            // A text, and one character that is shown as it is, or as wide, or over again.
+            case 0x22 => {
+                while at < bytes.count && bytes[at] != 0x22 {
+                    at += 1
+                }
+
+                at += 1
+            }
+            case 0x5C | 0x5F | 0x2A => at += 1
+            case 0x5B => {
+                // A colour, a condition or a language, or hours and so on past a day's.
+                let start = at
+                while at < bytes.count && bytes[at] != 0x5D {
+                    at += 1
+                }
+
+                let inside = bytes[start..<smaller(at, bytes.count)]
+                let first = inside.first ?? 0
+                if (first == 0x68 || first == 0x6D || first == 0x73) && inside.allSatisfy({ $0 == first }) {
+                    return .Duration
+                }
+
+                at += 1
+            }
+            case 0x61 => {
+                // AM/PM and A/P, whose M is no month.
+                for mark in ["m/pm", "/p"] where bytes[at...].starts(with: mark.utf8) {
+                    at += mark.utf8Count
+                    hasTime = true
+                    break
+                }
+            }
+            case 0x79 | 0x64 => hasDay = true
+            case 0x68 | 0x73 => hasTime = true
+            case 0x6D        => hasMonth = true
+            default          => { }
+        }
+    }
+
+    // An M by an hour or a second is of minutes.
+    if hasDay {
+        return hasTime ? .Datetime : .Date
+    }
+
+    return hasTime ? .Duration : hasMonth ? .Date : .Number
+}

@@ -19,9 +19,8 @@ and windows of time, text, what cleans data of nulls and duplicates, and
 statistics. Columns may hold Lists and Structs, one in the other too. All of it
 runs lazily as well: a `LazyFrame` makes the whole query one with less work
 before it runs, and runs it in parallel, some rows at a time. CSV, JSON, JSON
-Lines, Parquet and Arrow are read and written. CSV, Parquet and Arrow are read
-lazily too, where a file may be larger than memory. Files of other kinds, and what comes
-after, are not there yet.
+Lines, Parquet, Arrow and xlsx are read and written. CSV, Parquet and Arrow are read
+lazily too, where a file may be larger than memory. What comes after is not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -522,6 +521,47 @@ have, and other values in one are as if they were not. A column of nothing but n
 I32. Files with the greatest byte first and the first version of Feather are not read,
 nor are Decimals of more than 38 digits. What is written has texts, bytes and Lists with
 offsets of 64 bits, which pyarrow calls the large ones.
+
+## Excel
+
+```sable
+import DataFrame
+import Sable.IO
+import Sable.Time
+
+let sales = try! DataFrame([
+    Series("shop", ["a", "b"]),
+    Series("price", [1.5, 4]),
+    Series("day", [Date.of(year: 2026, month: 12, day: 17), none]),
+])
+try! sales.writeXlsx(to: "sales.xlsx")
+assert(try! DataFrame.xlsxSheetNames("sales.xlsx") == ["Sheet1"])
+
+var options = XlsxOptions()
+options.sheet = .Named("Sheet1")
+options.types = ["price": .Decimal(precision: 10, scale: 2)]
+let read = try! DataFrame.readXlsx("sales.xlsx", options)
+assert(read.schema.type(of: "day") == .Date)
+try! File.remove("sales.xlsx")
+```
+
+`readXlsx` reads a sheet of a workbook, by its name or its place, as a frame: the part of it
+that has anything in it, with the names in the first such row. `skippedRows` passes over
+a title. A column's type is what all of its cells are, not the first of them. Numbers
+are I64, or F64 where any has a fraction. Which numbers are times only their format
+says: those shown as days are Dates, with a time Datetimes, and as a time alone
+Durations. Both ways that Excel counts days, from 1900 and from 1904, are known. An error
+is a null, and a formula the value it had when the file was saved.
+
+It differs from others so: a column of several kinds is String, where Polars looks at
+some rows only unless it is told otherwise; a time alone is a Duration also where it is a
+day or more, which Polars and openpyxl take for a moment in 1900 or after, as `types` may
+too; and columns without a name are `column_2` and so on, by their places.
+
+`writeXlsx` writes one sheet, its header in bold and its times in formats that show them.
+What a sheet would change without a word is an error: integers and Decimals past 2^53,
+days before 1900, and texts that are too long. Old `.xls` files, `.xlsb` and those with a
+password are not read, and there is no lazy scan: a sheet can only be read whole.
 
 ## Lists and Structs
 

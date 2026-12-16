@@ -1,0 +1,202 @@
+module DataFrame
+
+import Sable.Concurrency
+import Sable.IO
+import Sable.IO.Archives
+import Sable.Text
+import Sable.Time
+
+/// A frame being written as a workbook of one sheet, some rows at a time.
+struct XlsxWriting: FrameWriting {
+    private let frame: DataFrame
+    private let options: XlsxWriteOptions
+    private let writer: ZipWriter<MemoryStream> = ZipWriter(MemoryStream())
+    private var rows: RowParts
+    private var isBegun: Bool = false
+    private var isDone: Bool = false
+
+    init(_ frame: DataFrame, _ options: XlsxWriteOptions) throws(FrameError) {
+        let name = options.sheetName
+        let isName = !name.isEmpty
+            && utf16Count(name) <= 31
+            && !name.hasPrefix("'")
+            && !name.hasSuffix("'")
+            && !name.contains(where: { "[]:*?/\\".contains($0) })
+        precondition(isName, "a sheet cannot be called \(quoted(name))")
+        let header = options.hasHeader ? 1 : 0
+        if frame.rowCount + header > sheetRows || frame.columnCount > sheetColumns {
+            throw .UnsupportedOperation(
+                expression: "\(frame.rowCount) rows and \(frame.columnCount) columns in a sheet, which has \(sheetRows) and \(sheetColumns)",
+                types: []
+            )
+        }
+
+        // A sheet has no zones: the clocks of one are written.
+        var own = frame
+        for series in frame.columns {
+            match series.type {
+                case .Binary | .List(_) | .Struct(_) =>
+                    throw .UnsupportedOperation(expression: "\(Expr(.Reference(name: series.name))) as xlsx", types: [series.type])
+                case .Datetime(_, .Some(_)) => own = try own.withColumns([Expr(.Reference(name: series.name)).local().renamed(series.name)])
+                default                     => { }
+            }
+        }
+
+        self.frame = own
+        self.options = options
+        rows = RowParts(frame.columns.isEmpty ? 0 : frame.rowCount)
+    }
+
+    mutating fn next() throws(FrameError) -> U8[>..][>..] {
+        if isDone {
+            return []
+        }
+
+        if !isBegun {
+            isBegun = true
+            for (name, text) in parts(options.sheetName) {
+                self.add(name, text)
+            }
+
+            try! writer.begin("xl/worksheets/sheet1.xml", options: entryOptions())
+            self.write(self.head().utf8.toArray())
+        }
+
+        let ranges = rows.next()
+        let (frame, header) = (frame, options.hasHeader ? 1 : 0)
+        let made = try ranges.parallel.withGrain(1).map { range throws(FrameError) in try written(frame, range, header) }
+        for part in made {
+            self.write(part)
+        }
+
+        if ranges.isEmpty {
+            isDone = true
+            self.write("</sheetData></worksheet>".utf8.toArray())
+            // In memory nothing fails.
+            try! writer.end()
+            try! writer.finish()
+        }
+
+        let bytes = writer.inner.bytes
+        writer.inner = MemoryStream()
+        // None would be the end.
+        return bytes.isEmpty ? [[]] : [bytes]
+    }
+
+    private fn add(_ name: String, _ text: String) {
+        try! writer.add(name, text.utf8.toArray(), options: entryOptions())
+    }
+
+    private fn write(_ bytes: U8[>..]) {
+        try! writer.write(bytes)
+    }
+
+    /// What is before the rows, and the one of names.
+    private fn head() -> String {
+        var text = "\(declaration)<worksheet xmlns=\"\(mainSpace)\">"
+        if options.hasHeader && !frame.columns.isEmpty {
+            text += "<sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews>"
+        }
+
+        // Where it is too narrow, Excel shows no time at all.
+        var widths = ""
+        for (at, series) in frame.columns.enumerated() {
+            let width: Int? = match series.type {
+                case .Date           => 11
+                case .Datetime(_, _) => 23
+                case .Duration(_)    => 18
+                default              => none
+            }
+
+            if let width {
+                widths += "<col min=\"\(at + 1)\" max=\"\(at + 1)\" width=\"\(width)\" customWidth=\"1\"/>"
+            }
+        }
+
+        text += widths.isEmpty ? "<sheetData>" : "<cols>\(widths)</cols><sheetData>"
+        if options.hasHeader && !frame.columns.isEmpty {
+            var row = ByteBuffer(endian: .Little)
+            row.write(bytes: "<row r=\"1\">".utf8.toArray())
+            for (at, series) in frame.columns.enumerated() {
+                writeText(&row, series.name, " s=\"1\"", cellName(1, at))
+            }
+
+            text += try! String.fromUtf8(row.takeBytes()) + "</row>"
+        }
+
+        return text
+    }
+}
+
+/// Some rows as XML.
+private fn written(_ frame: DataFrame, _ rows: Range<Int>, _ header: Int) throws(FrameError) -> U8[>..] {
+    var cells: XlsxCells[>..] = []
+    for (at, series) in frame.columns.enumerated() {
+        do {
+            cells.append(try XlsxCells(series.column.sliced(rows).whole, at))
+        } catch {
+            throw .InvalidValue(name: series.name, row: rows.lowerBound + error.row, reason: error.reason)
+        }
+    }
+
+    var made = ByteBuffer(endian: .Little)
+    for row in 0..<rows.count {
+        let number = "\(rows.lowerBound + row + 1 + header)"
+        made.writeUtf8("<row r=\"")
+        made.writeUtf8(number)
+        made.writeUtf8("\">")
+        for cell in cells {
+            cell.write(&made, row, number)
+        }
+
+        made.writeUtf8("</row>")
+    }
+
+    return made.takeBytes()
+}
+
+/// When it was written is not said, so that the same frame makes the same bytes.
+private fn entryOptions() -> ZipOptions {
+    var options = ZipOptions()
+    options.level = 1
+    options.modified = UtcDateTime.of(year: 1980, month: 1, day: 1, hour: 0, minute: 0, second: 0)
+    return options
+}
+
+/// All parts but the sheet.
+private fn parts(_ sheet: String) -> (String, String)[>..] {
+    let package = "http://schemas.openxmlformats.org/package/2006"
+    let office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    let types = "application/vnd.openxmlformats-officedocument.spreadsheetml"
+    var name = ByteBuffer(endian: .Little)
+    writeEscaped(&name, sheet, isAttribute: true)
+    let sheetName = try! String.fromUtf8(name.takeBytes())
+    let formats = ["yyyy\\-mm\\-dd", "yyyy\\-mm\\-dd\\ hh:mm:ss", "yyyy\\-mm\\-dd\\ hh:mm:ss.000", "[h]:mm:ss", "[h]:mm:ss.000"]
+    let numbers = (0..<formats.count).map { "<numFmt numFmtId=\"\(164 + $0)\" formatCode=\"\(formats[$0])\"/>" }.joined("")
+    let styles = (0..<formats.count).map { "<xf numFmtId=\"\(164 + $0)\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>" }.joined("")
+    return [
+        (
+            "[Content_Types].xml",
+            "\(declaration)<Types xmlns=\"\(package)/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"\(types).sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"\(types).worksheet+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"\(types).styles+xml\"/></Types>"
+        ),
+        (
+            "_rels/.rels",
+            "\(declaration)<Relationships xmlns=\"\(package)/relationships\"><Relationship Id=\"rId1\" Type=\"\(office)/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
+        ),
+        (
+            "xl/workbook.xml",
+            "\(declaration)<workbook xmlns=\"\(mainSpace)\" xmlns:r=\"\(office)\"><sheets><sheet name=\"\(sheetName)\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            "\(declaration)<Relationships xmlns=\"\(package)/relationships\"><Relationship Id=\"rId1\" Type=\"\(office)/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"\(office)/styles\" Target=\"styles.xml\"/></Relationships>"
+        ),
+        (
+            "xl/styles.xml",
+            "\(declaration)<styleSheet xmlns=\"\(mainSpace)\"><numFmts count=\"\(formats.count)\">\(numbers)</numFmts><fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"\(formats.count + 2)\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/><xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\"/>\(styles)</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>"
+        ),
+    ]
+}
+
+private let declaration: String = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+private let mainSpace: String = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"

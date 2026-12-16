@@ -1,0 +1,187 @@
+module DataFrame
+
+/// Some values of a column as the cells of a sheet.
+struct XlsxCells {
+    private let chunk: ColumnChunk
+
+    /// The letters of the column.
+    private let name: String
+
+    /// What each number or time is written as, and in which style; none for texts.
+    private var numbers: (String, Int)?[>..] = []
+
+    /// Throws for the first value that a sheet cannot hold.
+    init(_ chunk: ColumnChunk, _ column: Int) throws(RowFailure) {
+        self.chunk = chunk
+        name = columnName(column)
+        if isText(chunk.type) {
+            for row in 0..<chunk.count where !chunk.isNull(at: row) {
+                let text = String.load(from: chunk, at: row)
+                if text.utf8Count > mostUnits && utf16Count(text) > mostUnits {
+                    throw RowFailure { row: row, reason: "a text of \(utf16Count(text)) characters, and a cell holds \(mostUnits)" }
+                }
+            }
+
+            return
+        }
+
+        if chunk.type == .Bool {
+            return
+        }
+
+        numbers.reserveCapacity(chunk.count)
+        for row in 0..<chunk.count {
+            numbers.append(chunk.isNull(at: row) ? none : try xlsxNumber(chunk, row))
+        }
+    }
+
+    fn write(_ made: inout ByteBuffer, _ row: Int, _ number: String) {
+        if chunk.isNull(at: row) {
+            return
+        }
+
+        if isText(chunk.type) {
+            writeText(&made, .load(from: chunk, at: row), "", name + number)
+            return
+        }
+
+        made.writeUtf8("<c r=\"")
+        made.writeUtf8(name)
+        made.writeUtf8(number)
+        if chunk.type == .Bool {
+            made.writeUtf8(chunk.bits[row] ? "\" t=\"b\"><v>1</v></c>" : "\" t=\"b\"><v>0</v></c>")
+            return
+        }
+
+        let (text, style) = numbers[row]!
+        // No number that a sheet has: an error, as a formula would give.
+        if text.isEmpty {
+            made.writeUtf8("\" t=\"e\"><v>#NUM!</v></c>")
+            return
+        }
+
+        made.writeUtf8(match style {
+            case 0  => "\"><v>"
+            case 2  => "\" s=\"2\"><v>"
+            case 3  => "\" s=\"3\"><v>"
+            case 4  => "\" s=\"4\"><v>"
+            case 5  => "\" s=\"5\"><v>"
+            default => "\" s=\"6\"><v>"
+        })
+
+        made.writeUtf8(text)
+        made.writeUtf8("</v></c>")
+    }
+}
+
+/// How long Excel takes a text to be.
+fn utf16Count(_ text: String) -> Int => text.utf16.reduce(0) { count, _ in count + 1 }
+
+/// The most that a cell holds of them.
+let mostUnits: Int = 32_767
+
+/// A cell of a text.
+fn writeText(_ made: inout ByteBuffer, _ text: String, _ style: String, _ cell: String) {
+    made.writeUtf8("<c r=\"")
+    made.writeUtf8(cell)
+    made.writeUtf8("\"")
+    made.writeUtf8(style)
+    made.writeUtf8(" t=\"inlineStr\"><is><t xml:space=\"preserve\">")
+    writeEscaped(&made, text, isAttribute: false)
+    made.writeUtf8("</t></is></c>")
+}
+
+/// A text as XML has it, and as Excel means it: see `unescaped`.
+fn writeEscaped(_ made: inout ByteBuffer, _ text: String, isAttribute: Bool) {
+    let bytes = text.utf8.toArray()
+    for (at, byte) in bytes.enumerated() {
+        match byte {
+            case 0x26                                         => made.writeUtf8("&amp;")
+            case 0x3C                                         => made.writeUtf8("&lt;")
+            case 0x3E                                         => made.writeUtf8("&gt;")
+            case 0x22 where isAttribute                       => made.writeUtf8("&quot;")
+            case 0x5F where escapedUnit(bytes[at...]) != none => made.writeUtf8("_x005F_")
+            case 0x00...0x08 | 0x0B...0x1F => {
+                let digits = "0123456789ABCDEF".utf8.toArray()
+                made.writeUtf8("_x00")
+                made.writeU8(digits[Int(byte >> 4)])
+                made.writeU8(digits[Int(byte & 15)])
+                made.writeUtf8("_")
+            }
+            default => made.writeU8(byte)
+        }
+    }
+}
+
+/// A number or a time as a cell has it, empty for a float that is none; and its style.
+private fn xlsxNumber(_ chunk: ColumnChunk, _ row: Int) throws(RowFailure) -> (String, Int) {
+    fn integer<T: FixedWidthElement & FixedWidthInteger>(_ type: T.Type) throws(RowFailure) -> (String, Int) {
+        let value = chunk.values(as: T.self)[row]
+        guard let own = I64.exactly(value), own >= -mostExact, own <= mostExact else {
+            throw RowFailure { row: row, reason: "\(value) has more digits than a sheet keeps: cast it to String" }
+        }
+
+        return ("\(own)", 0)
+    }
+
+    fn time(_ milliseconds: I64, _ style: Int) throws(RowFailure) -> (String, Int) {
+        let day = Int(floorQuotient(milliseconds, I64(perDay)).0)
+        let rest = Int(milliseconds) - day * perDay
+        let made = style == 5 ? F64(milliseconds) / F64(perDay) : serial(day, rest)
+        if style != 5 && (made < 1 || made >= 2_958_466) {
+            throw RowFailure { row: row, reason: "'\(valueText(Column(chunk), at: row))' is not between 1900 and 9999, which a sheet has" }
+        }
+
+        return (isWhole(made) ? "\(Int(made))" : "\(made)", style == 2 || rest % 1000 == 0 ? style : style + 1)
+    }
+
+    match chunk.type {
+        case .I8  => return try integer(I8.self)
+        case .I16 => return try integer(I16.self)
+        case .I32 => return try integer(I32.self)
+        case .I64 => return try integer(I64.self)
+        case .U8  => return try integer(U8.self)
+        case .U16 => return try integer(U16.self)
+        case .U32 => return try integer(U32.self)
+        case .U64 => return try integer(U64.self)
+        case .F32 => {
+            let value = chunk.values(as: F32.self)[row]
+            return (value.isFinite ? "\(value)" : "", 0)
+        }
+        case .F64 => {
+            let value = chunk.values(as: F64.self)[row]
+            return (value.isFinite ? "\(value)" : "", 0)
+        }
+        case .Decimal(_, let scale) => {
+            let value = chunk.values(as: I128.self)[row]
+            if value.magnitude > 1 << 53 {
+                throw RowFailure { row: row, reason: "\(decimalText(value, scale: scale, places: scale)) has more digits than a sheet keeps: cast it to String" }
+            }
+
+            return (decimalText(value, scale: scale, places: scale), 0)
+        }
+        case .Date                  => return try time(I64(chunk.values(as: I32.self)[row]) * I64(perDay), 2)
+        case .Datetime(let unit, _) => return try time(try inMilliseconds(chunk, row, unit), 3)
+        case .Duration(let unit)    => return try time(try inMilliseconds(chunk, row, unit), 5)
+        default                     => preconditionFailure("no number is \(chunk.type)")
+    }
+}
+
+/// A count of the unit in milliseconds, past which a sheet does not go.
+private fn inMilliseconds(_ chunk: ColumnChunk, _ row: Int, _ unit: TimeUnit) throws(RowFailure) -> I64 {
+    let count = chunk.values(as: I64.self)[row]
+    if unit.perSecond > 1000 {
+        return floorQuotient(count, I64(unit.perSecond / 1000)).0
+    }
+
+    guard let made = count.checkedMul(I64(1000 / unit.perSecond)) else {
+        throw RowFailure { row: row, reason: "\(count)\(unit.symbol) is longer than a sheet has" }
+    }
+
+    return made
+}
+
+private fn isWhole(_ value: F64) -> Bool => value == value.floor()
+
+/// The greatest integer up to which a float has every one.
+private let mostExact: I64 = 1 << 53

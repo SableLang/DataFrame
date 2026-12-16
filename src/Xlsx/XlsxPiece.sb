@@ -1,0 +1,211 @@
+module DataFrame
+
+import Sable.Serialize.Xml
+import Sable.Time
+
+/// Some rows of a sheet, as their cells have them.
+struct XlsxPiece {
+    /// The number of each row that has a cell with something in it. Where the first of
+    /// them have none, they are counted from the piece's first.
+    private(set) var rows: Int[>..] = []
+
+    /// Whether any row says its number.
+    private let isNumbered: Bool
+
+    /// How many of those have to be moved by how many rows are before the piece.
+    private var unnumbered: Int = 0
+
+    /// The number of its last row, with something in it or not.
+    private(set) var last: Int = 0
+    private(set) var columns: XlsxColumn[>..] = []
+
+    /// The texts that no other cell shares.
+    private(set) var texts: ColumnChunk
+
+    init(_ bytes: U8[>..], _ formats: XlsxFormats, _ strings: ColumnChunk, _ options: XlsxOptions, isFrom1904: Bool) throws(XlsxFailure) {
+        var builder = ColumnBuilder(.String)
+        let nullTexts = options.nullTexts
+        let sharedNulls = nullTexts.isEmpty ? [] : (0..<strings.count).filter { nullTexts.contains(.load(from: strings, at: $0)) }.map { F64($0) }
+        var hasNumber = false
+        var row = 0
+        var ownLast = 0
+        var withoutNumber = 0
+        var ownRows: Int[>..] = []
+        var ownColumns: XlsxColumn[>..] = []
+        var column = -1
+        // Of the cell.
+        var (type, style) = ("n", 0)
+        var text: String? = none
+        try eachElement(bytes, "the sheet") { reader, element, isStart in
+            match (element, isStart) {
+                case ("row", true) => {
+                    if let number = reader.number("r") {
+                        hasNumber = true
+                        row = number
+                    } else {
+                        row += 1
+                    }
+
+                    if row <= ownLast || row > sheetRows {
+                        throw XlsxFailure { reason: "the sheet has row \(row) after row \(ownLast)" }
+                    }
+
+                    ownLast = row
+                    column = -1
+                }
+                case ("c", true) => {
+                    column += 1
+                    if let name = reader.attribute("r") {
+                        column = try place(column: name)
+                    }
+
+                    if column >= sheetColumns || row == 0 {
+                        throw XlsxFailure { reason: "the sheet has a cell in no row, or past column XFD" }
+                    }
+
+                    type = reader.attribute("t") ?? "n"
+                    style = reader.number("s") ?? 0
+                    text = none
+                }
+                case ("v", true) => text = try elementText(reader, "the sheet")
+                case ("t", true) => text = (text ?? "") + try elementText(reader, "the sheet")
+                case ("rPh", true) => {
+                    let before = text
+                    _ = try elementText(reader, "the sheet")
+                    text = before
+                }
+                case ("c", false) => {
+                    guard let own = text else {
+                        return
+                    }
+
+                    var (kind, value): (XlsxCellKind, F64) = (.Null, 0)
+                    match type {
+                        case "s" => {
+                            guard let at = try? Int.parse(own), at >= 0, at < strings.count else {
+                                throw XlsxFailure { reason: "\(cellName(row, column)) is text \(own) of \(strings.count)" }
+                            }
+
+                            (kind, value) = (.Shared, F64(at))
+                            if sharedNulls.contains(value) {
+                                kind = .Null
+                            }
+                        }
+                        case "str" | "inlineStr" => {
+                            let made = unescaped(own)
+                            if !nullTexts.contains(made) {
+                                (kind, value) = (.Own, F64(builder.count))
+                                builder.append(made)
+                            }
+                        }
+                        case "b" => (kind, value) = (.Bool, own == "1" || own == "true" ? 1 : 0)
+                        case "e" => { }
+                        case "d" => (kind, value) = try day(own, row, column, isFrom1904)
+                        default => {
+                            // Some programs write one without a value so.
+                            if own.isEmpty {
+                                return
+                            }
+
+                            guard let number = try? F64.parse(own.trimmed()), number.isFinite else {
+                                throw XlsxFailure { reason: "\(cellName(row, column)) is a number, and has \(quoted(own))" }
+                            }
+
+                            (kind, value) = (formats.kind(style), number)
+                            // Excel shows no time for these.
+                            if kind == .Duration ? number.abs() > 1e9 : kind != .Number && (number < 0 || number >= 2_958_466) {
+                                kind = .Number
+                            }
+                        }
+                    }
+
+                    if ownRows.last != row {
+                        ownRows.append(row)
+                        withoutNumber += hasNumber ? 0 : 1
+                    }
+
+                    while ownColumns.count <= column {
+                        ownColumns.append(XlsxColumn())
+                    }
+
+                    ownColumns[column].add(ownRows.count - 1, kind, value)
+                }
+                default => { }
+            }
+        }
+
+        texts = builder.finish()
+        rows = ownRows
+        columns = ownColumns
+        last = ownLast
+        unnumbered = withoutNumber
+        isNumbered = hasNumber
+    }
+
+    /// Gives the first rows their numbers in the sheet, where they had none.
+    mutating fn move(by before: Int) {
+        for at in 0..<unnumbered {
+            rows[at] += before
+        }
+
+        if !isNumbered {
+            last += before
+        }
+    }
+}
+
+/// A cell as Excel names it.
+fn cellName(_ row: Int, _ column: Int) -> String => "\(columnName(column))\(row)"
+
+/// The letters of a column, from 0.
+fn columnName(_ column: Int) -> String {
+    var name = ""
+    var left = column + 1
+    while left > 0 {
+        name = "\("ABCDEFGHIJKLMNOPQRSTUVWXYZ".utf8.toArray()[(left - 1) % 26] as Char)" + name
+        left = (left - 1) / 26
+    }
+
+    return name
+}
+
+/// The column of a cell by its name.
+private fn place(column name: String) throws(XlsxFailure) -> Int {
+    var made = 0
+    for byte in name.utf8 {
+        let letter = byte & 0xDF
+        if letter < 0x41 || letter > 0x5A || made > sheetColumns {
+            break
+        }
+
+        made = made * 26 + Int(letter - 0x40)
+    }
+
+    if made == 0 {
+        throw XlsxFailure { reason: "the sheet has a cell \(quoted(name))" }
+    }
+
+    return made - 1
+}
+
+/// A time that is written as ISO 8601 has it, in the days that Excel counts.
+private fn day(_ text: String, _ row: Int, _ column: Int, _ isFrom1904: Bool) throws(XlsxFailure) -> (XlsxCellKind, F64) {
+    let own = text.replacing("Z", with: "")
+    if let date = try? Date.parse(own) {
+        return (.Date, serial(date.daysSinceEpoch, 0, isFrom1904))
+    }
+
+    if let moment = try? LocalDateTime.parse(own) {
+        return (.Datetime, serial(moment.date.daysSinceEpoch, moment.time.nanosecondOfDay / 1_000_000, isFrom1904))
+    }
+
+    if let time = try? TimeOfDay.parse(own) {
+        return (.Duration, F64(time.nanosecondOfDay / 1_000_000) / F64(perDay))
+    }
+
+    throw XlsxFailure { reason: "\(cellName(row, column)) is a date, and has \(quoted(text))" }
+}
+
+/// What a sheet has at most.
+let sheetRows: Int = 1_048_576
+let sheetColumns: Int = 16_384

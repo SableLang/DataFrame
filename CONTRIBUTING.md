@@ -36,6 +36,7 @@ the module `DataFrame`.
 | `Json` | JSON and JSON Lines read and written, their columns and types inferred |
 | `Parquet` | Parquet read, scanned and written: its metadata, pages and encodings, and the row groups left out |
 | `Arrow` | Arrow's files and streams read, scanned and written, its schemas also where its libraries keep them in files of other formats, and what is needed of FlatBuffers for them |
+| `Xlsx` | sheets of Excel's workbooks read and written: their parts, cells, texts, and the formats that make a number a time |
 | `Files` | what the formats share: where bytes come from, and how a frame is written a part at a time |
 | `Cleaning` | nulls filled and dropped, duplicates, value counts |
 | `Text` | searches, changes and measures of text |

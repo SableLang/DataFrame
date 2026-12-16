@@ -1,0 +1,196 @@
+module DataFrame
+
+import Sable.IO
+import Sable.IO.Archives
+import Sable.Serialize.Xml
+
+/// A workbook whose sheets are known, and not read.
+struct XlsxBook {
+    private let archive: ZipArchive
+
+    /// The entries by their names in small letters, which differ in some files from what
+    /// points to them.
+    private let entries: Dictionary<String, ZipEntry>
+
+    /// The names of the sheets that have cells, and the parts that they are.
+    private(set) var sheets: (name: String, part: String)[>..] = []
+
+    /// Whether days are counted from 1904, as the first Macs did.
+    private(set) var isFrom1904: Bool = false
+    private var texts: String? = none
+    private var styles: String? = none
+
+    init(_ input: ByteSource) throws(XlsxFailure) {
+        do {
+            archive = match input {
+                case .File(let path)       => try .open(path)
+                case .Memory(let bytes, _) => try ZipArchive(bytes)
+            }
+        } catch {
+            throw XlsxFailure { reason: notZip(input) ?? error.description() }
+        }
+
+        var entries: Dictionary<String, ZipEntry> = [:]
+        for entry in archive.entries {
+            entries[entry.name.replacing("\\", with: "/").lowercased()] = entry
+        }
+
+        self.entries = entries
+        guard let book = try self.relations(of: "").first(where: { $0.1.hasSuffix("/officeDocument") }) else {
+            throw XlsxFailure { reason: "it is no workbook" }
+        }
+
+        let path = book.2
+        if path.hasSuffix(".bin") {
+            throw XlsxFailure { reason: "it is a binary workbook, xlsb, which is not read: save it as xlsx" }
+        }
+
+        guard let bytes = try self.part(path) else {
+            throw XlsxFailure { reason: "it has no \(path)" }
+        }
+
+        let relations = try self.relations(of: path)
+        texts = relations.first(where: { $0.1.hasSuffix("/sharedStrings") }).map { $0.2 }
+        styles = relations.first(where: { $0.1.hasSuffix("/styles") }).map { $0.2 }
+        var isWorkbook = false
+        var isMac = false
+        var found: (name: String, part: String)[>..] = []
+        try eachElement(bytes, path) { reader, name, isStart in
+            match name {
+                case "workbook" => isWorkbook = true
+                case "workbookPr" where isStart => {
+                    let value = reader.attribute("date1904")
+                    isMac = value == "1" || value == "true"
+                }
+                case "sheet" where isStart => {
+                    let id = relationSpaces.compactMap({ reader.attribute("id", namespace: $0) }).first
+                    // Others are charts.
+                    if let sheet = relations.first(where: { $0.0 == id }), sheet.1.hasSuffix("/worksheet") {
+                        found.append((name: reader.attribute("name") ?? "", part: sheet.2))
+                    }
+                }
+                default => { }
+            }
+        }
+
+        sheets = found
+        isFrom1904 = isMac
+        if !isWorkbook {
+            throw XlsxFailure { reason: "it is no workbook" }
+        }
+    }
+
+    fn formats() throws(XlsxFailure) -> XlsxFormats {
+        guard let styles else {
+            return try XlsxFormats(none)
+        }
+
+        return try XlsxFormats(try self.part(styles))
+    }
+
+    fn strings(degree: Int) throws(XlsxFailure) -> ColumnChunk {
+        guard let texts, let bytes = try self.part(texts) else {
+            return nulls(of: .String, 0)
+        }
+
+        return try sharedStrings(bytes, degree: degree)
+    }
+
+    /// The part that a sheet is, and its name.
+    fn sheet(_ wanted: XlsxSheet) throws(XlsxFailure) -> (String, U8[>..]) {
+        let names = sheets.map { quoted($0.name) }.joined(", ")
+        let known = sheets.isEmpty ? "there are no sheets" : "there \(sheets.count == 1 ? "is" : "are") \(names)"
+        let place = match wanted {
+            case .At(let at)      => at >= 0 && at < sheets.count ? at : none
+            case .Named(let name) => (0..<sheets.count).first(where: { sheets[$0].name == name })
+        }
+
+        guard let found = place else {
+            let what = match wanted {
+                case .At(let at)      => "at \(at)"
+                case .Named(let name) => quoted(name)
+            }
+
+            throw XlsxFailure { reason: "it has no sheet \(what): \(known)" }
+        }
+
+        guard let bytes = try self.part(sheets[found].part) else {
+            throw XlsxFailure { reason: "it has no \(sheets[found].part)" }
+        }
+
+        return (sheets[found].name, bytes)
+    }
+
+    /// The bytes of a part, none where there is none.
+    private fn part(_ path: String) throws(XlsxFailure) -> U8[>..]? {
+        guard let entry = entries[path.lowercased()] else {
+            return none
+        }
+
+        do {
+            return try archive.read(entry)
+        } catch {
+            throw XlsxFailure { reason: error.description() }
+        }
+    }
+
+    /// What a part, or the whole for none, points to: by which number, as what, and where
+    /// it is.
+    private fn relations(of path: String) throws(XlsxFailure) -> (String, String, String)[>..] {
+        let parts = path.split("/").map { "\($0)" }
+        let folder = parts.isEmpty ? [] : parts[..<(parts.count - 1)].toArray()
+        var place = folder
+        place.append("_rels")
+        place.append("\(parts.last ?? "").rels")
+        let name = place.joined("/")
+        guard let bytes = try self.part(name) else {
+            return []
+        }
+
+        var made: (String, String, String)[>..] = []
+        try eachElement(bytes, name) { reader, name, isStart in
+            if isStart && name == "Relationship", let target = reader.attribute("Target") {
+                made.append((reader.attribute("Id") ?? "", reader.attribute("Type") ?? "", resolved(target, folder)))
+            }
+        }
+
+        return made
+    }
+}
+
+/// A path from a folder on, or from the top where it begins with a slash.
+private fn resolved(_ target: String, _ folder: String[>..]) -> String {
+    var parts = target.hasPrefix("/") ? [] : folder
+    for part in target.split("/") {
+        match "\(part)" {
+            case "" | "." => { }
+            case ".." => {
+                if !parts.isEmpty {
+                    parts.removeLast()
+                }
+            }
+            default => parts.append("\(part)")
+        }
+    }
+
+    return parts.joined("/")
+}
+
+/// What it is that is no zip archive, where that is known.
+private fn notZip(_ input: ByteSource) -> String? {
+    guard let bytes = try? input.open() else {
+        return none
+    }
+
+    if bytes.starts(with: [0xD0, 0xCF, 0x11, 0xE0]) {
+        return "it is encrypted, or of a version of Excel before 2007: save it as xlsx without a password"
+    }
+
+    return bytes.starts(with: [0x50, 0x4B]) ? none : "it is not xlsx"
+}
+
+/// Those of the usual files, and of the ones that keep to the standard strictly.
+private let relationSpaces: String[>..] = [
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships",
+]

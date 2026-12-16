@@ -1,0 +1,6 @@
+module DataFrame
+
+/// Why bytes are not a workbook, or are of one that is not read here.
+struct XlsxFailure: Error {
+    let reason: String
+}

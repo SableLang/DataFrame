@@ -1,0 +1,158 @@
+module DataFrame
+
+import Sable.Concurrency
+import Sable.IO
+
+// Frames of Excel's workbooks.
+
+extension DataFrame {
+    /// The table that a sheet of an xlsx file has, read by several threads: the first
+    /// sheet, unless `XlsxOptions.sheet` is another. Other programs, as LibreOffice and
+    /// Google Sheets, write such files too.
+    ///
+    /// The table is what is not empty: a row or a column with nothing in it is left out.
+    /// Of merged cells the first has the value, and the others are null. A formula is the
+    /// value that it had when the file was saved.
+    ///
+    /// The types are what all cells of a column are: numbers are I64, or F64 where any has
+    /// a fraction or is past 2^53; numbers that are shown as days are Dates, with a time
+    /// Datetimes, and as a time alone Durations, of a time of day since midnight, for which
+    /// `XlsxOptions.types` may ask a Datetime where there is a day in them too. These count
+    /// milliseconds, as Excel does. A column of several of them, or of texts, is
+    /// String, and so is an empty one. An error, as `#N/A`, is a null.
+    ///
+    /// Throws `FrameError.Unreadable` for a file that cannot be read or is no xlsx, is
+    /// damaged or has no such sheet; `.RepeatedName` where the header has a name twice;
+    /// and for `XlsxOptions.types`, `.UnknownColumn` for a name that there is not,
+    /// `.InvalidValue` for a value that does not make the type, and
+    /// `.UnsupportedOperation` for a type that none does.
+    ///
+    /// ```sable
+    /// do {
+    ///     _ = try DataFrame.readXlsx("no-such-file.xlsx")
+    /// } catch {
+    ///     assert(error.description().hasPrefix("cannot read no-such-file.xlsx: "))
+    /// }
+    /// ```
+    public static fn readXlsx(_ path: some PathLike, _ options: XlsxOptions = XlsxOptions()) throws(FrameError) -> DataFrame {
+        return try sheetTable(.File(path.filePath), options)
+    }
+
+    /// The table that a sheet of the xlsx file has whose bytes these are. As `readXlsx`.
+    ///
+    /// ```sable
+    /// do {
+    ///     _ = try DataFrame.parseXlsx(bytes: "id,name\n1,ann\n".utf8.toArray())
+    /// } catch {
+    ///     assert(error.description() == "cannot read xlsx: it is not xlsx")
+    /// }
+    /// ```
+    public static fn parseXlsx(bytes: U8[>..], _ options: XlsxOptions = XlsxOptions()) throws(FrameError) -> DataFrame {
+        return try sheetTable(.Memory(bytes, format: "xlsx"), options)
+    }
+
+    /// The names of the sheets of an xlsx file, in their order, hidden ones too.
+    ///
+    /// ```sable
+    /// import Sable.IO
+    ///
+    /// let path = "sable-sheets-example.xlsx"
+    /// try! DataFrame([Series("id", [1])]).writeXlsx(to: path)
+    /// assert(try! DataFrame.xlsxSheetNames(path) == ["Sheet1"])
+    /// try! File.remove(path)
+    /// ```
+    public static fn xlsxSheetNames(_ path: some PathLike) throws(FrameError) -> String[>..] {
+        let input = ByteSource.File(path.filePath)
+        return try reading(input) { () throws(XlsxFailure) in
+            try XlsxBook(input).sheets.map { $0.name }
+        }
+    }
+
+    /// Writes the frame as an xlsx file of one sheet, over what is there.
+    ///
+    /// A null is an empty cell. Texts are texts, also where one looks like a formula. A
+    /// sheet has no zones, so a Datetime in one is what its clocks show; times are in
+    /// milliseconds, what is less than one left out. NaN and the infinities are `#NUM!`,
+    /// which is read as a null. A row of nothing but nulls is not read again.
+    ///
+    /// Throws `FrameError.InvalidValue` for what a sheet cannot hold: an integer or a
+    /// Decimal past 2^53, which Excel would round, a time before 1900, and a text longer
+    /// than 32,767; `.UnsupportedOperation` for Binary, Lists and Structs, and for more
+    /// than 1,048,576 rows with the header or 16,384 columns; and `.Unwritable` for a
+    /// file that cannot be written.
+    ///
+    /// ```sable
+    /// import Sable.IO
+    /// import Sable.Time
+    ///
+    /// let path = "sable-write-example.xlsx"
+    /// let frame = try! DataFrame([Series("id", [1, 2]), Series("day", [Date.of(year: 2026, month: 12, day: 17), none])])
+    /// try! frame.writeXlsx(to: path)
+    /// assert(try! DataFrame.readXlsx(path).schema == frame.schema)
+    /// try! File.remove(path)
+    /// ```
+    public fn writeXlsx(to path: some PathLike, _ options: XlsxWriteOptions = XlsxWriteOptions()) throws(FrameError) {
+        var writing = try XlsxWriting(self, options)
+        try writing.write(to: path.filePath)
+    }
+
+    /// The frame as an xlsx file, as `writeXlsx` writes it.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("name", ["ann", "=1+1"])])
+    /// assert(try! DataFrame.parseXlsx(bytes: try! frame.toXlsx()).columns[0].toArray(of: String.self) == ["ann", "=1+1"])
+    /// ```
+    public fn toXlsx(_ options: XlsxWriteOptions = XlsxWriteOptions()) throws(FrameError) -> U8[>..] {
+        var writing = try XlsxWriting(self, options)
+        return try writing.bytes()
+    }
+}
+
+private fn sheetTable(_ input: ByteSource, _ options: XlsxOptions) throws(FrameError) -> DataFrame {
+    var made = try reading(input) { () throws(XlsxFailure) -> XlsxTable in
+        let book = try XlsxBook(input)
+        let (_, bytes) = try book.sheet(options.sheet)
+        let (formats, strings) = (try book.formats(), try book.strings(degree: options.degree))
+        let isFrom1904 = book.isFrom1904
+        fn read(_ parts: XlsxParts) throws(XlsxFailure) -> XlsxPiece?[>..] {
+            return try (0..<parts.count).toArray().parallel.withDegree(options.degree).withGrain(1).map { at throws(XlsxFailure) in
+                guard let piece = parts.piece(at) else {
+                    return none
+                }
+
+                return try XlsxPiece(piece, formats, strings, options, isFrom1904: isFrom1904)
+            }
+        }
+
+        let parts = XlsxParts(bytes, of: "sheetData", items: "row", size: larger(1 << 20, bytes.count / piecesAtOnce))
+        var found = try read(parts)
+        if found.contains(where: { $0 == none }) {
+            found = try read(parts.whole)
+        }
+
+        var pieces: XlsxPiece[>..] = []
+        var last = 0
+        for piece in found {
+            var own = piece!
+            own.move(by: last)
+            if let first = own.rows.first, first <= last {
+                throw XlsxFailure { reason: "the sheet has row \(first) after row \(last)" }
+            }
+
+            last = larger(own.last, last)
+            pieces.append(own)
+        }
+
+        return XlsxTable(pieces, strings, options, isFrom1904: isFrom1904)
+    }
+
+    return try made.frame()
+}
+
+private fn reading<T>(_ input: ByteSource, _ body: () throws(XlsxFailure) -> T) throws(FrameError) -> T {
+    do {
+        return try body()
+    } catch {
+        throw .Unreadable(source: input.name, reason: error.reason)
+    }
+}

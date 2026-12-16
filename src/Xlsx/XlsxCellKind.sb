@@ -1,0 +1,24 @@
+module DataFrame
+
+/// What a cell has. Its number is the value itself, a text's place, 1 for true, or how
+/// many days Excel counts up to a time.
+@derive(Equatable)
+enum XlsxCellKind {
+    /// Nothing that is a value: an error, or a text that stands for a null.
+    Null
+    Number
+
+    /// A text by its place among the workbook's.
+    Shared
+
+    /// A text by its place among those of the piece.
+    Own
+    Bool
+
+    /// Days, shown without a time.
+    Date
+    Datetime
+
+    /// A time of day, or a length of time.
+    Duration
+}

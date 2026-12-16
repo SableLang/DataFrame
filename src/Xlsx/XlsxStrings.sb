@@ -1,0 +1,49 @@
+module DataFrame
+
+import Sable.Concurrency
+import Sable.Serialize.Xml
+
+/// The texts that the cells of a workbook share.
+fn sharedStrings(_ bytes: U8[>..], degree: Int) throws(XlsxFailure) -> ColumnChunk {
+    fn read(_ parts: XlsxParts) throws(XlsxFailure) -> ColumnChunk?[>..] {
+        return try (0..<parts.count).toArray().parallel.withDegree(degree).withGrain(1).map { at throws(XlsxFailure) in
+            guard let piece = parts.piece(at) else {
+                return none
+            }
+
+            return try strings(piece)
+        }
+    }
+
+    let parts = XlsxParts(bytes, of: "sst", items: "si", size: 1 << 20)
+    var chunks = try read(parts)
+    if chunks.contains(where: { $0 == none }) {
+        chunks = try read(parts.whole)
+    }
+
+    return Column(.String, ofChecked: chunks.compactMap { $0 }).whole
+}
+
+private fn strings(_ bytes: U8[>..]) throws(XlsxFailure) -> ColumnChunk {
+    var builder = ColumnBuilder(.String)
+    var text = ""
+    var isRead = true
+    try eachElement(bytes, "its texts") { reader, name, isStart in
+        match name {
+            case "si" => {
+                if !isStart {
+                    builder.append(unescaped(text))
+                }
+
+                text = ""
+            }
+            // How it is said, over characters that do not show it.
+            case "rPh" => isRead = !isStart
+            // One, or one for each run of a look of its own.
+            case "t" where isStart && isRead => text += try elementText(reader, "its texts")
+            default                          => { }
+        }
+    }
+
+    return builder.finish()
+}

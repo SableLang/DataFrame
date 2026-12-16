@@ -1,0 +1,19 @@
+module XlsxSheetTests
+
+import DataFrame
+import Sable.Testing
+
+@suite
+class XlsxSheetTests {
+    @test(arguments: [(XlsxSheet.At(3), "at 3"), (.At(-1), "at -1"), (.Named("sales"), "\"sales\"")])
+    fn oneThatThereIsNot(_ sheet: XlsxSheet, _ what: String) throws {
+        var options = XlsxOptions()
+        options.sheet = sheet
+        do {
+            _ = try DataFrame.readXlsx("tests/data/xlsx/excel.xlsx", options)
+            expect(false)
+        } catch {
+            expect(error.description() == "cannot read tests/data/xlsx/excel.xlsx: it has no sheet \(what): there are \"Sales\", \"Off centre\", \"Empty\"")
+        }
+    }
+}

@@ -1,0 +1,226 @@
+module DataFrame
+
+import Sable.Text
+
+/// A part of a workbook in pieces that threads read: each is XML by itself, with some of
+/// the items that one element has, as rows of a sheet or texts.
+struct XlsxParts {
+    private let bytes: U8[:]
+
+    /// What goes before and after the items of each, so that names mean what they do in
+    /// the whole.
+    private let head: U8[>..]
+    private let tail: U8[>..]
+    private var ranges: Range<Int>[>..] = []
+
+    /// Whether the pieces are of the bytes, and are not the one that is all of them.
+    private var isDivided: Bool = false
+
+    var count: Int => isDivided ? ranges.count : 1
+
+    /// Pieces of about the size, which end where an item begins. The element is in the
+    /// root, or it is the root.
+    init(_ bytes: U8[:], of element: String, items: String, size: Int) {
+        self.bytes = bytes
+        head = []
+        tail = []
+        if !isUtf8(bytes) {
+            return
+        }
+
+        guard let (place, prefix) = startTag(bytes, element), let open = end(of: place, bytes), bytes[open - 1] != 0x2F else {
+            return
+        }
+
+        let close = "</\(prefix)\(element)"
+        guard let last = lastPlace(of: close.utf8.toArray(), in: bytes), last > open else {
+            return
+        }
+
+        // What is before it is kept only as the root's start.
+        guard let (root, name) = rootTag(bytes), let rootEnd = end(of: root, bytes) else {
+            return
+        }
+
+        let isRoot = root == place
+        var start = bytes[root...rootEnd].toArray()
+        if !isRoot {
+            start.append(contentsOf: "<\(prefix)\(element)>".utf8)
+        }
+
+        head = start
+        tail = "\(close)>\(isRoot ? "" : "</\(name)>")".utf8.toArray()
+        let item = "<\(prefix)\(items)".utf8.toArray()
+        var from = open + 1
+        while from < last {
+            let next = last - from <= size ? last : itemPlace(item, in: bytes, from: from + size, to: last)
+            ranges.append(from..<next)
+            from = next
+        }
+
+        isDivided = !ranges.isEmpty
+    }
+
+    /// One of them; none where it cannot be told from a part what it means, and the whole
+    /// has to be read as one.
+    fn piece(_ index: Int) -> U8[>..]? {
+        if !isDivided {
+            return bytes.toArray()
+        }
+
+        // What looks like an item may be in a comment.
+        let own = bytes[ranges[index]]
+        if hasMarkup(own) {
+            return none
+        }
+
+        var made: U8[>..] = []
+        made.reserveCapacity(head.count + own.count + tail.count)
+        made.append(contentsOf: head)
+        made.append(contentsOf: own)
+        made.append(contentsOf: tail)
+        return made
+    }
+
+    /// The same in one.
+    var whole: XlsxParts {
+        get {
+            var made = self
+            made.isDivided = false
+            return made
+        }
+    }
+}
+
+/// Whether nothing says that they are in another encoding.
+private fn isUtf8(_ bytes: U8[:]) -> Bool {
+    let start = bytes[..<smaller(bytes.count, 200)].toArray()
+    if start.count < 4 || start[0] >= 0xFE || start[0] == 0 || start[1] == 0 {
+        return false
+    }
+
+    guard let text = try? String.fromUtf8(start.filter { $0 < 0x80 }) else {
+        return false
+    }
+
+    let words = text.lowercased()
+    return !words.contains("encoding=") || words.contains("encoding=\"utf-8\"") || words.contains("encoding='utf-8'")
+}
+
+/// Where the element's start tag is, and its prefix with the colon.
+private fn startTag(_ bytes: U8[:], _ element: String) -> (Int, String)? {
+    let name = element.utf8.toArray()
+    var at = 0
+    while let found = place(of: 0x3C, in: bytes, from: at) {
+        at = found + 1
+        var start = at
+        while at < bytes.count && isNameByte(bytes[at]) {
+            at += 1
+            if bytes[at - 1] == 0x3A {
+                start = at
+            }
+        }
+
+        // A comment before it may have anything in it.
+        if at < bytes.count && bytes[at] == 0x21 {
+            return none
+        }
+
+        if bytes[start..<at].elementsEqual(name) {
+            return (found, (try? String.fromUtf8(bytes[(found + 1)..<start].toArray())) ?? "")
+        }
+    }
+
+    return none
+}
+
+/// Where the first tag is that is no declaration, and its name.
+private fn rootTag(_ bytes: U8[:]) -> (Int, String)? {
+    var at = 0
+    while let found = place(of: 0x3C, in: bytes, from: at) {
+        at = found + 1
+        if at < bytes.count && isNameByte(bytes[at]) {
+            let start = at
+            while at < bytes.count && isNameByte(bytes[at]) {
+                at += 1
+            }
+
+            return (try? String.fromUtf8(bytes[start..<at].toArray())).map { (found, $0) }
+        }
+    }
+
+    return none
+}
+
+/// Where the tag that starts there ends, texts in it passed over.
+private fn end(of start: Int, _ bytes: U8[:]) -> Int? {
+    var quote: U8 = 0
+    for at in start..<bytes.count {
+        let byte = bytes[at]
+        if quote != 0 {
+            quote = byte == quote ? 0 : quote
+        } else if byte == 0x22 || byte == 0x27 {
+            quote = byte
+        } else if byte == 0x3E {
+            return at
+        }
+    }
+
+    return none
+}
+
+/// Where the next item begins from there on, or the end.
+private fn itemPlace(_ item: U8[>..], in bytes: U8[:], from: Int, to end: Int) -> Int {
+    var at = from
+    while let found = place(of: 0x3C, in: bytes, from: at), found < end {
+        let next = found + item.count
+        if next < end && bytes[found..<next].elementsEqual(item) && !isNameByte(bytes[next]) {
+            return found
+        }
+
+        at = found + 1
+    }
+
+    return end
+}
+
+private fn place(of byte: U8, in bytes: U8[:], from: Int) -> Int? {
+    var at = from
+    while at < bytes.count {
+        if bytes[at] == byte {
+            return at
+        }
+
+        at += 1
+    }
+
+    return none
+}
+
+private fn lastPlace(of text: U8[>..], in bytes: U8[:]) -> Int? {
+    var at = bytes.count - text.count
+    while at >= 0 {
+        if bytes[at] == text[0] && bytes[at..<(at + text.count)].elementsEqual(text) {
+            return at
+        }
+
+        at -= 1
+    }
+
+    return none
+}
+
+/// Whether there is a comment, CDATA or a DOCTYPE.
+private fn hasMarkup(_ bytes: U8[:]) -> Bool {
+    for at in 1..<larger(bytes.count, 1) {
+        if bytes[at] == 0x21 && bytes[at - 1] == 0x3C {
+            return true
+        }
+    }
+
+    return false
+}
+
+private fn isNameByte(_ byte: U8) -> Bool {
+    return (byte | 0x20) >= 0x61 && (byte | 0x20) <= 0x7A || byte >= 0x30 && byte <= 0x3A || byte >= 0x80 || byte == 0x2D || byte == 0x2E || byte == 0x5F
+}

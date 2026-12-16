@@ -1,0 +1,22 @@
+module DataFrame
+
+/// How a frame is written as a sheet, by `DataFrame.writeXlsx` and `DataFrame.toXlsx`.
+///
+/// ```sable
+/// var options = XlsxWriteOptions()
+/// options.sheetName = "Sales"
+/// var reading = XlsxOptions()
+/// reading.sheet = .Named("Sales")
+/// let bytes = try! DataFrame([Series("id", [1, 2, 3])]).toXlsx(options)
+/// assert(try! DataFrame.parseXlsx(bytes: bytes, reading).rowCount == 3)
+/// ```
+public struct XlsxWriteOptions {
+    /// What the sheet is called: 1 to 31 characters, none of them one of `[]:*?/\`.
+    public var sheetName: String = "Sheet1"
+
+    /// Whether the first row has the names of the columns.
+    public var hasHeader: Bool = true
+
+    /// The defaults.
+    public init() { }
+}

@@ -1,0 +1,17 @@
+module DataFrame
+
+/// Which sheet of a workbook is read: `XlsxOptions.sheet`.
+///
+/// ```sable
+/// var options = XlsxOptions()
+/// assert(options.sheet == .At(0))
+/// options.sheet = .Named("Sales")
+/// ```
+@derive(Equatable, Hashable, Debug)
+public union XlsxSheet {
+    /// The one at the place, from 0, hidden ones counted too.
+    At(Int)
+
+    /// The one of the name, exactly.
+    Named(String)
+}

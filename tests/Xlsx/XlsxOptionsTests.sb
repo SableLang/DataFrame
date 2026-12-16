@@ -1,0 +1,107 @@
+module XlsxOptionsTests
+
+import DataFrame
+import Sable.Testing
+import Sable.Text
+import Sable.Time
+
+private fn csv(_ frame: DataFrame) -> String => try! frame.toCsv().replacing("\r\n", with: "\n")
+
+@suite
+class XlsxOptionsTests {
+    private let bytes: U8[>..]
+
+    init() throws {
+        bytes = try DataFrame([
+            Series("n", [1.5, 46373.25, none]),
+            Series("text", ["1", "-", "x"]),
+            Series("day", [Date.of(year: 2026, month: 12, day: 17), none, none]),
+            Series("long", [Duration.hours(36), none, none]),
+        ]).toXlsx()
+    }
+
+    @test
+    fn typesThatAreGiven() throws {
+        var options = XlsxOptions()
+        options.types = [
+            "n": .Datetime(unit: .Microsecond, zone: none), "day": .Datetime(unit: .Second, zone: none), "long": .Datetime(unit: .Millisecond, zone: none),
+        ]
+        let frame = try DataFrame.parseXlsx(bytes: bytes, options)
+        expect(frame.columns[0].type == .Datetime(unit: .Microsecond, zone: none))
+        expect(csv(frame) == "n,text,day,long\n1900-01-01T12:00:00,1,2026-12-17T00:00:00,1900-01-01T12:00:00\n2026-12-17T06:00:00,-,,\n,x,,\n")
+
+        options.types = ["n": .Decimal(precision: 8, scale: 2), "day": .String, "long": .String]
+        expect(csv(try DataFrame.parseXlsx(bytes: bytes, options)) == "n,text,day,long\n1.50,1,2026-12-17,36h\n46373.25,-,,\n,x,,\n")
+
+        options.types = ["n": .Duration(unit: .Second)]
+        expect(try DataFrame.parseXlsx(bytes: bytes, options).columns[0].value(at: 0, as: Duration.self) == Duration.hours(36))
+    }
+
+    @test
+    fn whatDoesNotMakeAType() throws {
+        var options = XlsxOptions()
+        fn failure() -> String {
+            do {
+                _ = try DataFrame.parseXlsx(bytes: bytes, options)
+                return "nothing"
+            } catch {
+                return error.description()
+            }
+        }
+
+        options.types = ["text": .I64]
+        expect(failure().contains("'-' does not make I64, in cell B3"))
+        // Nothing is cut off a number.
+        options.types = ["n": .I32]
+        expect(failure().contains("'1.5' does not make I32, in cell A2"))
+        options.types = ["n": .List(.I64)]
+        expect(failure().contains("of a sheet as List(I64)"))
+        options.types = ["no": .I64]
+        expect(failure().contains("no"))
+
+        options.types = ["text": .I64]
+        options.invalidAsNull = true
+        expect(try DataFrame.parseXlsx(bytes: bytes, options).columns[1].toArray(of: Int.self) == [1, none, none])
+        options.invalidAsNull = false
+        options.nullTexts = ["-", "x"]
+        expect(try DataFrame.parseXlsx(bytes: bytes, options).columns[1].toArray(of: Int.self) == [1, none, none])
+    }
+
+    /// The same of texts that cells share, as Excel writes them.
+    @test
+    fn sharedTextsThatAreNulls() throws {
+        var options = XlsxOptions()
+        options.nullTexts = ["pen"]
+        let names = try DataFrame.readXlsx("tests/data/xlsx/excel.xlsx", options).columns[0].toArray(of: String.self)
+        expect(names == [none, "ink & <b>", "  漢字 é  ", none])
+    }
+
+    /// Columns without a name in the header are named by their places.
+    @test
+    fn aHeaderWithoutAName() throws {
+        var options = XlsxOptions()
+        options.skippedRows = 1
+        let frame = try DataFrame.parseXlsx(bytes: bytes, options)
+        expect(frame.schema.names == ["1.5", "1", "2026-12-17", "36h"])
+        options.skippedRows = 2
+        expect(try DataFrame.parseXlsx(bytes: bytes, options).schema.names == ["46373.25", "-"])
+        options.sheet = .Named("Off centre")
+        options.skippedRows = 0
+        let title = try DataFrame.readXlsx("tests/data/xlsx/excel.xlsx", options)
+        expect(title.schema.names == ["A title over the table", "column_2", "column_3", "column_4"])
+        expect(title.rowCount == 4)
+        options.skippedRows = 100
+        expect(try DataFrame.readXlsx("tests/data/xlsx/excel.xlsx", options).columnCount == 0)
+    }
+
+    @test
+    fn aNameTwice() throws {
+        var options = XlsxOptions()
+        options.hasHeader = false
+        let twice = try DataFrame([Series("a", ["b"]), Series("c", ["b"])]).toXlsx()
+        options.skippedRows = 1
+        expect(try DataFrame.parseXlsx(bytes: twice, options).schema.names == ["column_1", "column_2"])
+        options.hasHeader = true
+        _ = expectThrows(FrameError.self) { _ = try DataFrame.parseXlsx(bytes: twice, options) }
+    }
+}

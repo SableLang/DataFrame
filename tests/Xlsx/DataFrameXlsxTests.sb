@@ -1,0 +1,317 @@
+module DataFrameXlsxTests
+
+// excel.xlsx and excel-1904.xlsx are as Excel 16.115 for Mac saved them, but for who did.
+
+import DataFrame
+import Sable.IO
+import Sable.IO.Archives
+import Sable.Testing
+import Sable.Text
+import Sable.Time
+
+let directory: String = "tests/data/xlsx"
+let space: String = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+let office: String = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+let package: String = "http://schemas.openxmlformats.org/package/2006/relationships"
+
+fn zipped(_ parts: (String, String)[>..]) -> U8[>..] {
+    let writer = ZipWriter(MemoryStream())
+    for (name, text) in parts {
+        try! writer.add(name, text.utf8.toArray())
+    }
+
+    try! writer.finish()
+    return writer.inner.bytes
+}
+
+/// A workbook of one sheet, its rows and its texts as XML. Its styles are a number, a day,
+/// a day and a time, and a time.
+fn book(_ rows: String, texts: String = "", book: String = "") -> U8[>..] {
+    return zipped([
+        ("_rels/.rels", "<Relationships xmlns=\"\(package)\"><Relationship Id=\"a\" Type=\"\(office)/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"),
+        ("xl/workbook.xml", "<workbook xmlns=\"\(space)\" xmlns:r=\"\(office)\">\(book)<sheets><sheet name=\"One\" sheetId=\"1\" r:id=\"b\"/></sheets></workbook>"),
+        (
+            "xl/_rels/workbook.xml.rels",
+            "<Relationships xmlns=\"\(package)\"><Relationship Id=\"b\" Type=\"\(office)/worksheet\" Target=\"/xl/worksheets/Sheet1.xml\"/><Relationship Id=\"c\" Type=\"\(office)/sharedStrings\" Target=\"./x/../sharedStrings.xml\"/><Relationship Id=\"d\" Type=\"\(office)/styles\" Target=\"styles.xml\"/></Relationships>"
+        ),
+        ("xl/worksheets/sheet1.xml", "<worksheet xmlns=\"\(space)\"><sheetData>\(rows)</sheetData></worksheet>"),
+        ("xl/sharedStrings.xml", "<sst xmlns=\"\(space)\">\(texts)</sst>"),
+        ("xl/styles.xml", "<styleSheet xmlns=\"\(space)\"><cellStyleXfs><xf numFmtId=\"14\"/></cellStyleXfs><cellXfs><xf/><xf numFmtId=\"14\"/><xf numFmtId=\"22\"/><xf numFmtId=\"20\"/></cellXfs></styleSheet>"),
+    ])
+}
+
+fn csv(_ frame: DataFrame) -> String => try! frame.toCsv().replacing("\r\n", with: "\n")
+
+fn types(_ frame: DataFrame) -> DataType[>..] => frame.schema.fields.map { $0.type }
+
+fn text(of body: () throws(FrameError) -> Void) -> String {
+    do {
+        try body()
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+/// What reading the rows fails with.
+fn failure(_ rows: String, _ options: XlsxOptions = XlsxOptions()) -> String => text { _ = try DataFrame.parseXlsx(bytes: book(rows), options) }
+
+@suite
+class DataFrameXlsxTests {
+    @test
+    fn aSheetOfExcels() throws {
+        let frame = try DataFrame.readXlsx("\(directory)/excel.xlsx")
+        expect(frame.schema.names == ["name", "count", "price", "day", "at", "paid", "share", "clock", "spent", "total", "mixed", "failed"])
+        expect(types(frame) == [
+            .String, .I64, .F64, .Date, .Datetime(unit: .Millisecond, zone: none), .Bool, .F64,
+            .Duration(unit: .Millisecond), .Duration(unit: .Millisecond), .String, .String, .I64,
+        ])
+        expect(frame.columns[0].toArray(of: String.self) == ["pen", "ink & <b>", "  漢字 é  ", none])
+        expect(frame.columns[1].toArray(of: Int.self) == [3, -12, 9_000_000_000, 7])
+        expect(frame.columns[2].toArray(of: F64.self) == [1.5, 0.1, 1e20, none])
+        expect(frame.columns[3].toArray(of: Date.self) == [
+            Date.of(year: 2026, month: 12, day: 17), Date.of(year: 1900, month: 2, day: 28), Date.of(year: 1900, month: 3, day: 1), none,
+        ])
+        expect(frame.columns[4].toArray(of: LocalDateTime.self) == [
+            LocalDateTime.of(year: 2026, month: 12, day: 17, hour: 13, minute: 45, second: 30), LocalDateTime.of(year: 2024, month: 2, day: 29), none, none,
+        ])
+        expect(frame.columns[5].toArray(of: Bool.self) == [true, false, none, none])
+        expect(frame.columns[7].toArray(of: Duration.self) == [Duration.minutes(390), none, none, none])
+        expect(frame.columns[8].toArray(of: Duration.self) == [Duration.hours(36), none, none, none])
+        expect(frame.columns[9].toArray(of: String.self) == ["4.5", "pen!", "true", none])
+        expect(frame.columns[10].toArray(of: String.self) == ["1", "two", "true", none])
+        expect(frame.columns[11].toArray(of: Int.self) == [none, 5, none, none])
+    }
+
+    @test
+    fn otherSheetsOfExcels() throws {
+        let path = "\(directory)/excel.xlsx"
+        expect(try DataFrame.xlsxSheetNames(path) == ["Sales", "Off centre", "Empty"])
+        var options = XlsxOptions()
+        options.sheet = .Named("Off centre")
+        options.skippedRows = 4
+        expect(csv(try DataFrame.readXlsx(path, options)) == "id,when,money\n1,2026-01-01,10.0\n2,2026-01-02,20.5\n3,2026-01-03,30.0\n")
+
+        options = XlsxOptions()
+        options.sheet = .At(2)
+        expect(try DataFrame.readXlsx(path, options).columnCount == 0)
+    }
+
+    @test
+    fn daysFrom1904() throws {
+        let frame = try DataFrame.readXlsx("\(directory)/excel-1904.xlsx")
+        expect(types(frame) == [.Date, .Duration(unit: .Millisecond)])
+        expect(frame.columns[0].toArray(of: Date.self) == [Date.of(year: 2026, month: 12, day: 17), Date.of(year: 1904, month: 1, day: 2)])
+        expect(frame.columns[1].toArray(of: Duration.self) == [Duration.hours(12), none])
+    }
+
+    /// Some programs leave out what Excel writes.
+    @test
+    fn cellsWithoutTheirPlaces() throws {
+        let rows = "<row><c t=\"inlineStr\"><is><t>a</t></is></c><c t=\"str\"><v>b</v></c></row><row/><row><c/><c><v> 2 </v></c></row><row r=\"9\"><c r=\"B9\"><v>3</v></c></row><row><c><v>4</v></c></row>"
+        expect(csv(try DataFrame.parseXlsx(bytes: book(rows))) == "a,b\n,2\n,3\n4,\n")
+    }
+
+    @test
+    fn textsOfEveryKind() throws {
+        let texts = "<si><t>name</t></si><si><r><rPr><b/></rPr><t>two </t></r><r><t xml:space=\"preserve\">runs</t></r><rPh sb=\"0\" eb=\"1\"><t>said</t></rPh></si><si><t/></si><si><t>_x0041__x005F_x0042__xZZZZ__xD83D__xDE00_</t></si><si><t><![CDATA[<c>]]></t></si>"
+        let rows = (0..<5).map { "<row><c t=\"s\"><v>\($0)</v></c></row>" }.joined("")
+        let frame = try DataFrame.parseXlsx(bytes: book("\(rows)<row><c t=\"inlineStr\"><is><r><t>x</t></r><rPh><t>no</t></rPh><r><t>y</t></r></is></c></row>", texts: texts))
+        expect(frame.columns[0].toArray(of: String.self) == ["two runs", "", "A_x0042__xZZZZ_😀", "<c>", "xy"])
+    }
+
+    @test
+    fn otherKindsOfCells() throws {
+        let rows = "<row><c t=\"str\"><v>day</v></c><c t=\"str\"><v>at</v></c><c t=\"str\"><v>clock</v></c><c t=\"str\"><v>ok</v></c></row>"
+            + "<row><c t=\"d\"><v>2026-12-17</v></c><c t=\"d\"><v>2026-12-17T01:02:03.5Z</v></c><c t=\"d\"><v>06:30:00</v></c><c t=\"b\"><v>true</v></c></row>"
+            + "<row><c t=\"e\"><v>#N/A</v></c><c s=\"1\"><v>2</v></c><c s=\"3\"><v>1.5</v></c><c t=\"b\"><v>0</v></c></row>"
+        expect(csv(try DataFrame.parseXlsx(bytes: book(rows))) == "day,at,clock,ok\n2026-12-17,2026-12-17T01:02:03.5,6h 30m,true\n,1900-01-02T00:00:00,36h,false\n")
+    }
+
+    @test(arguments: [
+        ("yyyy-mm-dd", "Date"), ("d/m/yy h:mm", "Datetime(ms)"), ("h:mm AM/PM", "Duration(ms)"), ("[h]:mm", "Duration(ms)"), ("[ss].0", "Duration(ms)"),
+        ("mmmm", "Date"), ("[$-409]d\\-mmm;@", "Date"), ("0.00", "I64"), ("\"day\" 0", "I64"), ("0\\d", "I64"), ("[Red]0;[Blue]yy", "I64"), ("0_d*h", "I64"),
+        ("[Magenta]General", "I64"), ("h A/P", "Duration(ms)"),
+    ])
+    fn formatsSayWhatIsATime(_ code: String, _ type: String) throws {
+        let parts = try ZipArchive(book("<row><c s=\"0\"><v>5</v></c></row>"))
+        var made: (String, String)[>..] = []
+        for entry in parts.entries {
+            let isStyles = entry.name == "xl/styles.xml"
+            let code = code.replacing("\"", with: "&quot;")
+            made.append((
+                entry.name,
+                isStyles
+                ? "<styleSheet xmlns=\"\(space)\"><numFmts><numFmt numFmtId=\"170\" formatCode=\"\(code)\"/></numFmts><cellXfs><xf numFmtId=\"170\"/></cellXfs></styleSheet>"
+                : try String.fromUtf8(try parts.read(entry))
+            ))
+        }
+
+        var options = XlsxOptions()
+        options.hasHeader = false
+        expect("\(types(try DataFrame.parseXlsx(bytes: zipped(made), options))[0])" == type)
+    }
+
+    /// As of files that keep to the standard strictly, and of programs that give every
+    /// name a prefix.
+    @test
+    fn otherNamespaces() throws {
+        let strict = "http://purl.oclc.org/ooxml"
+        let bytes = zipped([
+            ("_rels/.rels", "<p:Relationships xmlns:p=\"\(package)\"><p:Relationship Id=\"a\" Type=\"\(strict)/officeDocument/relationships/officeDocument\" Target=\"/book.xml\"/></p:Relationships>"),
+            (
+                "book.xml",
+                "<x:workbook xmlns:x=\"\(strict)/spreadsheetml/main\" xmlns:q=\"\(strict)/officeDocument/relationships\"><x:sheets><x:sheet name=\"Chart\" q:id=\"c\"/><x:sheet name=\"A\" q:id=\"b\"/></x:sheets></x:workbook>"
+            ),
+            (
+                "_rels/book.xml.rels",
+                "<Relationships xmlns=\"\(package)\"><Relationship Id=\"b\" Type=\"\(strict)/officeDocument/relationships/worksheet\" Target=\"a.xml\"/><Relationship Id=\"c\" Type=\"\(strict)/officeDocument/relationships/chartsheet\" Target=\"c.xml\"/></Relationships>"
+            ),
+            ("a.xml", "<x:worksheet xmlns:x=\"\(strict)/spreadsheetml/main\"><x:sheetData><x:row><x:c t=\"str\"><x:v>n</x:v></x:c></x:row><x:row><x:c><x:v>1</x:v></x:c></x:row></x:sheetData></x:worksheet>"),
+        ])
+        expect(csv(try DataFrame.parseXlsx(bytes: bytes)) == "n\n1\n")
+    }
+
+    /// A sheet that is read in pieces, by any number of threads, is as it is in one.
+    @test
+    fn piecesMakeTheSame() throws {
+        let count = 60_000
+        let frame = try DataFrame([
+            Series("id", (0..<count).map { $0 }),
+            Series("part", (0..<count).map { $0 % 7 == 0 ? none : F64($0) / 4 }),
+            Series("text", (0..<count).map { "text \($0 % 1000)" }),
+            Series("late", (0..<count).map { $0 == count - 1 ? "x" : none as String? }),
+        ])
+        let bytes = try frame.toXlsx()
+        for degree in [1, 3, 0] {
+            var options = XlsxOptions()
+            options.degree = degree
+            let read = try DataFrame.parseXlsx(bytes: bytes, options)
+            expect(read.schema == frame.schema)
+            expect(csv(read) == csv(frame))
+        }
+    }
+
+    /// Rows are counted on from one piece to the next, and what looks like one in a
+    /// comment is none.
+    @test(arguments: ["", "<!-- <row><c><v>7</v></c></row> -->"])
+    fn piecesWithoutNumbers(_ last: String) throws {
+        let count = 70_000
+        let rows = (0..<count).map { "<row><c t=\"str\"><v>row \($0)</v></c><c><v>\($0)</v></c></row>" }.joined("")
+        var options = XlsxOptions()
+        options.hasHeader = false
+        options.skippedRows = 60_000
+        let frame = try DataFrame.parseXlsx(bytes: book(rows + last), options)
+        expect(frame.rowCount == 10_000)
+        expect(frame.columns[1].value(at: 0, as: Int.self) == 60_000)
+        expect(frame.columns[1].value(at: 9_999, as: Int.self) == 69_999)
+    }
+
+    @test
+    fn whatIsNoWorkbook() {
+        fn read(_ bytes: U8[>..]) -> String => text { _ = try DataFrame.parseXlsx(bytes: bytes) }
+
+        expect(read([]) == "cannot read xlsx: it is not xlsx")
+        expect(read([0xD0, 0xCF, 0x11, 0xE0, 0xA1]) == "cannot read xlsx: it is encrypted, or of a version of Excel before 2007: save it as xlsx without a password")
+        expect(read([0x50, 0x4B, 3, 4]).hasPrefix("cannot read xlsx: the zip archive is corrupt"))
+        expect(read(zipped([("a.txt", "a")])) == "cannot read xlsx: it is no workbook")
+        fn start(_ target: String) -> (String, String) {
+            return ("_rels/.rels", "<Relationships xmlns=\"\(package)\"><Relationship Id=\"a\" Type=\"\(office)/officeDocument\" Target=\"\(target)\"/></Relationships>")
+        }
+
+        expect(read(zipped([start("a.xml")])) == "cannot read xlsx: it has no a.xml")
+        expect(read(zipped([start("a.xml"), ("a.xml", "<document/>")])) == "cannot read xlsx: it is no workbook")
+        expect(read(zipped([start("a.xml"), ("a.xml", "<workbook/>")])) == "cannot read xlsx: it has no sheet at 0: there are no sheets")
+        expect(read(zipped([start("a.bin")])) == "cannot read xlsx: it is a binary workbook, xlsb, which is not read: save it as xlsx")
+        expect(text { _ = try DataFrame.xlsxSheetNames("no-such-file.xlsx") }.hasPrefix("cannot read no-such-file.xlsx: "))
+    }
+
+    @test(arguments: [
+        ("<row><c><v>x</v></c></row>", "A1 is a number, and has \"x\""),
+        ("<row><c r=\"AB1\" t=\"s\"><v>0</v></c></row>", "AB1 is text 0 of 0"),
+        ("<row><c t=\"d\"><v>soon</v></c></row>", "A1 is a date, and has \"soon\""),
+        ("<row><c r=\"7\"><v>1</v></c></row>", "the sheet has a cell \"7\""),
+        ("<row><c r=\"XFE1\"><v>1</v></c></row>", "the sheet has a cell in no row, or past column XFD"),
+        ("<row r=\"2\"/><row r=\"2\"/>", "the sheet has row 2 after row 2"),
+        ("<row r=\"1048577\"/>", "the sheet has row 1048577 after row 0"),
+        ("<row><c></row>", "the sheet cannot be read: </row> where </c> is wanted"),
+    ])
+    fn whatIsWrongInASheet(_ rows: String, _ reason: String) {
+        expect(failure(rows) == "cannot read xlsx: \(reason)")
+    }
+
+    @test
+    fn everyTypeIsWritten() throws {
+        let days = [Date.of(year: 1900, month: 1, day: 1), none, Date.of(year: 9999, month: 12, day: 31)]
+        let moment = LocalDateTime.of(year: 2026, month: 12, day: 17, hour: 13, minute: 45, second: 30, nanosecond: 250_000_000)!
+        let frame = try DataFrame([
+            Series("i", [-1, none, 9_007_199_254_740_992]),
+            Series("f", [0.1, none, -1e300]),
+            Series("ok", [true, none, false]),
+            Series("text", ["=1+1", "", " _x0041_ <&>\r\n\u{1}"]),
+            Series("day", days),
+            Series("at", [moment, none, LocalDateTime.of(year: 1900, month: 1, day: 1)]),
+            Series("long", [Duration.hours(30), none, Duration.milliseconds(-1500)]),
+        ])
+        let read = try DataFrame.parseXlsx(bytes: try frame.toXlsx())
+        expect(csv(read) == csv(frame))
+        expect(types(read)[0..<5].toArray() == [.I64, .F64, .Bool, .String, .Date])
+    }
+
+    @test
+    fn narrowTypesAreRead() throws {
+        let numbers = try DataFrame([Series("id", [1, 2, 3]), Series("n", [1, none, 100])])
+        let all: DataType[>..] = [.I8, .I16, .I32, .U8, .U16, .U32, .U64, .F32, .Decimal(precision: 10, scale: 2), .Categorical]
+        var columns = all.map { col("n").cast(to: $0).renamed("\($0)") }
+        columns.append(col("id"))
+        let frame = try numbers.select(columns)
+        let read = try DataFrame.parseXlsx(bytes: try frame.toXlsx())
+        for (at, type) in all.enumerated() {
+            expect(read.columns[at].type == (type == .Categorical ? .String : .I64))
+            expect(read.columns[at].column.isNull(at: 1))
+        }
+    }
+
+    @test
+    fn momentsInAZoneAreTheirClocks() throws {
+        let frame = try DataFrame([Series("at", [LocalDateTime.of(year: 2026, month: 7, day: 1, hour: 10)])])
+            .withColumns([col("at").cast(to: .Datetime(unit: .Second, zone: none)).zoned(in: "Europe/Prague")])
+        expect(csv(try DataFrame.parseXlsx(bytes: try frame.toXlsx())) == "at\n2026-07-01T10:00:00\n")
+    }
+
+    @test
+    fn whatASheetCannotHold() throws {
+        fn written(_ series: Series) -> String => text { _ = try DataFrame([series]).toXlsx() }
+
+        expect(written(Series("n", [1, 9_007_199_254_740_993])) == text {
+            throw .InvalidValue(name: "n", row: 1, reason: "9007199254740993 has more digits than a sheet keeps: cast it to String")
+        })
+
+        expect(written(try Series("d", [Date.of(year: 1899, month: 12, day: 31)])).contains("is not between 1900 and 9999, which a sheet has"))
+        expect(written(Series("t", [(0..<32_768).map { _ in "x" }.joined("")])).contains("a text of 32768 characters, and a cell holds 32767"))
+        expect(written(Series("b", [[1 as U8, 2][0...]])).contains("as xlsx"))
+        let long = try DataFrame([Series("n", [9_007_199_254_740_993])]).select([col("n").cast(to: .Decimal(precision: 20, scale: 1))])
+        expect(text { _ = try long.toXlsx() }.contains("9007199254740993.0 has more digits than a sheet keeps"))
+        let wide = try DataFrame([Series("n", (0..<1_048_576).map { $0 })])
+        expect(text { _ = try wide.toXlsx() }.contains("1048576 rows and 1 columns in a sheet"))
+
+        let odd = try DataFrame([Series("f", [F64.nan, F64.infinity, 1.5])])
+        expect(try DataFrame.parseXlsx(bytes: try odd.toXlsx()).columns[0].toArray(of: F64.self) == [.None, .None, 1.5])
+    }
+
+    @test
+    fn aFileIsWritten() throws {
+        let directory = try Temp.directory()
+        defer {
+            try? directory.remove()
+        }
+
+        let path = directory.path.appending("frame.xlsx")
+        let frame = try DataFrame([Series("id", [1, 2])])
+        try frame.writeXlsx(to: path)
+        expect(csv(try DataFrame.readXlsx(path)) == "id\n1\n2\n")
+        expect(try frame.toXlsx() == frame.toXlsx())
+        expect(try DataFrame.parseXlsx(bytes: try DataFrame([]).toXlsx()).columnCount == 0)
+        expect(text { try frame.writeXlsx(to: directory.path.appending("no").appending("frame.xlsx")) }.hasPrefix("cannot write "))
+    }
+}

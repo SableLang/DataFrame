@@ -1,0 +1,119 @@
+module DataFrame
+
+import Sable.Serialize.Xml
+import Sable.Text
+
+// The parts of a workbook, which are XML.
+
+extension XmlReader {
+    /// An attribute that is a whole number.
+    fn number(_ name: String) -> Int? => self.attribute(name).flatMap { try? Int.parse($0) }
+}
+
+/// Runs the body for where each element starts and ends, by its name without a prefix.
+/// What newer versions add is in namespaces of its own, some of it under the same names,
+/// and is passed over.
+fn eachElement(_ bytes: U8[>..], _ part: String, _ body: (XmlReader, String, Bool) throws(XlsxFailure) -> Void) throws(XlsxFailure) {
+    let reader: XmlReader
+    do {
+        reader = try XmlReader(bytes: bytes)
+    } catch {
+        throw xlsxFailure(part, error)
+    }
+
+    // The root's.
+    var space: String? = none
+    while let kind = try nextNode(reader, part) {
+        if kind != .StartElement && kind != .EndElement {
+            continue
+        }
+
+        if space == none {
+            space = reader.namespace
+        }
+
+        if reader.namespace == space {
+            try body(reader, reader.localName, kind == .StartElement)
+        }
+    }
+}
+
+fn nextNode(_ reader: XmlReader, _ part: String) throws(XlsxFailure) -> XmlNodeKind? {
+    do {
+        return try reader.next()
+    } catch {
+        throw xlsxFailure(part, error)
+    }
+}
+
+/// The text up to the end of the element that the reader is at the start of, what is in
+/// others within it left out.
+fn elementText(_ reader: XmlReader, _ part: String) throws(XlsxFailure) -> String {
+    let depth = reader.depth
+    var text = ""
+    while let kind = try nextNode(reader, part) {
+        match kind {
+            case .Text | .CData                          => text = text.isEmpty ? reader.value : text + reader.value
+            case .EndElement where reader.depth == depth => break
+            default                                      => { }
+        }
+    }
+
+    return text
+}
+
+/// A text as Excel means it, which writes a character that XML does not have as
+/// `_x0007_`.
+fn unescaped(_ text: String) -> String {
+    if !text.contains("_x") {
+        return text
+    }
+
+    let bytes = text.utf8.toArray()
+    var units: U16[>..] = []
+    var made: U8[>..] = []
+    fn flush() {
+        // Two of them may be one character.
+        made.append(contentsOf: String.fromUtf16Lossy(units).utf8)
+        units = []
+    }
+
+    var at = 0
+    while at < bytes.count {
+        if let unit = escapedUnit(bytes[at...]) {
+            units.append(unit)
+            at += 7
+            continue
+        }
+
+        flush()
+        made.append(bytes[at])
+        at += 1
+    }
+
+    flush()
+    return try! .fromUtf8(made)
+}
+
+/// The character that the bytes begin with, where they begin as `_x0007_` does.
+fn escapedUnit(_ bytes: U8[:]) -> U16? {
+    if bytes.count < 7 || bytes[0] != 0x5F || bytes[1] != 0x78 || bytes[6] != 0x5F {
+        return none
+    }
+
+    var unit: U16 = 0
+    for byte in bytes[2..<6] {
+        let digit = match byte {
+            case 0x30...0x39 => byte - 0x30
+            case 0x41...0x46 => byte - 0x37
+            case 0x61...0x66 => byte - 0x57
+            default          => return none
+        }
+
+        unit = unit << 4 | U16(digit)
+    }
+
+    return unit
+}
+
+private fn xlsxFailure(_ part: String, _ error: XmlError) -> XlsxFailure => XlsxFailure { reason: "\(part) cannot be read: \(error.reason)" }

@@ -1,0 +1,44 @@
+module DataFrame
+
+/// How a sheet is made a frame, by `DataFrame.readXlsx` and `DataFrame.parseXlsx`.
+///
+/// ```sable
+/// var options = XlsxOptions()
+/// options.skippedRows = 1
+/// options.hasHeader = false
+/// options.types = ["column_1": .I32]
+/// let frame = try! DataFrame.parseXlsx(bytes: try! DataFrame([Series("id", [1, 2])]).toXlsx(), options)
+/// assert(frame.schema == (try! Schema([Field("column_1", .I32)])))
+/// ```
+public struct XlsxOptions {
+    /// Which sheet: the first unless another is asked for.
+    public var sheet: XlsxSheet = .At(0)
+
+    /// How many rows of the sheet are passed over first, empty ones counted too, as where
+    /// there is a title over the table.
+    public var skippedRows: Int = 0
+
+    /// Whether the first row that is not empty has the names of the columns. Without it,
+    /// and for a column that has none in it, they are `column_1`, `column_2` and so on by
+    /// their places in the table.
+    public var hasHeader: Bool = true
+
+    /// The types of the columns that are not to be what their cells say, by name. A
+    /// number is made a time as Excel counts them.
+    public var types: Dictionary<String, DataType> = [:]
+
+    /// Texts that stand for a null. An empty one is a text, as a formula may give it,
+    /// unless it is among these.
+    public var nullTexts: String[>..] = []
+
+    /// Whether a value that does not make its column's type is a null, rather than an
+    /// error.
+    public var invalidAsNull: Bool = false
+
+    /// How many threads read with at most; 0 for as many as there are workers. The frame
+    /// is the same for any.
+    public var degree: Int = 0
+
+    /// The defaults: the first sheet, with a header.
+    public init() { }
+}

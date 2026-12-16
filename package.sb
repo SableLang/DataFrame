@@ -28,6 +28,7 @@ let manifest = Package {
         // Files that tests read, by name.
         reaches: [
             TestReach { code: ["tests/data/arrow/"], tests: ["tests/Arrow/*.sb"] },
+            TestReach { code: ["tests/data/xlsx/"], tests: ["tests/Xlsx/*.sb"] },
             TestReach { code: ["tests/data/parquet/"], tests: ["tests/Parquet/*.sb"] },
         ],
     },

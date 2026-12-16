@@ -1,0 +1,29 @@
+module XlsxWriteOptionsTests
+
+import DataFrame
+import Sable.Testing
+
+@suite
+class XlsxWriteOptionsTests {
+    @test
+    fn aSheetsNameAndNoHeader() throws {
+        var options = XlsxWriteOptions()
+        options.sheetName = "A & \"B\""
+        options.hasHeader = false
+        var reading = XlsxOptions()
+        reading.sheet = .Named(options.sheetName)
+        reading.hasHeader = false
+        let frame = try DataFrame.parseXlsx(bytes: try DataFrame([Series("id", [5, 6])]).toXlsx(options), reading)
+        expect(frame.schema.names == ["column_1"])
+        expect(frame.columns[0].toArray(of: Int.self) == [5, 6])
+    }
+
+    @test(arguments: ["", "a/b", "'a", "a name of more than 31 characters"])
+    fn namesThatNoSheetHas(_ name: String) {
+        expectPanic {
+            var options = XlsxWriteOptions()
+            options.sheetName = name
+            _ = try! DataFrame([Series("id", [5])]).toXlsx(options)
+        }
+    }
+}
