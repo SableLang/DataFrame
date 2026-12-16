@@ -12,6 +12,8 @@ final class FrameSource: ScanSource {
 
     var text: String => "\(frame.rowCount) \(frame.rowCount == 1 ? "row" : "rows")"
 
+    var isAtHand: Bool => true
+
     fn isSame(as other: any ScanSource) -> Bool => (other as? FrameSource) === self
 
     fn read(_ names: String[>..], where condition: Expr?) throws(FrameError) -> DataFrame {

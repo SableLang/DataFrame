@@ -1,0 +1,161 @@
+module DataFrame
+
+import Sable.Serialize.Csv
+
+/// Finds the quoted fields of CSV as `CsvReader` has them, and by them where
+/// records end: a line break is one's end unless it is in quotes.
+struct CsvQuotes {
+    let bytes: U8[:]
+    let delimiter: U8
+    let quote: U8?
+    let escape: U8?
+    let comment: U8?
+    let trims: Bool
+
+    /// Where the fields looked for next begin, which is in no quoted one.
+    private var at: Int
+
+    // The bytes before this are passed, and whether a record begins here.
+    private var floor: Int
+    private var isRecordStart: Bool = true
+
+    /// From where a record begins.
+    init(_ bytes: U8[:], _ dialect: CsvDialect, from start: Int = 0) {
+        self.bytes = bytes
+        delimiter = dialect.delimiter
+        quote = dialect.quote
+        escape = dialect.escape == dialect.quote ? none : dialect.escape
+        comment = dialect.comment
+        trims = dialect.trim
+        at = start
+        floor = start
+    }
+
+    /// The next quoted field that begins before the limit: where its quotes
+    /// are, the last past the end where it is not closed.
+    mutating fn next(before limit: Int) -> (open: Int, close: Int)? {
+        guard let quote else {
+            return none
+        }
+
+        while at < limit {
+            guard let found = bytes[at..<limit].firstIndex(of: quote) else {
+                at = limit
+                return none
+            }
+
+            let open = at + found
+            if let end = self.commentEnd(open) {
+                at = end
+                floor = end
+                isRecordStart = false
+            } else if self.isFieldStart(open) {
+                let close = self.close(open)
+                at = smaller(close + 1, bytes.count)
+                floor = at
+                isRecordStart = false
+                return (open, close)
+            } else {
+                // One in a field that is not quoted is taken as it is.
+                at = open + 1
+            }
+        }
+
+        return none
+    }
+
+    /// Where the record that the target is in ends, past its line break, and
+    /// another may begin. Records before it must have been passed by this, or
+    /// begin where it does.
+    mutating fn recordEnd(from target: Int, breaks: U8[:]) -> Int {
+        var from = target
+        while true {
+            while let field = self.next(before: from) {
+                from = larger(from, smaller(field.close + 1, bytes.count))
+            }
+
+            guard let found = bytes[from...].firstIndex(ofAny: breaks) else {
+                return bytes.count
+            }
+
+            let end = from + found
+            if let field = self.next(before: end) {
+                from = smaller(field.close + 1, bytes.count)
+                continue
+            }
+
+            let isPair = bytes[end] == carriageReturn && end + 1 < bytes.count && bytes[end + 1] == lineFeed
+            at = end + (isPair ? 2 : 1)
+            floor = at
+            isRecordStart = true
+            return at
+        }
+    }
+
+    /// Whether a quote there opens a field: nothing of the field is before it.
+    private fn isFieldStart(_ open: Int) -> Bool {
+        var before = open
+        while trims && before > floor && isBlank(bytes[before - 1]) && bytes[before - 1] != delimiter {
+            before -= 1
+        }
+
+        if before == floor {
+            return isRecordStart
+        }
+
+        return isBreak(bytes[before - 1]) || bytes[before - 1] == delimiter
+    }
+
+    /// Where the comment that the place is in ends; none where it is in none.
+    private fn commentEnd(_ place: Int) -> Int? {
+        guard let comment else {
+            return none
+        }
+
+        var start = place
+        while start > floor && !isBreak(bytes[start - 1]) {
+            start -= 1
+        }
+
+        if bytes[start] != comment || (start > 0 && !isBreak(bytes[start - 1])) {
+            return none
+        }
+
+        var end = place
+        while end < bytes.count && !isBreak(bytes[end]) {
+            end += 1
+        }
+
+        return end
+    }
+
+    private fn close(_ open: Int) -> Int {
+        let quote = quote!
+        var from = open + 1
+        while from < bytes.count {
+            let rest = bytes[from...]
+            guard let found = escape == none ? rest.firstIndex(of: quote) : rest.firstIndex(ofAny: [quote, escape!]) else {
+                return bytes.count
+            }
+
+            let stop = from + found
+            // An escape, or a quote written twice, is of the field, as is the one
+            // after it.
+            let isPair = escape == none ? stop + 1 < bytes.count && bytes[stop + 1] == quote : bytes[stop] == escape!
+            if !isPair {
+                return stop
+            }
+
+            from = stop + 2
+        }
+
+        return bytes.count
+    }
+}
+
+let lineFeed: U8 = 0x0A
+let carriageReturn: U8 = 0x0D
+
+fn isBreak(_ byte: U8) -> Bool => byte == lineFeed || byte == carriageReturn
+
+private fn isBlank(_ byte: U8) -> Bool => byte == 0x20 || byte == 0x09

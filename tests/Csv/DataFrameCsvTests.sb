@@ -1,0 +1,388 @@
+module DataFrameCsvTests
+
+import DataFrame
+import Sable.IO
+import Sable.Serialize.Csv
+import Sable.Testing
+import Sable.Time
+
+fn error(_ body: () throws(FrameError) -> Void) -> String {
+    do {
+        try body()
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+/// The types and values as text, every digit of a float.
+fn written(_ frame: DataFrame) -> String {
+    var text = "\(frame.rowCount) rows of \(frame.schema)\n"
+    for column in frame.columns where column.type == .F64 {
+        text += "\(column.name): \(column.toArray(of: F64.self))\n"
+    }
+
+    return text + frame.table(TableFormat { width: none, rows: 10_000, valueWidth: 200 })
+}
+
+fn texts(_ frame: DataFrame, _ at: Int) -> String?[>..] => frame.columns[at].toArray(of: String.self)
+
+/// Runs the body with the path of a file that holds the text, and removes it.
+fn withFile(_ name: String, _ text: String, _ body: (String) throws -> Void) throws {
+    let directory = try Temp.directory()
+    defer {
+        try! directory.remove()
+    }
+
+    let path = "\(directory.path.appending("\(name).csv"))"
+    try File.write(path, text)
+    try body(path)
+}
+
+fn options(_ change: (inout CsvOptions) -> Void) -> CsvOptions {
+    var options = CsvOptions()
+    change(&options)
+    return options
+}
+
+@test
+fn typesAreInferred() throws {
+    let text = """
+    flag,id,size,name,mixed,big,none,day
+    true,1,1.5,ann,1,1,,2024-01-02
+    false,-2,nan,bob,x,18446744073709551616,,2024-01-03
+    ,+3,4,,2.5,,,
+    """
+    let frame = try DataFrame.parseCsv(text)
+    expect(frame.schema == (try Schema([
+        Field("flag", .Bool), Field("id", .I64), Field("size", .F64), Field("name", .String),
+        Field("mixed", .String), Field("big", .String), Field("none", .String), Field("day", .String),
+    ])))
+    expect(frame.columns[0].toArray(of: Bool.self) == [true, false, none])
+    expect(frame.columns[1].toArray(of: Int.self) == [1, -2, 3])
+    expect(frame.columns[2].value(at: 1, as: F64.self)!.isNaN && frame.columns[2].value(at: 2, as: F64.self) == 4)
+    expect(texts(frame, 3) == ["ann", "bob", none])
+    expect(texts(frame, 5) == ["1", "18446744073709551616", none])
+    expect(texts(frame, 6) == [none, none, none])
+}
+
+@test
+fn timesAreInferredWhenAsked() throws {
+    let text = "a,b,c\n2024-01-02,2024-01-02T03:04:05,2024-01-02T03:04:05Z\n2024-01-03,2024-01-02,2024-01-02T03:04:05+01:00\n"
+    let schema = try DataFrame.parseCsv(text, options { $0.infersTimes = true }).schema
+    expect(schema.type(of: "a") == .Date)
+    expect(schema.type(of: "b") == .Datetime(unit: .Microsecond, zone: none))
+    expect(schema.type(of: "c") == .Datetime(unit: .Microsecond, zone: "UTC"))
+    expect(try DataFrame.parseCsv(text).schema.fields.allSatisfy { $0.type == .String })
+}
+
+@test
+fn typesAreInferredFromTheFirstRows() throws {
+    let text = "a,b\n1,x\n2,y\n3.5,z\n"
+    expect(try DataFrame.parseCsv(text).schema.type(of: "a") == .F64)
+    expect(try DataFrame.parseCsv(text, options { $0.inferredRows = none }).schema.type(of: "a") == .F64)
+    let few = options { $0.inferredRows = 2 }
+    expect(error { _ = try DataFrame.parseCsv(text, few) } == "column 'a', row 2: '3.5' does not make I64, on line 4 of CSV; the type is inferred from the first 2 rows, and may be given")
+    expect(try DataFrame.parseCsv(text, options {
+        $0.inferredRows = 2;
+        $0.types = ["a": .F64]
+    }).columns[0].toArray(of: F64.self) == [1, 2, 3.5])
+
+    expect(try DataFrame.parseCsv(text, options { $0.inferredRows = 0 }).schema.type(of: "a") == .String)
+}
+
+@test
+fn aSchemaIsGiven() throws {
+    let schema = try Schema([Field("a", .I8), Field("b", .Categorical), Field("c", .F32), Field("d", .Decimal(precision: 5, scale: 2))])
+    let text = "a,b,c,d\n1,x,0.1,1.5\n,y,,\n"
+    let frame = try DataFrame.parseCsv(text, options { $0.schema = schema })
+    expect(frame.schema == schema)
+    expect(frame.columns[0].toArray(of: I8.self) == [1, none] && texts(frame, 1) == ["x", "y"])
+    expect(frame.columns[2].toArray(of: F32.self) == [0.1, none])
+
+    expect(error { _ = try DataFrame.parseCsv("a,b,c,d\n300,x,1,1\n", options { $0.schema = schema }) } == "column 'a', row 0: '300' does not make I8, on line 2 of CSV")
+    expect(error { _ = try DataFrame.parseCsv("a,c\n1,2\n", options { $0.schema = schema }) }
+        == "cannot read CSV: its columns are \"a\", \"c\", and those of the schema \"a\", \"b\", \"c\", \"d\"")
+    expect(error { _ = try DataFrame.parseCsv("a\n1\n", options { $0.types = ["b": .I8] }) } == "there is no column 'b': there is only 'a'")
+    // Without a header the schema names the columns.
+    let bare = options {
+        $0.schema = schema;
+        $0.dialect.hasHeader = false
+    }
+
+    expect(try DataFrame.parseCsv("1,x,2,3\n", bare).schema == schema)
+    expect(error { _ = try DataFrame.parseCsv("1,x\n", bare) } == "cannot read CSV: line 1: 2 fields for 4 columns")
+    expect(try DataFrame.parseCsv("", bare).schema == schema)
+}
+
+@test
+fn quotedFieldsHoldAnything() throws {
+    let text = "a,b\r\n\"x,\"\"y\"\"\",1\r\n\"two\r\nlines\",2\r\n5\" pipe,3\r\n"
+    let frame = try DataFrame.parseCsv(text)
+    expect(texts(frame, 0) == ["x,\"y\"", "two\r\nlines", "5\" pipe"])
+    expect(frame.columns[1].toArray(of: Int.self) == [1, 2, 3])
+
+    let escaped = options { $0.dialect.escape = 0x5C }
+    expect(texts(try DataFrame.parseCsv("a,b\n\"x\\\"\n,\",\"\"\n", escaped), 0) == ["x\"\n,"])
+    expect(texts(try DataFrame.parseCsv("a,b\n\"x\\\"\n,\",\"\"\n", escaped), 1) == [""])
+    let tabs = options { $0.dialect = .tsv() }
+    expect(texts(try DataFrame.parseCsv("a\tb\n\"\"\t1\n", tabs), 0) == ["\"\""])
+}
+
+@test
+fn emptyFieldsAreNullsAndEmptyTextsAreNot() throws {
+    let text = "a,b,c\n,,\n\"\",\"\",\"\"\nx,1,\"\0\"\n\"a,\"\"\"\",b\",2,\"\"\n"
+    let frame = try DataFrame.parseCsv(text)
+    expect(texts(frame, 0) == [none, "", "x", "a,\"\",b"])
+    expect(frame.columns[1].toArray(of: Int.self) == [none, none, 1, 2])
+    expect(texts(frame, 2) == [none, "", "\0", ""])
+
+    let nulls = options { $0.nullTexts = ["NA", "-"] }
+    let other = try DataFrame.parseCsv("a,b\nNA,-\n1,\"NA\"\n", nulls)
+    expect(other.columns[0].toArray(of: Int.self) == [none, 1] && other.columns[1].nullCount == 2)
+}
+
+@test
+fn valuesThatAreWrongAreNullsWhenAsked() throws {
+    let schema = try Schema([Field("a", .I64), Field("b", .F64), Field("c", .Date)])
+    let text = "a,b,c\n1,x,2024-01-02\nx,2,nothing\n3,3,\n"
+    let frame = try DataFrame.parseCsv(text, options {
+        $0.schema = schema;
+        $0.invalidAsNull = true
+    })
+
+    expect(frame.columns[0].toArray(of: Int.self) == [1, none, 3])
+    expect(frame.columns[1].toArray(of: F64.self) == [none, 2, 3])
+    expect(frame.columns[2].nullCount == 2)
+    // Of several the first row's is the error.
+    expect(error { _ = try DataFrame.parseCsv(text, options { $0.schema = schema }) } == "column 'b', row 0: 'x' does not make F64, on line 2 of CSV")
+}
+
+@test
+fn malformedRecordsAreRefusedWithTheirLine() throws {
+    expect(error { _ = try DataFrame.parseCsv("a,b\n1,2\n\n1,2,3\n") } == "cannot read CSV: line 4: 3 fields for 2 columns")
+    expect(error { _ = try DataFrame.parseCsv("a,b\n1,2\n1\n") } == "cannot read CSV: line 3: 1 field for 2 columns")
+    expect(error { _ = try DataFrame.parseCsv("a,b\n\"\",2\n\"\",\"3\"x\n") }
+        == "cannot read CSV: line 3, column 7: a quoted field is followed by something other than a delimiter or a line break")
+    expect(error { _ = try DataFrame.parseCsv("a,b\n1,2\n3,\"4\n5,6\n") } == "cannot read CSV: line 3, column 3: a quoted field is not closed")
+    expect(error { _ = try DataFrame.parseCsv("\"a,b\n") } == "cannot read CSV: line 1, column 1: a quoted field is not closed")
+    expect(error { _ = try DataFrame.parseCsv(bytes: [0x61, 0x0A, 0xFF, 0x0A]) } == "cannot read CSV: line 2, column 1: the record is not UTF-8")
+    expect(error { _ = try DataFrame.parseCsv("a,a\n1,2\n") } == "columns 0 and 1 are both named 'a'")
+
+    let flexible = options { $0.dialect.flexible = true }
+    let frame = try DataFrame.parseCsv("a,b\n1\n1,2,3\n", flexible)
+    expect(frame.columns[0].toArray(of: Int.self) == [1, 1] && frame.columns[1].toArray(of: Int.self) == [none, 2])
+
+    // Past the rows that types are inferred from, in whichever piece.
+    var text = "a,b\n"
+    for at in 0..<500 {
+        text += "\(at),\"x\r\"\r\n"
+    }
+
+    for size in [16, 100, 1 << 20] {
+        let few = options {
+            $0.inferredRows = 3;
+            $0.pieceSize = size
+        }
+
+        expect(error { _ = try DataFrame.parseCsv(text + "7\n8,9,0\n", few) } == "cannot read CSV: line 1002: 1 field for 2 columns", "\(size)")
+        expect(error { _ = try DataFrame.parseCsv(text + "x,y\nz,y\n", few) }.hasPrefix("column 'a', row 500: 'x' does not make I64, on line 1002 of CSV; "), "\(size)")
+        expect(error { _ = try DataFrame.parseCsv(text + "1,\"y\nz,y\n", few) } == "cannot read CSV: line 1002, column 3: a quoted field is not closed", "\(size)")
+    }
+}
+
+@test
+fn headersAndWhatIsNoRecord() throws {
+    let bare = options { $0.dialect.hasHeader = false }
+    let frame = try DataFrame.parseCsv("1,x\n2,y\n", bare)
+    expect(frame.schema.names == ["column_1", "column_2"] && frame.rowCount == 2)
+    let commented = options { $0.dialect.comment = 0x23 }
+    let other = try DataFrame.parseCsv("\u{FEFF}\n# \"one\n\n#two\na,b\n#\"x\n1,\"\"\n\n#end", commented)
+    expect(other.schema.names == ["a", "b"] && other.rowCount == 1 && texts(other, 1) == [""])
+    expect(texts(try DataFrame.parseCsv("\"a\nb\",c\n\"x\n#y\",\"\"\n", commented), 1) == [""])
+    let trimmed = options { $0.dialect.trim = true }
+    let third = try DataFrame.parseCsv("a , b\n 1 , \"x \" \n2, \"\" \n", trimmed)
+    expect(third.columns[0].toArray(of: Int.self) == [1, 2] && texts(third, 1) == ["x ", ""])
+    expect(try DataFrame.parseCsv("a,b\r1,2\r3,4\r").rowCount == 2)
+    expect(try DataFrame.parseCsv("\u{FEFF}\"a\",b\n1,2").schema.names == ["a", "b"])
+
+    expect(try DataFrame.parseCsv("").schema.count == 0)
+    expect(try DataFrame.parseCsv("\n\n").rowCount == 0)
+    let empty = try DataFrame.parseCsv("a,b\n")
+    expect(empty.rowCount == 0 && empty.schema == (try Schema([Field("a", .String), Field("b", .String)])))
+}
+
+/// Of every type that has a text.
+fn everything() throws -> DataFrame {
+    let numbers = try DataFrame([Series("n", [0, 1, none, -3, 250])])
+    var columns: Expr[>..] = []
+    let small = when(col("n") > 100, then: 7, otherwise: col("n"))
+    for type in [DataType.I8, .I16, .I32, .I64, .F32, .F64, .Bool, .Decimal(precision: 20, scale: 3), .Date, .Duration(unit: .Millisecond)] {
+        columns.append(small.cast(to: type).renamed("\(type)"))
+    }
+
+    for type in [DataType.U8, .U16, .U32, .U64] {
+        columns.append(when(small < 0, then: 9, otherwise: small).cast(to: type).renamed("\(type)"))
+    }
+
+    for unit in [TimeUnit.Second, .Millisecond, .Microsecond, .Nanosecond] {
+        for zone in [none, "UTC", "Europe/Prague"] as String?[>..] {
+            let type = DataType.Datetime(unit: unit, zone: zone)
+            columns.append((col("n") * 1_234_567_891).cast(to: type).renamed("\(type)"))
+        }
+    }
+
+    let frame = try numbers.select(columns)
+    let floats: F64?[>..] = [0.1, -0.0, F64.nan, none, 1e300]
+    let words: String?[>..] = ["", none, "a,\"b\"\r\nc", " x ", "#日本"]
+    let others = try DataFrame([
+        Series("floats", floats), Series("words", words), Series("kinds", words, type: .Categorical),
+    ])
+    let all = try others.withColumns([col("words").cast(to: .Binary).renamed("bytes")])
+    return try DataFrame.concatenated([frame, all], kind: .Horizontal)
+}
+
+@test
+fn framesRoundTrip() throws {
+    let frame = try everything()
+    let given = options { $0.schema = frame.schema }
+    expect(written(try DataFrame.parseCsv(frame.toCsv(), given)) == written(frame))
+    for dialect in [CsvDialect(delimiter: 0x3B, terminator: "\n"), CsvDialect(escape: 0x5C), CsvDialect(hasHeader: false, trim: true, comment: 0x23), .tsv()] {
+        if dialect.quote == none {
+            continue
+        }
+
+        let back = try DataFrame.parseCsv(frame.toCsv(dialect: dialect), options {
+            $0.schema = frame.schema;
+            $0.dialect = dialect
+        })
+
+        expect(written(back) == written(frame))
+    }
+
+    // With a text of their own, nulls need no quotes to be told apart.
+    let always = CsvDialect(quoting: .Always)
+    let back = try DataFrame.parseCsv(frame.toCsv(dialect: always, nullText: "NULL"), options {
+        $0.schema = frame.schema;
+        $0.nullTexts = ["NULL"]
+    })
+
+    expect(written(back) == written(frame))
+    let one = try frame.select([col("words")])
+    expect(texts(try DataFrame.parseCsv(one.toCsv(nullText: "NULL"), options { $0.nullTexts = ["NULL"] }), 0) == texts(one, 0))
+    expect(texts(try DataFrame.parseCsv(one.toCsv()), 0)[1] == "")
+    expect(try DataFrame([]).toCsv() == "")
+    expect(try frame.head(0).select([col("I8"), col("words")]).toCsv() == "I8,words\r\n")
+}
+
+@test
+fn whatHasNoTextIsNotWritten() throws {
+    let frame = try DataFrame([Series("a", [1, 2])])
+    expect(error { _ = try frame.select([col("a").list()]).toCsv() } == "col(\"a\") as CSV: there is no such operation on List(I64)")
+    let bytes: U8[>..] = [0xFF]
+    var builder = ColumnBuilder(.Binary)
+    builder.append(bytes as U8[:])
+    let binary = try DataFrame([Series("b", Column(builder.finish()))])
+    expect(error { _ = try binary.toCsv() }.hasPrefix("column 'b', row 0: "))
+    expect(error { try frame.writeCsv(to: "no/such/folder/a.csv") }.hasPrefix("cannot write no/such/folder/a.csv: "))
+    expect(error { _ = try DataFrame.readCsv("no/such/folder/a.csv") }.hasPrefix("cannot read no/such/folder/a.csv: "))
+}
+
+@test
+fn threadsAndPiecesChangeNothing() {
+    forAll(Gen<Int>.number(in: 0...1_000_000)) { (seed: Int) in
+        var random = SeededRandomNumberGenerator(seed: U64(seed))
+        let parts: String[>..] = ["x", "\"", ",", "\n", "\r\n", "\r", "#", " ", "", "日", "\\", "\"\""]
+        var (numbers, words): (Int?[>..], String?[>..]) = ([], [])
+        for _ in 0..<Int.random(in: 0...40, using: &random) {
+            numbers.append(Bool.random(using: &random) ? none : Int.random(in: -5...500, using: &random))
+            var word = ""
+            for _ in 0..<Int.random(in: 0...4, using: &random) {
+                word += parts[Int.random(in: 0..<parts.count, using: &random)]
+            }
+
+            words.append(Int.random(in: 0..<5, using: &random) == 0 ? none : word)
+        }
+
+        let frame = try! DataFrame([Series("w", words), Series("n", numbers), Series("v", words)])
+        for dialect in [CsvDialect(), CsvDialect(escape: 0x5C, trim: true, comment: 0x23, terminator: "\n")] {
+            let text = try! frame.toCsv(dialect: dialect)
+            for size in [1, 7, 60, 1 << 20] {
+                for degree in size == 7 ? [1, 4] : [4] {
+                    let chosen = options {
+                        $0.schema = frame.schema;
+                        $0.dialect = dialect;
+                        $0.pieceSize = size;
+                        $0.degree = degree
+                    }
+
+                    expect(written(try! DataFrame.parseCsv(text, chosen)) == written(frame), "\(size) \(text.debugDescription())")
+                    let inferring = options {
+                        $0.inferredRows = none;
+                        $0.dialect = dialect;
+                        $0.pieceSize = size;
+                        $0.degree = degree
+                    }
+
+                    var whole = inferring
+                    whole.pieceSize = 1 << 20
+                    expect(written(try! DataFrame.parseCsv(text, inferring)) == written(try! DataFrame.parseCsv(text, whole)))
+                }
+            }
+        }
+    }
+}
+
+@test
+fn anyBytesReadTheSameInPieces() {
+    // No CSV that anything wrote: an error is the same too.
+    forAll(Gen<Int>.number(in: 0...1_000_000)) { (seed: Int) in
+        var random = SeededRandomNumberGenerator(seed: U64(seed))
+        let parts: String[>..] = ["x", "\"", ",", "\n", "\n", "\r", "#", " ", "1", "\"\"", "\\"]
+        for _ in 0..<5 {
+            var text = "a,b\n"
+            for _ in 0..<Int.random(in: 0...40, using: &random) {
+                text += parts[Int.random(in: 0..<parts.count, using: &random)]
+            }
+
+            for dialect in [CsvDialect(flexible: true), CsvDialect(), CsvDialect(escape: 0x5C, trim: true, comment: 0x23, flexible: true)] {
+                fn read(_ size: Int) -> String {
+                    do {
+                        return written(try DataFrame.parseCsv(text, options {
+                            $0.types = ["a": .String, "b": .String];
+                            $0.dialect = dialect;
+                            $0.pieceSize = size
+                        }))
+                    } catch {
+                        return error.description()
+                    }
+                }
+
+                let expected = read(1 << 20)
+                for size in [1, 5, 13] {
+                    expect(read(size) == expected, "\(size) \(text.debugDescription())")
+                }
+            }
+        }
+    }
+}
+
+@test
+fn filesAreReadAndWritten() throws {
+    let frame = try everything()
+    try withFile("round", "") { path in
+        try frame.writeCsv(to: path)
+        expect(written(try DataFrame.readCsv(path, options { $0.schema = frame.schema })) == written(frame))
+        // Over what was there, however long.
+        try frame.head(1).writeCsv(to: path)
+        expect(try DataFrame.readCsv(path).rowCount == 1)
+    }
+
+    try withFile("none", "") { path in
+        expect(try DataFrame.readCsv(path).schema.count == 0)
+    }
+
+    // More rows than are written at once.
+    let long = try DataFrame([Series("n", (0..<40_000).map { $0 }), Series("t", (0..<40_000).map { "\($0 % 7)" })])
+    expect(try DataFrame.parseCsv(long.toCsv()).columns[0].toArray(of: Int.self).enumerated().allSatisfy { $0.1 == $0.0 })
+}

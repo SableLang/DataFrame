@@ -1,0 +1,13 @@
+module DataFrame
+
+/// Why a piece of CSV makes no rows.
+union CsvFailure {
+    /// The text is not CSV of the dialect: on which line of the piece, from 1.
+    Syntax(line: Int, column: Int, reason: String)
+
+    /// A record of the piece has another number of fields than there are columns.
+    FieldCount(line: Int, found: Int)
+
+    /// A value does not make the type of the column, of those read.
+    Value(column: Int, row: Int, line: Int, reason: String)
+}

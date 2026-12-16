@@ -1,0 +1,106 @@
+module LazyFrameCsvTests
+
+import DataFrame
+import Sable.IO
+import Sable.Testing
+
+/// Runs the body with the path of a file that holds the text, and removes it.
+fn withFile(_ name: String, _ text: String, _ body: (String) throws -> Void) throws {
+    let directory = try Temp.directory()
+    defer {
+        try! directory.remove()
+    }
+
+    let path = "\(directory.path.appending("\(name).csv"))"
+    try File.write(path, text)
+    try body(path)
+}
+
+fn error(_ body: () throws(FrameError) -> Void) -> String {
+    do {
+        try body()
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+let text: String = "shop,price,note,date\na,2,,x\nb,5,late,x\na,4,,y\nc,,x,z\n"
+
+/// The steps without the path, which is another on each machine.
+fn steps(_ query: LazyFrame, _ path: String) throws -> String => try query.explain().replacing(path, with: "sales.csv")
+
+@test
+fn onlyWhatIsUsedIsRead() throws {
+    try withFile("scan", text) { path in
+        let sales = try LazyFrame.scanCsv(path)
+        let query = sales.withColumns([(col("price") * 2).renamed("double")]).filter(col("price") > 2).select([col("shop"), col("double")])
+        expect(try steps(query, path) == """
+        select([col("shop"), col("double")])
+          withColumns([(col("price") * 2).renamed("double")])
+            scan csv "sales.csv", 2 of 4 columns: shop, price, where col("price") > 2
+        """)
+        for frame in [try query.collect(), try query.collect(optimized: false)] {
+            expect(frame.columns[0].toArray(of: String.self) == ["b", "a"])
+            expect(frame.columns[1].toArray(of: Int.self) == [10, 8])
+        }
+
+        // A condition on a column that is not among those read.
+        let notes = sales.filter(col("price") > 2).select([col("note")])
+        expect(try notes.collect().columns[0].toArray(of: String.self) == ["late", none])
+        expect(try sales.filter(col("price") > 100).collect().rowCount == 0)
+        expect(try sales.filter(col("price") > 100).collect().schema == sales.schema())
+        expect(try sales.schema() == DataFrame.readCsv(path).schema)
+        expect(try sales.select([Expr.rowCount]).collect().columns[0].toArray(of: Int.self) == [4])
+    }
+}
+
+@test
+fn conditionsGoByPieces() throws {
+    var rows = "n,t\n"
+    for at in 0..<300 {
+        rows += "\(at),\"\(at % 3 == 0 ? "" : "x\ny")\"\n"
+    }
+
+    try withFile("pieces", rows) { path in
+        let frame = try DataFrame.readCsv(path)
+        for size in [1, 50, 1 << 20] {
+            var options = CsvOptions()
+            options.pieceSize = size
+            let query = try LazyFrame.scanCsv(path, options).filter(col("n") % 7 == 0 & col("t") == "")
+            expect(try query.collect().table() == frame.filter(col("n") % 7 == 0 & col("t") == "").table())
+            expect(try query.collect().columns[0].column.chunks.count == 1)
+        }
+    }
+}
+
+@test
+fn aFileThatSeveralStepsTakeIsReadOnce() throws {
+    try withFile("shared", text) { path in
+        let sales = try LazyFrame.scanCsv(path)
+        let query = sales.filter(col("price") > 2).joined(with: sales.select([col("shop"), col("date")]), on: [col("shop")])
+        expect(try steps(query, path) == """
+        joined(on: [col("shop")], kind: .Inner)
+          filter(col("price") > 2)
+            shared 1: scan csv "sales.csv"
+          select([col("shop"), col("date")])
+            shared 1, as above
+        """)
+        expect(try query.collect().table() == query.collect(optimized: false).table())
+    }
+}
+
+@test
+fn errorsComeAsSoonAsTheyAreThere() throws {
+    expect(error { _ = try LazyFrame.scanCsv("no/such/file.csv") }.hasPrefix("cannot read no/such/file.csv: "))
+    var options = CsvOptions()
+    options.inferredRows = 1
+    try withFile("errors", "a,b\n1,2\nx,3\n") { path in
+        let query = try LazyFrame.scanCsv(path, options)
+        expect(error { _ = try query.collect() }.hasPrefix("column 'a', row 1: 'x' does not make I64, on line 3 of "))
+        // Nothing needs it.
+        expect(try query.select([col("b")]).collect().rowCount == 2)
+        try File.write(path, "a,c\n1,2\n")
+        expect(error { _ = try query.collect() }.hasSuffix("its columns are no longer those that it had"))
+    }
+}

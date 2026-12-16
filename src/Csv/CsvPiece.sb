@@ -1,0 +1,18 @@
+module DataFrame
+
+/// What reading a piece of CSV came to.
+union CsvPiece {
+    /// A chunk of each column, and how many rows there are.
+    Rows(ColumnChunk[>..], Int)
+    Failed(CsvFailure)
+
+    /// The same without the values.
+    var outcome: CsvPiece {
+        get {
+            return match self {
+                case .Rows(_, let count) => .Rows([], count)
+                case .Failed(_)          => self
+            }
+        }
+    }
+}

@@ -1,0 +1,58 @@
+module DataFrame
+
+import Sable.Serialize.Csv
+
+/// How CSV is made a frame, by `DataFrame.readCsv`, `DataFrame.parseCsv` and
+/// `LazyFrame.scanCsv`.
+///
+/// ```sable
+/// import Sable.Serialize.Csv
+///
+/// var options = CsvOptions()
+/// options.dialect.delimiter = 0x3B
+/// options.nullTexts = ["NA"]
+/// options.types = ["zip": .String]
+/// let frame = try! DataFrame.parseCsv("zip;rooms\n01234;3\n98765;NA\n", options)
+/// assert(frame.columns[0].toArray(of: String.self) == ["01234", "98765"])
+/// assert(frame.columns[1].toArray(of: Int.self) == [3, none])
+/// ```
+public struct CsvOptions {
+    /// How the text is laid out. Without a header the columns are named
+    /// `column_1`, `column_2` and so on. Where it is `flexible`, a record with
+    /// fewer fields than there are columns ends in nulls, and what one has past
+    /// the last column is left out; otherwise either is an error.
+    public var dialect: CsvDialect = CsvDialect()
+
+    /// The columns, where they are known: nothing is inferred then. A header
+    /// must have these names, in this order.
+    public var schema: Schema? = none
+
+    /// The types of the columns that are not to be inferred, by name.
+    public var types: Dictionary<String, DataType> = [:]
+
+    /// What stands for a null, quoted or not, besides an empty field.
+    public var nullTexts: String[>..] = []
+
+    /// Whether a value that does not make its column's type is a null, rather
+    /// than an error.
+    public var invalidAsNull: Bool = false
+
+    /// How many rows types are inferred from, at least; none for all, which
+    /// are read twice then.
+    public var inferredRows: Int? = 1000
+
+    /// Whether texts as ISO 8601 has them are inferred to be Dates and
+    /// Datetimes, in microseconds.
+    public var infersTimes: Bool = false
+
+    /// How many threads read at most; 0 for as many as there are workers. The
+    /// frame is the same for any.
+    public var degree: Int = 0
+
+    /// How many bytes a thread reads at a time, about. Each such piece makes a
+    /// chunk of every column.
+    public var pieceSize: Int = 1 << 20
+
+    /// The defaults: RFC 4180's CSV with a header, its types inferred.
+    public init() { }
+}

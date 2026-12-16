@@ -7,6 +7,9 @@ protocol ScanSource {
     /// What it is, as `LazyFrame.explain` has it.
     var text: String { get }
 
+    /// Whether its rows are in memory, so that reading them again costs nothing.
+    var isAtHand: Bool { get }
+
     /// Whether the other has the same rows, for sure.
     fn isSame(as other: any ScanSource) -> Bool
 

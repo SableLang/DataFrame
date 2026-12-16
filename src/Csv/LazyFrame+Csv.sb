@@ -1,0 +1,27 @@
+module DataFrame
+
+import Sable.IO
+
+extension LazyFrame {
+    /// A query over a CSV file, read when the query is run: only the columns
+    /// that it uses are made, and only the rows where the conditions on them hold
+    /// are kept. As `DataFrame.readCsv` otherwise.
+    ///
+    /// The header, and the rows that types are inferred from, are read at once, so
+    /// that this throws what reading them does. The file must not change until
+    /// the query has run.
+    ///
+    /// ```sable
+    /// import Sable.IO
+    ///
+    /// let path = "sable-scan-example.csv"
+    /// try! File.write(path, "shop,price,note\na,2,\nb,5,late\na,4,\n")
+    /// let query = try! LazyFrame.scanCsv(path).filter(col("price") > 2).select([col("shop")])
+    /// assert(try! query.explain().contains("1 of 3 columns: shop, where col(\"price\") > 2"))
+    /// assert(try! query.collect().columns[0].toArray(of: String.self) == ["b", "a"])
+    /// try! File.remove(path)
+    /// ```
+    public static fn scanCsv(_ path: some PathLike, _ options: CsvOptions = CsvOptions()) throws(FrameError) -> LazyFrame {
+        return LazyFrame(PlanNode(.Scan(ScanStep { source: try CsvSource(.File(path.filePath), options) }), []))
+    }
+}

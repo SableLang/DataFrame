@@ -1,0 +1,36 @@
+module DataFrame
+
+import Sable.IO
+
+/// Where CSV comes from.
+union CsvInput {
+    File(FilePath)
+    Memory(U8[>..])
+
+    /// What it is, for people.
+    var name: String {
+        get {
+            return match self {
+                case .File(let path) => "\(path)"
+                case .Memory(_)      => "CSV"
+            }
+        }
+    }
+
+    /// Its bytes: a file's as it is mapped, brought in as they are read.
+    fn open() throws(FrameError) -> U8[>..] {
+        match self {
+            case .Memory(let bytes) => return bytes
+            case .File(let path) => {
+                do {
+                    let file = try MappedFile.open(path)
+                    let bytes = file.bytes
+                    file.close()
+                    return bytes
+                } catch {
+                    throw .Unreadable(source: self.name, reason: error.description())
+                }
+            }
+        }
+    }
+}

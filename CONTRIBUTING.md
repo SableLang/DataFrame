@@ -30,6 +30,7 @@ the module `DataFrame`.
 | `Windows` | partitions, rolling and cumulative windows, rank |
 | `Statistics` | summaries of frames, correlation, covariance, histograms |
 | `Lazy` | `LazyFrame`, its plan, the optimizer's passes, `explain` |
+| `Csv` | CSV read, scanned and written, its types inferred |
 | `Cleaning` | nulls filled and dropped, duplicates, value counts |
 | `Text` | searches, changes and measures of text |
 | `Time` | parts of dates and times, zones, windows of time |

@@ -26,7 +26,7 @@ struct PlanUses {
 
     /// Whether more than one does, of what is more than a frame as it is.
     fn isShared(_ node: PlanNode) -> Bool {
-        if case .Scan(let step) = node.operation, step.condition == none {
+        if case .Scan(let step) = node.operation, step.condition == none && step.source.isAtHand {
             return false
         }
 

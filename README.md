@@ -18,8 +18,9 @@ aggregates, pivot, unpivot, concat, explode, window functions, the parts, zones
 and windows of time, text, what cleans data of nulls and duplicates, and
 statistics. Columns may hold Lists and Structs, one in the other too. All of it
 runs lazily as well: a `LazyFrame` makes the whole query one with less work
-before it runs. Running in parallel or in pieces, reading and writing files, and
-what comes after are not there yet.
+before it runs. CSV is read and written, by several threads, and read lazily.
+Running whole queries in parallel or in pieces, files of other kinds, and what
+comes after are not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -367,6 +368,38 @@ what needs no column is folded, what is there twice is worked out once, and a
 join that can only take rows away goes before one that may add some. The result
 is that of the eager operations, its rows in the same order. Only errors may
 differ: a value that nothing needs does not fail a query.
+
+## CSV
+
+```sable
+import DataFrame
+import Sable.IO
+
+try! File.write("sales.csv", "shop,price,note\na,2,\nb,5,\"late, again\"\na,4,\"\"\n")
+let sales = try! DataFrame.readCsv("sales.csv")
+assert(sales.columns[1].toArray(of: Int.self) == [2, 5, 4])
+assert(sales.columns[2].toArray(of: String.self) == [none, "late, again", ""])
+
+let dear = try! LazyFrame.scanCsv("sales.csv").filter(col("price") > 2).select([col("shop")])
+print(try! dear.explain())
+
+var options = CsvOptions()
+options.types = ["price": .Decimal(precision: 9, scale: 2)]
+options.nullTexts = ["NA"]
+try! DataFrame.readCsv("sales.csv", options).writeCsv(to: "copy.csv")
+```
+
+Types are inferred from the first rows, or given for some columns or, as a
+`Schema`, for all. `scanCsv` makes only the columns that the query uses, and
+keeps only the rows that its conditions leave:
+
+```
+scan csv "sales.csv", 1 of 3 columns: shop, where col("price") > 2
+```
+
+An empty field is a null and a quoted empty one a text, read and written so. The
+text is divided between threads where records end, and the frame is the same
+however many there are.
 
 ## Lists and Structs
 

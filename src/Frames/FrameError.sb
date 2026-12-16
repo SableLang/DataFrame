@@ -77,6 +77,13 @@ public union FrameError: Error {
     /// where it is the same for every one, and why.
     EvaluationFailed(expression: String, row: Int?, reason: String)
 
+    /// A file, or a text, could not be read, or is not what it should be: which,
+    /// why, and where.
+    Unreadable(source: String, reason: String)
+
+    /// A file could not be written, and why.
+    Unwritable(path: String, reason: String)
+
     /// What went wrong, for a person.
     public fn description() -> String {
         return match self {
@@ -101,6 +108,8 @@ public union FrameError: Error {
                 "row \(row): the list in column '\(name)' has \(count) \(count == 1 ? "value" : "values"), but that in column '\(other)' has \(otherCount)"
             case .NothingToMove(let expression)               => "\(expression): a window is for an aggregate, and there is none"
             case .UnknownTimeZone(let expression, let reason) => "\(expression): \(reason)"
+            case .Unreadable(let source, let reason)          => "cannot read \(source): \(reason)"
+            case .Unwritable(let path, let reason)            => "cannot write \(path): \(reason)"
             case .EvaluationFailed(let expression, let row, let reason) =>
                 row == none ? "\(expression): \(reason)" : "\(expression), row \(row!): \(reason)"
         }

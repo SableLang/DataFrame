@@ -1,0 +1,125 @@
+module DataFrame
+
+import Sable.Serialize.Csv
+
+/// The values of one column of a piece of CSV, as they are read.
+struct CsvColumn {
+    /// Which of a record's fields it is.
+    let field: Int
+    let type: DataType
+    let invalidAsNull: Bool
+
+    // Integers and floats are read where their bytes are, and any other by way
+    // of its text.
+    private let isInteger: Bool
+    private let isFloat: Bool
+    private var integers: I64[>..] = []
+    private var floats: F64[>..] = []
+    private var valid: BitmapBuilder = BitmapBuilder()
+    private var nullCount: Int = 0
+    private var texts: ColumnBuilder = ColumnBuilder(.String)
+
+    /// The first value that does not make the type.
+    private(set) var failure: RowFailure? = none
+
+    init(_ field: Int, _ type: DataType, invalidAsNull: Bool) {
+        self.field = field
+        self.type = type
+        self.invalidAsNull = invalidAsNull
+        isFloat = type == .F64
+        isInteger = match type {
+            case .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 => true
+            default                                           => false
+        }
+    }
+
+    /// Adds the field of the record last read. An empty one is a null, but a
+    /// quoted one, which the text has the mark in place of, an empty text.
+    mutating fn add(_ reader: CsvReader&, _ nullTexts: String[:], mark: String?) {
+        if field >= reader.count || reader.isEmpty(field) {
+            self.addNull()
+            return
+        }
+
+        if !nullTexts.isEmpty && nullTexts.contains(reader.field(field)) {
+            self.addNull()
+            return
+        }
+
+        if isInteger || isFloat {
+            self.addNumber(reader, mark)
+            return
+        }
+
+        let text = reader.field(field)
+        if text != mark {
+            texts.append(text)
+        } else if isText(type) || type == .Binary {
+            texts.append("")
+        } else {
+            texts.appendNull()
+        }
+    }
+
+    private mutating fn addNull() {
+        if isInteger {
+            integers.append(0)
+        } else if isFloat {
+            floats.append(0)
+        } else {
+            texts.appendNull()
+            return
+        }
+
+        if nullCount == 0 {
+            valid.append(repeating: true, count: integers.count + floats.count - 1)
+        }
+
+        valid.append(false)
+        nullCount += 1
+    }
+
+    private mutating fn addNumber(_ reader: CsvReader&, _ mark: String?) {
+        // The reader says where an error is, which takes it a while: not where
+        // there may be many.
+        if isInteger {
+            if let value = invalidAsNull ? try? I64.parse(reader.field(field)) : try? I64(reader.int(field)) {
+                integers.append(value)
+                self.addValid()
+                return
+            }
+        } else if let value = invalidAsNull ? try? F64.parse(reader.field(field)) : try? reader.float(field) {
+            floats.append(value)
+            self.addValid()
+            return
+        }
+
+        let text = reader.field(field)
+        if text != mark && !invalidAsNull && failure == none {
+            failure = RowFailure { row: integers.count + floats.count, reason: "'\(text)' does not make \(type)" }
+        }
+
+        self.addNull()
+    }
+
+    private mutating fn addValid() {
+        if nullCount > 0 {
+            valid.append(true)
+        }
+    }
+
+    /// The values as a chunk of the type.
+    mutating fn finish() throws(RowFailure) -> ColumnChunk {
+        if let failure {
+            throw failure
+        }
+
+        let validity = nullCount > 0 ? valid.finish() : none
+        if isFloat {
+            return numbers(.F64, floats, validity)
+        }
+
+        let chunk = isInteger ? numbers(.I64, integers, validity) : texts.finish()
+        return try castChunk(CastSource { chunk: chunk, row: 0, type: type, orNull: invalidAsNull })
+    }
+}

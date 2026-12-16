@@ -1,0 +1,30 @@
+module DataFrame
+
+import Sable.Serialize.Csv
+
+/// Divides CSV between threads: ranges of about so many bytes, each of whole
+/// records. They go by the bytes alone, not by who reads them.
+struct CsvPieces {
+    private var quotes: CsvQuotes
+    private let size: Int
+    private var at: Int
+
+    init(_ bytes: U8[:], _ dialect: CsvDialect, from start: Int, size: Int) {
+        quotes = CsvQuotes(bytes, dialect, from: start)
+        self.size = size
+        at = start
+    }
+
+    mutating fn next() -> Range<Int>? {
+        let count = quotes.bytes.count
+        if at == count {
+            return none
+        }
+
+        let start = at
+        // Records may end at a lone carriage return too, but none is cut there:
+        // a line feed may come after it.
+        at = count - start <= size ? count : quotes.recordEnd(from: start + size, breaks: [lineFeed])
+        return start..<at
+    }
+}

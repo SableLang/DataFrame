@@ -1,0 +1,92 @@
+module DataFrame
+
+import Sable.Concurrency
+import Sable.IO
+import Sable.Serialize.Csv
+
+/// Writes a frame as CSV, some rows at a time, which threads share.
+struct CsvWriting {
+    private let frame: DataFrame
+    private let dialect: CsvDialect
+    private let nullText: String
+
+    // The next row, -1 for the header.
+    private var row: Int = -1
+
+    init(_ frame: DataFrame, _ dialect: CsvDialect, _ nullText: String) throws(FrameError) {
+        for series in frame.columns {
+            if isNested(series.type) {
+                throw .UnsupportedOperation(expression: "\(Expr(.Reference(name: series.name))) as CSV", types: [series.type])
+            }
+        }
+
+        self.frame = frame
+        self.dialect = dialect
+        self.nullText = nullText
+    }
+
+    /// The bytes that come next, one part after another; none at the end.
+    mutating fn next() throws(FrameError) -> U8[>..][>..] {
+        if row < 0 {
+            row = 0
+            if dialect.hasHeader && !frame.columns.isEmpty {
+                var writer = CsvWriter(dialect: dialect)
+                writer.writeRecord(frame.schema.names)
+                return [writer.bytes]
+            }
+        }
+
+        // Without columns there are no records.
+        let count = frame.columns.isEmpty ? 0 : frame.rowCount
+        var ranges: Range<Int>[>..] = []
+        while row < count && ranges.count < partsAtOnce {
+            let end = smaller(row + rowsAtOnce, count)
+            ranges.append(row..<end)
+            row = end
+        }
+
+        let (frame, dialect, nullText) = (frame, dialect, nullText)
+        return try ranges.parallel.withGrain(1).map { range throws(FrameError) in try written(frame, range, dialect, nullText) }
+    }
+}
+
+private let rowsAtOnce: Int = 1 << 14
+private let partsAtOnce: Int = 256
+
+private fn written(_ frame: DataFrame, _ rows: Range<Int>, _ dialect: CsvDialect, _ nullText: String) throws(FrameError) -> U8[>..] {
+    var texts: ColumnChunk[>..] = []
+    for series in frame.columns {
+        do {
+            let text = try castColumn(series.column.sliced(rows), to: .String, orNull: false)
+            texts.append(text.rechunked().chunks[0])
+        } catch {
+            throw .InvalidValue(name: series.name, row: rows.lowerBound + error.row, reason: error.reason)
+        }
+    }
+
+    var writer = CsvWriter(dialect: dialect)
+    var made = MemoryStream()
+    let quote = texts.count > 1 && dialect.quoting == .Necessary ? dialect.quote : none
+    for row in 0..<rows.count {
+        for text in texts {
+            if text.isNull(at: row) {
+                writer.writeField(nullText)
+                continue
+            }
+
+            let value = String.load(from: text, at: row)
+            writer.writeField(value)
+            if let quote, value.isEmpty {
+                // `CsvWriter` quotes none that is empty (Rikarin/Sable#1107, to undo
+                // in #40).
+                try! writer.flush(to: &made)
+                try! made.write([quote, quote])
+            }
+        }
+
+        writer.endRecord()
+    }
+
+    try! writer.flush(to: &made)
+    return made.bytes
+}

@@ -62,7 +62,12 @@ public struct ColumnBuilder {
     /// }
     /// ```
     public mutating fn append<T: ColumnElement>(_ value: T?) throws(T.Failure) {
-        precondition(T.isStored(in: type), "a column of \(type) is not written as \(T.self)")
+        // The message of a precondition would hold a copy of the builder, made for
+        // every value (Rikarin/Sable#1108, to undo in #40).
+        if !T.isStored(in: type) {
+            preconditionFailure("a column of \(type) is not written as \(T.self)")
+        }
+
         if let value {
             try value.store(in: &self)
             self.added(isNull: false)

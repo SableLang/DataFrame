@@ -1,0 +1,64 @@
+module DataFrame
+
+/// What types the texts of a column may be, narrowed by each piece of it.
+struct CsvInference {
+    private var types: DataType[>..]
+    private var isEmpty: Bool = true
+
+    init(infersTimes: Bool) {
+        let others: DataType[>..] = [.Bool, .I64, .F64]
+        let times: DataType[>..] = [.Date, .Datetime(unit: .Microsecond, zone: none), .Datetime(unit: .Microsecond, zone: "UTC")]
+        types = others
+        types.append(contentsOf: infersTimes ? times : [])
+    }
+
+    /// Takes the texts, nulls and empty ones aside, into account.
+    mutating fn narrow(_ texts: ColumnChunk) {
+        var builder = ColumnBuilder(.String)
+        var hasLong = false
+        for at in 0..<texts.count {
+            if let text = texts.value(at: at, as: String.self), !text.isEmpty {
+                builder.append(text)
+                hasLong = hasLong || isLongInteger(text)
+            }
+        }
+
+        let there = builder.finish()
+        if there.count == 0 {
+            return
+        }
+
+        isEmpty = false
+        types = types.filter { type in
+            // As a float it would lose digits, which an id has need of.
+            if hasLong && type == .F64 {
+                return false
+            }
+
+            return (try? castChunk(CastSource { chunk: there, row: 0, type: type, orNull: false })) != none
+        }
+    }
+
+    /// What the texts of both may be.
+    fn joined(with other: CsvInference) -> CsvInference {
+        var joined = self
+        joined.types = types.filter { other.types.contains($0) }
+        joined.isEmpty = isEmpty && other.isEmpty
+        return joined
+    }
+
+    /// The first of Bool, I64, F64, Date and Datetime that they all make; String
+    /// for none, and where there are no values.
+    var type: DataType => isEmpty ? .String : types.first ?? .String
+}
+
+/// Whether it is an integer past an I64's.
+private fn isLongInteger(_ text: String) -> Bool {
+    let bytes = text.utf8.toArray()
+    if bytes.count < 19 {
+        return false
+    }
+
+    let start = bytes[0] == 0x2D || bytes[0] == 0x2B ? 1 : 0
+    return bytes[start...].allSatisfy { $0 >= 0x30 && $0 <= 0x39 } && (try? I64.parse(text)) == none
+}

@@ -1,0 +1,133 @@
+module DataFrame
+
+import Sable.Concurrency
+import Sable.IO
+import Sable.Serialize.Csv
+import Sable.Text
+
+// Frames of CSV, and CSV of frames.
+
+extension DataFrame {
+    /// The frame that a CSV file holds, read by several threads.
+    ///
+    /// A column's type is the first of Bool, I64 and F64 that its first values
+    /// all make, as a cast makes them, and String otherwise; `CsvOptions` has
+    /// more of them looked at, Dates and Datetimes too, or types given. Integers
+    /// past an I64 stay text, as an F64 would lose digits of them.
+    ///
+    /// An empty field is a null. An empty one in quotes is an empty text, and a
+    /// null in a column of another type. Polars has both so; pandas takes both
+    /// for nulls.
+    ///
+    /// Throws `FrameError.Unreadable` for a file that cannot be read or is not CSV
+    /// of the dialect, and for a record of too many or too few fields, with its
+    /// line; `.InvalidValue` for a value that does not make its column's type;
+    /// and `.RepeatedName` where the header has a name twice.
+    ///
+    /// ```sable
+    /// import Sable.IO
+    ///
+    /// let path = "sable-read-example.csv"
+    /// try! File.write(path, "name,age\nann,41\n\"lee, bob\",\n")
+    /// let people = try! DataFrame.readCsv(path)
+    /// assert(people.columns[0].toArray(of: String.self) == ["ann", "lee, bob"])
+    /// assert(people.columns[1].toArray(of: Int.self) == [41, none])
+    /// try! File.remove(path)
+    /// ```
+    public static fn readCsv(_ path: some PathLike, _ options: CsvOptions = CsvOptions()) throws(FrameError) -> DataFrame {
+        return try whole(.File(path.filePath), options)
+    }
+
+    /// The frame that the CSV text holds. As `readCsv`.
+    ///
+    /// ```sable
+    /// do {
+    ///     _ = try DataFrame.parseCsv("a,b\n1,2\n3\n")
+    /// } catch {
+    ///     assert(error.description() == "cannot read CSV: line 3: 1 field for 2 columns")
+    /// }
+    /// ```
+    public static fn parseCsv(_ text: String, _ options: CsvOptions = CsvOptions()) throws(FrameError) -> DataFrame {
+        return try .parseCsv(bytes: text.utf8.toArray(), options)
+    }
+
+    /// The frame that the CSV holds whose bytes these are. As `readCsv`.
+    public static fn parseCsv(bytes: U8[>..], _ options: CsvOptions = CsvOptions()) throws(FrameError) -> DataFrame {
+        return try whole(.Memory(bytes), options)
+    }
+
+    /// Writes the frame to a file as CSV, over what is there. As `toCsv`; throws
+    /// `FrameError.Unwritable` too, where the file cannot be written.
+    ///
+    /// ```sable
+    /// import Sable.IO
+    ///
+    /// let path = "sable-write-example.csv"
+    /// let frame = try! DataFrame([Series("a", [1, none]), Series("b", ["x", ""])])
+    /// try! frame.writeCsv(to: path)
+    /// assert(try! DataFrame.readCsv(path).columns[1].toArray(of: String.self) == ["x", ""])
+    /// try! File.remove(path)
+    /// ```
+    public fn writeCsv(to path: some PathLike, dialect: CsvDialect = CsvDialect(), nullText: String = "") throws(FrameError) {
+        var writing = try CsvWriting(self, dialect, nullText)
+        // What cannot be written as CSV is found before the file is touched, if
+        // it is among the first rows.
+        var parts = try writing.next()
+        let file = try onDisk(path.filePath) { () throws(IoError) in try File.open(path, options: .writing) }
+        while !parts.isEmpty {
+            for part in parts {
+                try onDisk(path.filePath) { () throws(IoError) in try file.write(part) }
+            }
+
+            parts = try writing.next()
+        }
+    }
+
+    /// The frame as CSV: a header, where the dialect has one, and a record for
+    /// each row, its values as a cast to String writes them, and nulls as
+    /// `nullText`.
+    ///
+    /// Read with the frame's schema (`CsvOptions.schema`), it is the frame again.
+    /// An empty text is quoted, so that it is no null, but for a dialect that
+    /// quotes always or never, and in a frame of one column, where a null is
+    /// quoted too, as a blank line is no record: give such ones a `nullText`.
+    ///
+    /// Throws `FrameError.UnsupportedOperation` for a column of Lists or Structs,
+    /// and `.InvalidValue` for Binary that is no text.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, none]), Series("b", ["x,y", ""])])
+    /// assert(try! frame.toCsv() == "a,b\r\n1,\"x,y\"\r\n,\"\"\r\n")
+    /// ```
+    public fn toCsv(dialect: CsvDialect = CsvDialect(), nullText: String = "") throws(FrameError) -> String {
+        var writing = try CsvWriting(self, dialect, nullText)
+        var text: U8[>..] = []
+        while true {
+            let parts = try writing.next()
+            if parts.isEmpty {
+                break
+            }
+
+            for part in parts {
+                text.append(contentsOf: part)
+            }
+        }
+
+        // Texts, and what is put around them, are UTF-8.
+        return try! .fromUtf8(text)
+    }
+}
+
+private fn whole(_ input: CsvInput, _ options: CsvOptions) throws(FrameError) -> DataFrame {
+    let source = try CsvSource(input, options)
+    return try source.read(source.schema.names, where: none)
+}
+
+/// What the body gives, its error that the file could not be written.
+private fn onDisk<T>(_ path: FilePath, _ body: () throws(IoError) -> T) throws(FrameError) -> T {
+    do {
+        return try body()
+    } catch {
+        throw .Unwritable(path: "\(path)", reason: error.description())
+    }
+}
