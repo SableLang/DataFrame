@@ -1,0 +1,17 @@
+module DataFrame
+
+/// How `DataFrame.concatenated` puts frames together.
+@derive(Equatable, Hashable, Debug)
+public enum ConcatenationKind: Sendable {
+    /// The rows of each after those of the last. All have the same columns,
+    /// found by their names.
+    Vertical
+
+    /// As `Vertical`, with every column that any of them has, and nulls where a
+    /// frame lacks one.
+    Diagonal
+
+    /// The columns of each after those of the last, with nulls after the rows
+    /// of a shorter one.
+    Horizontal
+}

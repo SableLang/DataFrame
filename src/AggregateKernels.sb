@@ -248,12 +248,7 @@ fn picked(_ chunk: ColumnChunk, _ rows: Int[:]) -> ColumnChunk {
     }
 
     if chunk.count == 0 {
-        var builder = ColumnBuilder(chunk.type)
-        for _ in rows {
-            builder.appendNull()
-        }
-
-        return builder.finish()
+        return nulls(of: chunk.type, rows.count)
     }
 
     let taken = chunk.taking(rows.map { larger($0, 0) })

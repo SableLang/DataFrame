@@ -13,9 +13,9 @@ chunks, with builders and slices that share storage. So are frames: a
 `DataFrame` of named `Series`, with its `Schema`, printed as a table, and made
 of rows of a `Serializable` struct and read back as them. Numeric columns share
 their memory with `Tensor`. Expressions are in: select, filter, columns added
-or replaced, rename and cast; and so are sorting, joins, and group-by with its
-aggregates, but for the one that makes lists (#18). Everything after them is
-not there yet.
+or replaced, rename and cast; and so are sorting, joins, group-by with its
+aggregates, pivot, unpivot and concat. The aggregate that makes lists and
+explode wait for List columns (#18). Everything after them is not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -173,6 +173,30 @@ The kinds are `.Inner`, `.Left`, `.Right`, `.Full`, `.Semi` and `.Anti`, with
 unless `matchesNulls`; rows keep the order of the left. `joinedAsOf` takes the
 row of the nearest key before, after or on either side, and needs neither frame
 sorted.
+
+## Reshaping
+
+```sable
+import DataFrame
+
+let long = try! DataFrame([
+    Series("shop", ["a", "a", "b"]),
+    Series("month", ["may", "june", "may"]),
+    Series("sales", [1, 2, 3]),
+])
+let wide = try! long.grouped(by: [col("shop")]).pivoted(by: col("month"), [col("sales").sum()])
+assert(wide.schema.names == ["shop", "may", "june"])
+
+let back = try! wide.unpivoted(keeping: [col("shop")], names: "month", values: "sales")
+assert(back.rowCount == 4 && back.columns[2].nullCount == 1)
+
+let twice = try! DataFrame.concatenated([long, long])
+assert(twice.rowCount == 6)
+```
+
+`concatenated` puts rows under rows (`.Vertical`), with nulls for the columns a
+frame lacks (`.Diagonal`), or columns beside columns (`.Horizontal`). Types must
+be the same unless `widensTypes`.
 
 ## Columns
 

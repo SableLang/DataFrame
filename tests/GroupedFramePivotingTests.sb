@@ -1,0 +1,67 @@
+module GroupedFramePivotingTests
+
+import DataFrame
+import Sable.Testing
+
+fn sales() -> DataFrame {
+    return try! DataFrame([
+        Series("shop", ["b", "a", "b", none, "b"]),
+        Series("month", ["may", "june", none, "may", "may"]),
+        Series("price", [1, 2, 3, none, 5]),
+    ])
+}
+
+@test
+fn eachValueIsAColumn() throws {
+    let made = try sales().grouped(by: [col("shop")]).pivoted(by: col("month"), [col("price").sum()])
+    expect(made.schema.names == ["shop", "may", "june", "null"])
+    expect(made.columns[0].toArray(of: String.self) == ["b", "a", none])
+    expect(made.columns[1].toArray(of: Int.self) == [6, none, 0])
+    expect(made.columns[2].toArray(of: Int.self) == [none, 2, none] && made.columns[3].toArray(of: Int.self) == [3, none, none])
+}
+
+@test
+fn severalExpressionsAreNamedBoth() throws {
+    let made = try sales().grouped(by: [col("shop")]).pivoted(by: col("price") > 2, [Expr.rowCount, col("price").max(), lit("x").renamed("one")])
+    expect(made.schema.names == [
+        "shop", "rowCount_false", "rowCount_true", "rowCount_null", "price_false", "price_true", "price_null", "one_false", "one_true", "one_null",
+    ])
+    expect(made.columns[1].toArray(of: Int.self) == [1, 1, none] && made.columns[2].toArray(of: Int.self) == [2, none, none])
+    expect(made.columns[3].toArray(of: Int.self) == [none, none, 1] && made.columns[5].toArray(of: Int.self) == [5, none, none])
+    expect(made.columns[8].toArray(of: String.self) == ["x", none, none])
+}
+
+@test
+fn severalKeysAndNoneMakeRows() throws {
+    let two = try sales().grouped(by: [col("shop"), col("price").isNull.renamed("open")]).pivoted(by: col("month"), [Expr.rowCount])
+    expect(two.schema.names == ["shop", "open", "may", "june", "null"] && two.rowCount == 3)
+    let one = try sales().grouped(by: []).pivoted(by: col("month"), [col("price").max()])
+    expect(one.schema.names == ["may", "june", "null"] && one.rowCount == 1)
+    expect(one.columns.map { $0.value(at: 0, as: Int.self)! } == [5, 2, 3])
+}
+
+@test
+fn categoriesMakeColumns() throws {
+    let frame = try DataFrame([Series("k", [1, 1]), Series("c", ["y", "x"], type: .Categorical)])
+    let made = try frame.grouped(by: [col("k")]).pivoted(by: col("c"), [col("c").first()])
+    expect(made.schema.names == ["k", "y", "x"] && made.columns[1].type == .Categorical)
+    expect(made.columns[2].toArray(of: String.self) == ["x"])
+}
+
+@test
+fn anEmptyFrameHasItsKeysOnly() throws {
+    let made = try sales().head(0).grouped(by: [col("shop")]).pivoted(by: col("month"), [col("price").sum()])
+    expect(made.schema.names == ["shop"] && made.rowCount == 0)
+    expect(try sales().grouped(by: [col("shop")]).pivoted(by: col("month"), []).schema.names == ["shop"])
+}
+
+@test
+fn whatDoesNotSuitIsRefused() throws {
+    let groups = try sales().grouped(by: [col("shop")])
+    expectThrows(FrameError.NotAggregated(expression: "col(\"price\")")) { _ = try groups.pivoted(by: col("month"), [col("price")]) }
+    expect((try? groups.pivoted(by: col("town"), [Expr.rowCount])) == none)
+    let named = try DataFrame([Series("may", [1]), Series("month", ["may"])])
+    expectThrows(FrameError.RepeatedName(name: "may", first: 0, second: 1)) {
+        _ = try named.grouped(by: [col("may")]).pivoted(by: col("month"), [Expr.rowCount])
+    }
+}

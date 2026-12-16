@@ -188,5 +188,15 @@ public struct ColumnBuilder {
     }
 }
 
+/// A chunk of so many nulls.
+fn nulls(of type: DataType, _ count: Int) -> ColumnChunk {
+    var builder = ColumnBuilder(type)
+    for _ in 0..<count {
+        builder.appendNull()
+    }
+
+    return builder.finish()
+}
+
 /// A null's bytes, as many as the widest value has.
 let zeros: U8[>..] = U8[>..](repeating: 0, count: 16)

@@ -1,0 +1,72 @@
+module DataFrameUnpivotingTests
+
+import DataFrame
+import Sable.Testing
+
+fn wide() -> DataFrame => try! DataFrame([Series("id", ["a", none]), Series("x", [1, none]), Series("y", [0.5, 2])])
+
+fn error(_ body: () throws(FrameError) -> DataFrame) -> String {
+    do {
+        _ = try body()
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+@test
+fn theOthersAreTurned() throws {
+    let made = try wide().unpivoted(keeping: [col("id")])
+    expect(made.schema == (try Schema([Field("id", .String), Field("variable", .String), Field("value", .F64)])))
+    expect(made.columns[0].toArray(of: String.self) == ["a", none, "a", none])
+    expect(made.columns[1].toArray(of: String.self) == ["x", "x", "y", "y"])
+    expect(made.columns[2].toArray(of: F64.self) == [1, none, 0.5, 2])
+}
+
+@test
+fn expressionsAreTurned() throws {
+    let made = try wide().unpivoted([(col("x") * 2).renamed("double"), lit(7).renamed("seven")], names: "n", values: "v")
+    expect(made.schema.names == ["n", "v"])
+    expect(made.columns[0].toArray(of: String.self) == ["double", "double", "seven", "seven"])
+    expect(made.columns[1].toArray(of: Int.self) == [2, none, 7, 7])
+}
+
+@test
+fn noRowsStayNone() throws {
+    let made = try wide().head(0).unpivoted(keeping: [col("id")])
+    expect(made.rowCount == 0 && made.schema.names == ["id", "variable", "value"] && made.columns[2].type == .F64)
+}
+
+@test
+fn severalChunksAreOne() throws {
+    let frame = try DataFrame([Series("k", Column([1]).appending(Column([2]))), Series("a", Column([3]).appending(Column([4])))])
+    let made = try frame.unpivoted([col("a"), col("k").renamed("b")], keeping: [col("k")])
+    expect(made.columns[0].toArray(of: Int.self) == [1, 2, 1, 2] && made.columns[2].toArray(of: Int.self) == [3, 4, 1, 2])
+}
+
+@test
+fn whatCannotBeTurnedIsRefused() {
+    expect(error { try wide().unpivoted() } == "column 'x' is I64, and those before it String: no type holds both, so cast them to one")
+    expect(error { try wide().unpivoted([col("z")]) }.hasPrefix("there is no column 'z'"))
+    expect(error { try wide().unpivoted([col("x")], keeping: [col("id")], names: "id") } == "columns 0 and 1 are both named 'id'")
+    expectPanic { _ = try? wide().unpivoted([]) }
+    expectPanic { _ = try? wide().unpivoted(keeping: [col("id"), col("x"), col("y")]) }
+}
+
+@test
+fn pivotingGoesBack() {
+    forAll { (seeds: U8[>..]) in
+        let frame = try! DataFrame([
+            Series("id", (0..<seeds.count).map { $0 }),
+            Series("a", seeds.map { $0 % 5 == 0 ? none as Int? : Int($0) }),
+            Series("b", seeds.map { Int($0) * 2 }),
+        ])
+        if frame.rowCount > 0 {
+            let back = try! frame.unpivoted(keeping: [col("id")]).grouped(by: [col("id")]).pivoted(by: col("variable"), [col("value").first()])
+            expect(back.schema == frame.schema)
+            for at in 0..<3 {
+                expect(back.columns[at].toArray(of: Int.self) == frame.columns[at].toArray(of: Int.self))
+            }
+        }
+    }
+}

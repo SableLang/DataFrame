@@ -1,0 +1,101 @@
+module DataFrameConcatenatingTests
+
+import DataFrame
+import Sable.Testing
+import Sable.Time
+
+fn error(_ body: () throws(FrameError) -> DataFrame) -> String {
+    do {
+        _ = try body()
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+fn ints(_ frame: DataFrame, _ name: String) -> Int?[>..] => try! frame.column(name).toArray(of: Int.self)
+
+@test
+fn rowsFollowRows() throws {
+    let a = try DataFrame([Series("id", [1, none]), Series("name", ["a", "b"])])
+    let b = try DataFrame([Series("name", [none, "c"]), Series("id", [3, 4])])
+    let made = try DataFrame.concatenated([a, b, a.head(0), a.tail(1)])
+    expect(made.schema == a.schema && made.rowCount == 5)
+    expect(ints(made, "id") == [1, none, 3, 4, none])
+    expect(made.columns[1].toArray(of: String.self) == ["a", "b", none, "c", "b"])
+    expect(try DataFrame.concatenated([a]).rowCount == 2)
+}
+
+@test
+fn ofNoFramesThereIsNothing() throws {
+    for kind in [ConcatenationKind.Vertical, .Diagonal, .Horizontal] {
+        expect(try DataFrame.concatenated([], kind: kind).columnCount == 0)
+        expect(try DataFrame.concatenated([DataFrame([]), DataFrame([])], kind: kind).columnCount == 0)
+    }
+}
+
+@test
+fn categoriesOfTwoFramesAreOne() throws {
+    let a = try DataFrame([Series("c", ["x", "y"], type: .Categorical)])
+    let b = try DataFrame([Series("c", ["z", none, "x"], type: .Categorical)])
+    let made = try DataFrame.concatenated([a, b])
+    expect(made.columns[0].toArray(of: String.self) == ["x", "y", "z", none, "x"])
+    expect(try made.grouped(by: [col("c")]).groupCount == 4)
+    expect(try made.sorted(by: [col("c").ascending()]).columns[0].toArray(of: String.self) == [none, "x", "x", "y", "z"])
+}
+
+@test
+fn differentSchemasAreRefused() throws {
+    let a = try DataFrame([Series("id", [1]), Series("name", ["a"])])
+    let short = try DataFrame([Series("id", [1])])
+    let long = try DataFrame([Series("id", [1]), Series("name", ["a"]), Series("age", [1])])
+    let other = try DataFrame([Series("id", ["1"]), Series("name", ["a"])])
+    expect(error { try DataFrame.concatenated([a, a, short]) } == "frame 2: column 'name' of String is missing")
+    expect(error { try DataFrame.concatenated([a, long]) } == "frame 1: column 'age' of I64 is not expected")
+    expect(error { try DataFrame.concatenated([a, long], widensTypes: true) } == "frame 1: column 'age' of I64 is not expected")
+    for kind in [ConcatenationKind.Vertical, .Diagonal] {
+        expect(error { try DataFrame.concatenated([a, other], kind: kind) } == "frame 1: column 'id' is String, not I64")
+        expect(error { try DataFrame.concatenated([a, other], kind: kind, widensTypes: true) }
+            == "column 'id' is String, and those before it I64: no type holds both, so cast them to one")
+    }
+}
+
+@test
+fn typesAreWidened() throws {
+    let narrow: I8?[>..] = [1, none]
+    let a = try DataFrame([Series("n", narrow), Series("t", ["a", "b"], type: .Categorical)])
+    let b = try DataFrame([Series("n", [300]), Series("t", ["c"])])
+    let c = try DataFrame([Series("n", [0.5]), Series("t", ["d"])])
+    let made = try DataFrame.concatenated([a, b, c], widensTypes: true)
+    expect(made.schema == (try Schema([Field("n", .F64), Field("t", .String)])))
+    expect(made.columns[0].toArray(of: F64.self) == [1, none, 300, 0.5])
+    expect(made.columns[1].toArray(of: String.self) == ["a", "b", "c", "d"])
+    expect(try DataFrame.concatenated([a, b], widensTypes: true).schema.fields[0].type == .I64)
+}
+
+@test
+fn aValuePastTheWiderTypeIsNamed() throws {
+    let far = LocalDateTime.of(year: 9000, month: 1, day: 1, hour: 0, minute: 0, second: 0)!
+    let a = try DataFrame([Series("at", [far], type: .Datetime(unit: .Second, zone: none))])
+    let b = try DataFrame([Series("at", [UtcDateTime.unixEpoch.local], type: .Datetime(unit: .Nanosecond, zone: none))])
+    expect(error { try DataFrame.concatenated([a, b], widensTypes: true) }.hasPrefix("column 'at', row 0: "))
+}
+
+@test
+fn diagonalFillsWhatIsMissing() throws {
+    let a = try DataFrame([Series("x", [1, 2]), Series("y", ["a", none])])
+    let b = try DataFrame([Series("z", [true]), Series("x", [3])])
+    let made = try DataFrame.concatenated([a, b, DataFrame([])], kind: .Diagonal)
+    expect(made.schema.names == ["x", "y", "z"] && ints(made, "x") == [1, 2, 3])
+    expect(made.columns[1].toArray(of: String.self) == ["a", none, none] && made.columns[2].toArray(of: Bool.self) == [none, none, true])
+}
+
+@test
+fn horizontalPutsColumnsSideBySide() throws {
+    let a = try DataFrame([Series("x", [1, 2, 3])])
+    let b = try DataFrame([Series("y", ["a"]), Series("z", [none, true, false])].map { $0.head(1) })
+    let made = try DataFrame.concatenated([b, a], kind: .Horizontal)
+    expect(made.schema.names == ["y", "z", "x"] && made.rowCount == 3)
+    expect(made.columns[0].toArray(of: String.self) == ["a", none, none] && made.columns[1].nullCount == 3 && ints(made, "x") == [1, 2, 3])
+    expect(error { try DataFrame.concatenated([a, a], kind: .Horizontal) } == "columns 0 and 1 are both named 'x'")
+}

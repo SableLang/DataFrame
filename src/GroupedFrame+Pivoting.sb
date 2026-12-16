@@ -1,0 +1,55 @@
+module DataFrame
+
+// Rows turned to columns.
+
+extension GroupedFrame {
+    /// A frame of one row for each group, its keys first, as `aggregated` makes
+    /// one, but with a column of each expression for every value that `key` has:
+    /// the expression over those of the group's rows that have the value. Where
+    /// a group has none, it is null, a sum or a count too. `DataFrame.unpivoted`
+    /// goes the other way.
+    ///
+    /// A column is named after the value, as a cast to String writes it, and
+    /// `null` for a null; with several expressions after the expression and the
+    /// value: `price_may`. Columns are in the order their values first come in,
+    /// as in Polars, where pandas sorts them.
+    ///
+    /// Throws as `aggregated` does, where an error's row may be one of a group
+    /// and value, and `.RepeatedName` where two columns come to have one name.
+    ///
+    /// ```sable
+    /// let sales = try! DataFrame([
+    ///     Series("shop", ["a", "b", "a", "a"]),
+    ///     Series("month", ["may", "may", "june", "june"]),
+    ///     Series("price", [1, 2, 3, 4]),
+    /// ])
+    /// let months = try! sales.grouped(by: [col("shop")]).pivoted(by: col("month"), [col("price").sum()])
+    /// assert(months.schema.names == ["shop", "may", "june"])
+    /// assert(months.columns[1].toArray(of: Int.self) == [1, 2])
+    /// assert(months.columns[2].toArray(of: Int.self) == [7, none])
+    /// ```
+    public fn pivoted(by key: Expr, _ expressions: Expr[:]) throws(FrameError) -> DataFrame {
+        let labels = try frame.evaluated([key], rowCount: frame.rowCount).columns[0].column.whole
+        let across = byValue(labels)
+        let cells = distinct(frame.rowCount) { groups.group(of: $0) * across.count + across.ids[$0] }
+        let results = try self.results(expressions, cells).map { ($0.name, $0.column.whole) }
+
+        // Where each group has each value, of all the pairs there are.
+        var places = Int[>..](repeating: -1, count: groups.count * across.count)
+        for (cell, row) in cells.firsts.enumerated() {
+            places[across.ids[row] * groups.count + groups.group(of: row)] = cell
+        }
+
+        var columns = keys
+        let names = Column(labels.taking(across.firsts))
+        for (name, values) in results {
+            for at in 0..<across.count {
+                let label = valueText(names, at: at)
+                let rows = places[at * groups.count..<(at + 1) * groups.count]
+                columns.append(Series(expressions.count == 1 ? label : "\(name)_\(label)", Column(picked(values, rows))))
+            }
+        }
+
+        return try DataFrame(columns)
+    }
+}

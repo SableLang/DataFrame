@@ -1,0 +1,67 @@
+module DataFrame
+
+// Columns turned to rows.
+
+extension DataFrame {
+    /// The values of several columns in one, under each other: all rows with
+    /// the first column's values, then all with the second's, and so on. A
+    /// column before them says which each is from, and the columns to keep are
+    /// repeated beside. `GroupedFrame.pivoted` goes the other way.
+    ///
+    /// Without expressions it is every column that has not the name of one
+    /// kept. Columns of different types become the type that holds them all,
+    /// as two sides of `when` do. Nulls are kept as rows.
+    ///
+    /// Throws as `select` does, `FrameError.NoCommonType` where no type holds
+    /// the values of all the columns, and `.RepeatedName` where a name is taken.
+    /// Traps where there are no columns to turn.
+    ///
+    /// ```sable
+    /// let wide = try! DataFrame([Series("shop", ["a", "b"]), Series("may", [1, 2]), Series("june", [3, none])])
+    /// let long = try! wide.unpivoted(keeping: [col("shop")], names: "month", values: "sales")
+    /// assert(long.schema.names == ["shop", "month", "sales"])
+    /// assert(long.columns[0].toArray(of: String.self) == ["a", "b", "a", "b"])
+    /// assert(long.columns[1].toArray(of: String.self) == ["may", "may", "june", "june"])
+    /// assert(long.columns[2].toArray(of: Int.self) == [1, 2, 3, none])
+    /// ```
+    public fn unpivoted(
+        _ expressions: Expr[:]? = none,
+        keeping kept: Expr[:] = [],
+        names: String = "variable",
+        values: String = "value"
+    ) throws(FrameError) -> DataFrame {
+        let beside = try self.evaluated(kept, rowCount: rowCount)
+        let turned = match expressions {
+            case .Some(let expressions) => try self.evaluated(expressions, rowCount: rowCount).columns
+            case .None                  => columns.filter { beside.schema.index(of: $0.name) == none }
+        }
+
+        precondition(!turned.isEmpty, "there are no columns to unpivot")
+
+        var type = turned[0].type
+        for series in turned[1...] {
+            type = try widened(type, with: series.field)
+        }
+
+        var labels: ColumnChunk[>..] = []
+        var chunks: ColumnChunk[>..] = []
+        for series in turned {
+            labels.append(contentsOf: Column([series.name]).repeated(rowCount).chunks)
+            chunks.append(contentsOf: try converted(series, to: type).chunks)
+        }
+
+        var made: Series[>..] = []
+        for series in beside.columns {
+            var copies: ColumnChunk[>..] = []
+            for _ in turned {
+                copies.append(contentsOf: series.column.chunks)
+            }
+
+            made.append(Series(series.name, Column(series.type, ofChecked: copies)))
+        }
+
+        made.append(Series(names, Column(.String, ofChecked: labels)))
+        made.append(Series(values, Column(type, ofChecked: chunks)))
+        return try DataFrame(made)
+    }
+}

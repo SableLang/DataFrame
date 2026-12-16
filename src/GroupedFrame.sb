@@ -43,9 +43,15 @@ public struct GroupedFrame {
     /// `FrameError.NotAggregated` for an expression of a value for each row;
     /// and `.RepeatedName` where a result has a key's name.
     public fn aggregated(_ expressions: Expr[:]) throws(FrameError) -> DataFrame {
+        var columns = keys
+        columns.append(contentsOf: try self.results(expressions, groups))
+        return try DataFrame(columns)
+    }
+
+    /// The expressions' results, one value for each of the groups given.
+    fn results(_ expressions: Expr[:], _ groups: Grouping) throws(FrameError) -> Series[>..] {
         let binder = ExprBinder(frame.schema, isGrouped: true)
         var bound: BoundExpr[>..] = []
-        var fields = keys.map { $0.field }
         for expression in expressions {
             let one = try binder.bind(expression.node)
             if one.shape == .Rows {
@@ -53,18 +59,16 @@ public struct GroupedFrame {
             }
 
             bound.append(one)
-            fields.append(Field(expression.node.name ?? "literal", one.type))
         }
 
-        let schema = try Schema(fields)
         let evaluator = ExprEvaluator(frame, groups)
-        var results = keys
+        var results: Series[>..] = []
         for (at, one) in bound.enumerated() {
             let column = try evaluator.evaluate(one)
-            results.append(Series(fields[keys.count + at].name, one.isConstant ? column.repeated(groups.count) : column))
+            results.append(Series(expressions[at].node.name ?? "literal", one.isConstant ? column.repeated(groups.count) : column))
         }
 
-        return DataFrame(results, schema: schema, rowCount: results.isEmpty ? 0 : groups.count)
+        return results
     }
 }
 

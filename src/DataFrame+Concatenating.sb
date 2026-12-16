@@ -1,0 +1,119 @@
+module DataFrame
+
+// Frames put one after another, or side by side.
+
+extension DataFrame {
+    /// The frames as one, in their order, sharing their memory; of none, a
+    /// frame without columns.
+    ///
+    /// For `.Vertical` each frame must have the first one's columns. They are
+    /// found by name, as in pandas, so they may be in another order, which
+    /// Polars refuses. For `.Diagonal` columns are in the order they first come
+    /// in. Columns of one name must be of one type, unless `widensTypes`: then
+    /// they become the type that holds them all, as two sides of `when` do.
+    ///
+    /// Throws `FrameError.DifferentSchema`, which names the frame, for columns
+    /// that differ; with `widensTypes`, `.NoCommonType` where no type holds both
+    /// and `.InvalidValue` for a value past the one that does; and for
+    /// `.Horizontal`, `.RepeatedName` where two columns have one name.
+    ///
+    /// ```sable
+    /// let may = try! DataFrame([Series("id", [1, 2]), Series("paid", [10, 20])])
+    /// let june = try! DataFrame([Series("id", [3]), Series("note", ["late"])])
+    /// let all = try! DataFrame.concatenated([may, june], kind: .Diagonal)
+    /// assert(all.schema.names == ["id", "paid", "note"])
+    /// assert(all.columns[0].toArray(of: Int.self) == [1, 2, 3])
+    /// assert(all.columns[2].toArray(of: String.self) == [none, none, "late"])
+    ///
+    /// do {
+    ///     _ = try DataFrame.concatenated([may, june])
+    /// } catch {
+    ///     assert(error.description() == "frame 1: column 'paid' of I64 is missing")
+    /// }
+    /// ```
+    public static fn concatenated(_ frames: DataFrame[:], kind: ConcatenationKind = .Vertical, widensTypes: Bool = false) throws(FrameError) -> DataFrame {
+        if kind == .Horizontal {
+            return try sideBySide(frames)
+        }
+
+        var fields: Field[>..] = []
+        var places: Dictionary<String, Int> = [:]
+        for (at, frame) in frames.enumerated() {
+            if at > 0 && kind == .Vertical {
+                for difference in frame.schema.differences(from: frames[0].schema) {
+                    match difference {
+                        case .Missing(_) | .Unexpected(_) => throw .DifferentSchema(frame: at, difference: difference)
+                        default                           => { }
+                    }
+                }
+            }
+
+            for field in frame.schema.fields {
+                guard let place = places[field.name] else {
+                    places[field.name] = fields.count
+                    fields.append(field)
+                    continue
+                }
+
+                let before = fields[place].type
+                if widensTypes {
+                    fields[place] = Field(field.name, try widened(before, with: field))
+                } else if field.type != before {
+                    throw .DifferentSchema(frame: at, difference: .TypeMismatch(name: field.name, expected: before, found: field.type))
+                }
+            }
+        }
+
+        var columns: Series[>..] = []
+        for field in fields {
+            var chunks: ColumnChunk[>..] = []
+            for frame in frames {
+                if let at = frame.schema.index(of: field.name) {
+                    chunks.append(contentsOf: try converted(frame.columns[at], to: field.type).chunks)
+                } else {
+                    chunks.append(nulls(of: field.type, frame.rowCount))
+                }
+            }
+
+            columns.append(Series(field.name, Column(field.type, ofChecked: chunks)))
+        }
+
+        return try DataFrame(columns)
+    }
+}
+
+private fn sideBySide(_ frames: DataFrame[:]) throws(FrameError) -> DataFrame {
+    var count = 0
+    for frame in frames {
+        count = larger(count, frame.rowCount)
+    }
+
+    var columns: Series[>..] = []
+    for frame in frames {
+        for series in frame.columns {
+            var chunks = series.column.chunks
+            chunks.append(nulls(of: series.type, count - frame.rowCount))
+            columns.append(Series(series.name, Column(series.type, ofChecked: chunks)))
+        }
+    }
+
+    return try DataFrame(columns)
+}
+
+/// The type that holds the values before and the field's.
+fn widened(_ before: DataType, with field: Field) throws(FrameError) -> DataType {
+    if let type = commonType(before, field.type) {
+        return type
+    }
+
+    throw .NoCommonType(name: field.name, type: field.type, before: before)
+}
+
+/// The column as the type that was found to hold it and others.
+fn converted(_ series: Series, to type: DataType) throws(FrameError) -> Column {
+    do {
+        return try castColumn(series.column, to: type, orNull: false)
+    } catch {
+        throw .InvalidValue(name: series.name, row: error.row, reason: error.reason)
+    }
+}
