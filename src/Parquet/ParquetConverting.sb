@@ -138,7 +138,7 @@ private fn moments(_ bytes: U8[>..]) throws(ParquetFailure) -> I64[>..] {
 
 /// A Float16 by its bits. Which NaN it becomes differs by the machine, so that is made
 /// here: the quiet one of the same sign and payload, as most make it.
-private fn widened(_ bits: U16) -> F32 {
+fn widened(_ bits: U16) -> F32 {
     if (bits & 0x7FFF) <= 0x7C00 {
         return F32(F16.fromBits(bits))
     }

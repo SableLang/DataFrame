@@ -48,11 +48,16 @@ struct ArrowField {
         }
     }
 
+    /// A schema of those fields. The dictionaries of Categoricals are numbered as they
+    /// come, what is in a List or a Struct after it.
+    static fn schema(_ fields: Field[>..]) -> FlatValue {
+        var dictionaries = 0
+        return .Table([(1, .Tables(fields.map { flat($0.name, $0.type, &dictionaries) }))])
+    }
+
     /// The message of a schema of those fields, in Base64.
     static fn base64(_ fields: Field[>..]) -> String {
-        let schema = FlatValue.Table([(1, .Tables(fields.map { flat($0.name, $0.type) }))])
-        // Of the version that Arrow has written since 1.0.
-        let message = FlatWriter.write(.Table([(0, .Short(4)), (1, .Byte(U8(schemaHeader))), (2, schema)]))
+        let message = FlatWriter.write(.Table([(0, .Short(arrowVersion)), (1, .Byte(U8(schemaHeader))), (2, schema(fields))]))
         var made = ByteBuffer(endian: .Little)
         made.writeU32(.max)
         made.writeU32(U32(message.count))
@@ -61,11 +66,14 @@ struct ArrowField {
     }
 }
 
+/// That of the metadata, which Arrow has written since 1.0.
+let arrowVersion: I16 = 4
+
 private let schemaHeader: Int = 1
 
 /// A field of any type: texts, bytes and Lists as the large ones, whose offsets are of 64
 /// bits as here.
-private fn flat(_ name: String, _ type: DataType) -> FlatValue {
+private fn flat(_ name: String, _ type: DataType, _ dictionaries: inout Int) -> FlatValue {
     fn int(_ bits: Int, _ isSigned: Bool) -> (Int, (Int, FlatValue)[>..]) => (2, [(0, .Int(I32(bits))), (1, .Flag(isSigned))])
     fn unit(_ unit: TimeUnit) -> FlatValue {
         return match unit {
@@ -98,15 +106,16 @@ private fn flat(_ name: String, _ type: DataType) -> FlatValue {
         case .Struct(_)                      => (13, [])
     }
 
-    let children: FlatValue[>..] = match type {
-        case .List(let element)  => [flat("element", element)]
-        case .Struct(let fields) => fields.map { flat($0.name, $0.type) }
-        default                  => []
-    }
-
     var made: (Int, FlatValue)[>..] = [(0, .Text(name)), (1, .Flag(true)), (2, .Byte(U8(code))), (3, .Table(fields))]
     if type == .Categorical {
-        made.append((4, .Table([(1, .Table([(0, .Int(32)), (1, .Flag(true))]))])))
+        made.append((4, .Table([(0, .Long(I64(dictionaries))), (1, .Table([(0, .Int(32)), (1, .Flag(true))]))])))
+        dictionaries += 1
+    }
+
+    let children: FlatValue[>..] = match type {
+        case .List(let element)  => [flat("element", element, &dictionaries)]
+        case .Struct(let fields) => fields.map { flat($0.name, $0.type, &dictionaries) }
+        default                  => []
     }
 
     made.append((5, .Tables(children)))

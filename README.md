@@ -19,8 +19,8 @@ and windows of time, text, what cleans data of nulls and duplicates, and
 statistics. Columns may hold Lists and Structs, one in the other too. All of it
 runs lazily as well: a `LazyFrame` makes the whole query one with less work
 before it runs, and runs it in parallel, some rows at a time. CSV, JSON, JSON
-Lines and Parquet are read and written. CSV and Parquet are read lazily too,
-where a file may be larger than memory. Files of other kinds, and what comes
+Lines, Parquet and Arrow are read and written. CSV, Parquet and Arrow are read
+lazily too, where a file may be larger than memory. Files of other kinds, and what comes
 after, are not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
@@ -491,6 +491,37 @@ many nulls they have, so that a reader can leave it out. What Parquet has no typ
 as Duration, Categorical, a zone that is not UTC, and seconds, is written as the nearest
 one, with the schema of Arrow beside it, as pyarrow does it: so it is read here as it
 was written, and by pyarrow too, but for seconds, which are milliseconds there.
+
+## Arrow
+
+```sable
+import DataFrame
+import Sable.IO
+
+let sales = try! DataFrame([Series("shop", ["a", "b", "a"]), Series("price", [2, 5, 4])])
+try! sales.writeArrow(to: "sales.arrow")
+let dear = try! LazyFrame.scanArrow("sales.arrow").filter(col("price") > 2).select([col("shop")])
+assert(try! dear.collect().columns[0].toArray(of: String.self) == ["b", "a"])
+
+var options = ArrowWriteOptions()
+options.format = .Stream
+options.compression = .Zstd
+let bytes = try! sales.toArrow(options)
+assert(try! DataFrame.parseArrow(bytes: bytes).schema == sales.schema)
+```
+
+`readArrow` reads Arrow's IPC files, which Feather's second version is, and streams:
+which of them it is, it finds itself. Every type is written, and read again as it was.
+Values lie in such a file as they do in memory, so that reading is little more than
+copying them, and other programs can use them where they are.
+
+Every type of Arrow's is read but Unions: texts and Lists by views, values in
+dictionaries and run-end encoded ones too. What has no DataType is the nearest to it, as
+with Parquet. Texts in a dictionary are Categorical, whatever order they are said to
+have, and other values in one are as if they were not. A column of nothing but nulls is
+I32. Files with the greatest byte first and the first version of Feather are not read,
+nor are Decimals of more than 38 digits. What is written has texts, bytes and Lists with
+offsets of 64 bits, which pyarrow calls the large ones.
 
 ## Lists and Structs
 

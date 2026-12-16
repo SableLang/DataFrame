@@ -1,0 +1,56 @@
+module DataFrame
+
+/// A message of a stream, or of a file: what it is, and the bytes that follow it.
+struct ArrowMessage {
+    let kind: ArrowMessageKind
+    let header: FlatTable
+    let body: Range<Int>
+
+    /// The message there, none where they end.
+    static fn read(_ bytes: U8[:], at place: Int) throws(ArrowFailure) -> ArrowMessage? {
+        let left = bytes.count - place
+        // Some end a stream without saying so.
+        if left == 0 {
+            return none
+        }
+
+        if place < 0 || left < 4 {
+            throw ArrowFailure { reason: "it ends within a message" }
+        }
+
+        // The first versions had no mark before the size.
+        let isMarked = bytes.readU32(at: place, endian: .Little) == .max
+        let start = place + (isMarked ? 8 : 4)
+        if start > bytes.count {
+            throw ArrowFailure { reason: "it ends within a message" }
+        }
+
+        let size = Int(bytes.readI32(at: start - 4, endian: .Little))
+        if size == 0 {
+            return none
+        }
+
+        if size < 0 || size > bytes.count - start {
+            throw ArrowFailure { reason: "it ends within a message" }
+        }
+
+        let end = start + size
+        guard let message = FlatTable.root(bytes[start..<end]), let header = message.table(2) else {
+            throw ArrowFailure { reason: "a message says nothing" }
+        }
+
+        let length = message.long(3) ?? 0
+        if length < 0 || length > bytes.count - end {
+            throw ArrowFailure { reason: "it ends within a message" }
+        }
+
+        let kind: ArrowMessageKind = match message.byte(1) ?? 0 {
+            case 1  => .Schema
+            case 2  => .Dictionary
+            case 3  => .Rows
+            default => .Other
+        }
+
+        return ArrowMessage { kind: kind, header: header, body: end..<(end + length) }
+    }
+}

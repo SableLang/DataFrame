@@ -1,0 +1,15 @@
+module DataFrame
+
+/// Why bytes are not Arrow's, or are of what is not read here.
+struct ArrowFailure: Error {
+    let reason: String
+}
+
+/// What the body gives, its failure that of the column.
+fn within<T>(_ name: String, _ body: () throws(ArrowFailure) -> T) throws(ArrowFailure) -> T {
+    do {
+        return try body()
+    } catch {
+        throw ArrowFailure { reason: "column \(quoted(name)): \(error.reason)" }
+    }
+}

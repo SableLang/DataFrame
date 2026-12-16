@@ -1,0 +1,50 @@
+module DataFrame
+
+/// What every thread that reads rows of Arrow's knows.
+struct ArrowReading {
+    let bytes: U8[:]
+
+    /// What it is, for people.
+    let source: String
+    let isMapped: Bool
+    let contents: ArrowContents
+
+    /// The columns read.
+    let nodes: ArrowNode[>..]
+    let schema: Schema
+
+    fn open(_ batch: ArrowBatch) throws(ArrowFailure) -> ArrowBody => try ArrowBody(batch, of: bytes, isMapped: isMapped)
+
+    /// The dictionaries that the columns have in a batch, by their numbers. Those that
+    /// were read are in 'known', by their places in the file.
+    fn dictionaries(of nodes: ArrowNode[>..], in batch: ArrowBatch, _ known: inout Dictionary<Int, ArrowDictionary>) throws(ArrowFailure) -> Dictionary<Int, ArrowDictionary> {
+        var made: Dictionary<Int, ArrowDictionary> = [:]
+        for (number, values) in nodes.flatMap({ $0.dictionaries }) {
+            if made[number] != none {
+                continue
+            }
+
+            guard let place = batch.dictionaries[number] else {
+                throw ArrowFailure { reason: "there is no dictionary \(number)" }
+            }
+
+            if known[place] == none {
+                known[place] = try self.dictionary(values, contents.dictionaries[place], &known)
+            }
+
+            made[number] = known[place]
+        }
+
+        return made
+    }
+
+    private fn dictionary(_ values: ArrowNode, _ parts: ArrowBatch[>..], _ known: inout Dictionary<Int, ArrowDictionary>) throws(ArrowFailure) -> ArrowDictionary {
+        var chunks: ColumnChunk[>..] = []
+        for part in parts {
+            let own = try self.dictionaries(of: [values], in: part, &known)
+            chunks.append(try values.read(try self.open(part), 0..<part.rowCount, own))
+        }
+
+        return ArrowDictionary(Column(values.type, ofChecked: chunks).whole)
+    }
+}

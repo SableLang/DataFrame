@@ -1,0 +1,125 @@
+module DataFrame
+
+/// What an Arrow file or stream has, its values not read.
+struct ArrowContents {
+    private(set) var nodes: ArrowNode[>..] = []
+    private(set) var batches: ArrowBatch[>..] = []
+
+    /// Each in the batches that its values are in: one, and more that were added to it.
+    private(set) var dictionaries: ArrowBatch[>..][>..] = []
+
+    init(_ bytes: U8[:]) throws(ArrowFailure) {
+        if bytes.starts(with: "FEA1".utf8) {
+            throw ArrowFailure { reason: "it is the first version of Feather, which is not read: write it again as the second, or as Parquet" }
+        }
+
+        if bytes.starts(with: fileMark) {
+            try self.readFile(bytes)
+        } else {
+            try self.readStream(bytes)
+        }
+    }
+
+    /// One message after another.
+    private mutating fn readStream(_ bytes: U8[:]) throws(ArrowFailure) {
+        let notArrow = ArrowFailure { reason: "it is not Arrow: it begins with neither ARROW1 nor a schema" }
+        guard let first = (try? ArrowMessage.read(bytes, at: 0)) ?? none, first.kind == .Schema else {
+            throw notArrow
+        }
+
+        nodes = try ArrowNode.all(first.header)
+        var known: Dictionary<Int, Int> = [:]
+        var at = first.body.upperBound
+        while let message = try ArrowMessage.read(bytes, at: at) {
+            at = message.body.upperBound
+            match message.kind {
+                case .Dictionary => try self.add(dictionary: message, &known, isFile: false)
+                case .Rows       => batches.append(try ArrowBatch(message.header, message.body, known))
+                default          => throw ArrowFailure { reason: "it has a message that is no rows of its schema" }
+            }
+        }
+    }
+
+    /// What the foot points to.
+    private mutating fn readFile(_ bytes: U8[:]) throws(ArrowFailure) {
+        let end = bytes.count - fileMark.count - 4
+        if end < 8 || !bytes[(end + 4)...].starts(with: fileMark) {
+            throw ArrowFailure { reason: "it is a part of an Arrow file: it does not end with ARROW1" }
+        }
+
+        let size = Int(bytes.readI32(at: end, endian: .Little))
+        if size <= 0 || size > end - 8 {
+            throw ArrowFailure { reason: "its foot is said to have \(size) bytes" }
+        }
+
+        guard let foot = FlatTable.root(bytes[(end - size)..<end]), let schema = foot.table(1) else {
+            throw ArrowFailure { reason: "its foot has no schema" }
+        }
+
+        nodes = try ArrowNode.all(schema)
+        var known: Dictionary<Int, Int> = [:]
+        for message in try messages(bytes, foot, 2, .Dictionary) {
+            try self.add(dictionary: message, &known, isFile: true)
+        }
+
+        // They may be in any order, also where one has values that are in another.
+        for at in 0..<dictionaries.count {
+            for part in 0..<dictionaries[at].count {
+                dictionaries[at][part].dictionaries = known
+            }
+        }
+
+        for message in try messages(bytes, foot, 3, .Rows) {
+            batches.append(try ArrowBatch(message.header, message.body, known))
+        }
+    }
+
+    private mutating fn add(dictionary message: ArrowMessage, _ known: inout Dictionary<Int, Int>, isFile: Bool) throws(ArrowFailure) {
+        guard let values = message.header.table(1) else {
+            throw ArrowFailure { reason: "a dictionary has no values" }
+        }
+
+        let number = message.header.long(0) ?? 0
+        let batch = try ArrowBatch(values, message.body, known)
+        if let at = known[number] {
+            if message.header.byte(2) == 1 {
+                dictionaries[at].append(batch)
+                return
+            }
+
+            if isFile {
+                throw ArrowFailure { reason: "it has two dictionaries of the number \(number)" }
+            }
+        }
+
+        known[number] = dictionaries.count
+        dictionaries.append([batch])
+    }
+}
+
+/// The messages of the blocks in a vector of the foot.
+private fn messages(_ bytes: U8[:], _ foot: FlatTable, _ slot: Int, _ kind: ArrowMessageKind) throws(ArrowFailure) -> ArrowMessage[>..] {
+    // Where one is, how long what it says of itself is, and how long its body is.
+    let blocks = foot.elements(slot, of: 24)
+    if blocks.count != foot.count(slot) * 24 {
+        throw ArrowFailure { reason: "its foot is damaged" }
+    }
+
+    var made: ArrowMessage[>..] = []
+    for at in 0..<(blocks.count / 24) {
+        let place = blocks.readI64(at: at * 24, endian: .Little)
+        if place < 0 || place >= I64(bytes.count) {
+            throw ArrowFailure { reason: "its foot says that a batch is at \(place), past its end" }
+        }
+
+        guard let message = try ArrowMessage.read(bytes, at: Int(place)), message.kind == kind else {
+            throw ArrowFailure { reason: "its foot says that a batch is at \(place), where none is" }
+        }
+
+        made.append(message)
+    }
+
+    return made
+}
+
+private let fileMark: U8[>..] = "ARROW1".utf8.toArray()

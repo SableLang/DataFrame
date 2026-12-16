@@ -36,6 +36,16 @@ struct FlatWriter {
                     self.point(start + at * 4, to: table)
                 }
             }
+            case .Longs(let numbers, let each) => {
+                // After how many there are, at a multiple of their size.
+                while bytes.count % 8 != 4 {
+                    bytes.append(0)
+                }
+
+                self.set(place, bytes.count - place)
+                self.add(numbers.count / each)
+                bytes.append(contentsOf: numbers.map { $0.littleEndian }.bytes)
+            }
             case .Table(let fields) => self.write(fields, for: place)
             default                 => preconditionFailure("a value that is within its table")
         }
@@ -54,7 +64,7 @@ struct FlatWriter {
         }
 
         self.align(2)
-        while (bytes.count + 4 + slots * 2) % 4 != 0 {
+        while (bytes.count + 4 + slots * 2) % 8 != 0 {
             bytes.append(0)
         }
 
@@ -79,7 +89,11 @@ struct FlatWriter {
                     bytes[at + 1] = .truncating(number >> 8)
                 }
                 case .Int(let number) => self.set(at, Int(number))
-                default               => self.point(at, to: value)
+                case .Long(let number) => {
+                    self.set(at, Int(number))
+                    self.set(at + 4, Int(number >> 32))
+                }
+                default => self.point(at, to: value)
             }
         }
     }
@@ -111,6 +125,7 @@ private fn width(_ value: FlatValue) -> Int {
     return match value {
         case .Byte(_) | .Flag(_) => 1
         case .Short(_)           => 2
+        case .Long(_)            => 8
         default                  => 4
     }
 }

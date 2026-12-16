@@ -1,0 +1,284 @@
+module DataFrame
+
+/// A column as an Arrow schema has it, or what is in one: its type here, and how and
+/// where a batch has its values.
+struct ArrowNode {
+    let name: String
+    let type: DataType
+    let layout: ArrowLayout
+    let children: ArrowNode[>..]
+
+    /// Where what it has in a batch begins, and where that of the next one does.
+    let start: ArrowPlace
+    let end: ArrowPlace
+
+    /// The columns of a schema.
+    static fn all(_ schema: FlatTable) throws(ArrowFailure) -> ArrowNode[>..] {
+        if let order = schema.short(0), order != 0 {
+            throw ArrowFailure { reason: "its numbers have the greatest byte first, which is not read" }
+        }
+
+        var reading = ArrowNodeReading()
+        return try reading.nodes(schema, 1, depth: 0)
+    }
+
+    /// The numbers of the dictionaries that its values are in, those within others not
+    /// among them, and what each has.
+    var dictionaries: (Int, ArrowNode)[>..] {
+        get {
+            if case .Codes(_, _, let dictionary) = layout {
+                return [(dictionary, children[0])]
+            }
+
+            return children.flatMap { $0.dictionaries }
+        }
+    }
+}
+
+private struct ArrowNodeReading {
+    private var place: ArrowPlace = ArrowPlace()
+
+    /// How many there may still be. A schema can point to one table from many places, so
+    /// that a few bytes say more than there is memory for.
+    private var left: Int = 1_000_000
+
+    init() { }
+
+    /// Those of a vector of fields.
+    mutating fn nodes(_ table: FlatTable, _ slot: Int, depth: Int) throws(ArrowFailure) -> ArrowNode[>..] {
+        let fields = table.tables(slot)
+        if fields.count != table.count(slot) || depth > deepestNode {
+            throw ArrowFailure { reason: depth > deepestNode ? "its schema is nested too deep" : "its schema is damaged" }
+        }
+
+        var made: ArrowNode[>..] = []
+        for field in fields {
+            made.append(try self.node(field, depth))
+        }
+
+        return made
+    }
+
+    private mutating fn node(_ field: FlatTable, _ depth: Int) throws(ArrowFailure) -> ArrowNode {
+        left -= 1
+        if left < 0 {
+            throw ArrowFailure { reason: "its schema has too many columns" }
+        }
+
+        let name = field.text(0) ?? ""
+        return try within(name) { () throws(ArrowFailure) in
+            let start = place
+            guard let dictionary = field.table(4) else {
+                return try self.value(name, field, start, depth)
+            }
+
+            // What is in the dictionary is in batches of its own.
+            place = ArrowPlace()
+            let value = try self.value("values", field, place, depth)
+            place = ArrowPlace { node: start.node + 1, buffer: start.buffer + 2, view: start.view }
+            let index = dictionary.table(1)
+            let bits = index == none ? 32 : index!.int(0) ?? 0
+            if ![8, 16, 32, 64].contains(bits) {
+                throw ArrowFailure { reason: "its places in a dictionary are of \(bits) bits" }
+            }
+
+            return ArrowNode {
+                name: name,
+                type: value.type == .String ? .Categorical : value.type,
+                layout: .Codes(bits / 8, isSigned: index == none || index!.byte(1) == 1, dictionary: dictionary.long(0) ?? 0),
+                children: [value],
+                start: start,
+                end: place,
+            }
+        }
+    }
+
+    /// What a field is, whether or not its values are in a dictionary.
+    private mutating fn value(_ name: String, _ field: FlatTable, _ start: ArrowPlace, _ depth: Int) throws(ArrowFailure) -> ArrowNode {
+        let code = field.byte(2) ?? 0
+        guard let type = field.table(3) else {
+            throw ArrowFailure { reason: "it has no type" }
+        }
+
+        // Its own come before those of what is in it.
+        let nested = match code {
+            case 12 | 21 | 17 => 2
+            case 25 | 26      => 3
+            case 13 | 16      => 1
+            case 22           => 0
+            default           => -1
+        }
+
+        if nested >= 0 {
+            place.node += 1
+            place.buffer += nested
+            let children = try self.nodes(field, 5, depth: depth + 1)
+            return try self.nested(name, code, type, children, start)
+        }
+
+        let (made, layout) = try plain(code, type)
+        place.node += 1
+        match layout {
+            case .Nothing => { }
+            case .Runs(_) => place.buffer += 3
+            case .Views => {
+                place.buffer += 2
+                place.view += 1
+            }
+            default => place.buffer += 2
+        }
+
+        if !made.isValid {
+            throw ArrowFailure { reason: "there is no type \(made) here" }
+        }
+
+        return ArrowNode { name: name, type: made, layout: layout, children: [], start: start, end: place }
+    }
+
+    private fn nested(_ name: String, _ code: Int, _ type: FlatTable, _ children: ArrowNode[>..], _ start: ArrowPlace) throws(ArrowFailure) -> ArrowNode {
+        fn made(_ type: DataType, _ layout: ArrowLayout, _ children: ArrowNode[>..]) -> ArrowNode {
+            return ArrowNode { name: name, type: type, layout: layout, children: children, start: start, end: place }
+        }
+
+        if code == 13 {
+            let own = DataType.Struct(children.map { Field($0.name, $0.type) })
+            if !own.isValid {
+                throw ArrowFailure { reason: "it is a Struct with \(children.isEmpty ? "no fields" : "two fields of one name")" }
+            }
+
+            return made(own, .Fields, children)
+        }
+
+        if children.count != (code == 22 ? 2 : 1) {
+            throw ArrowFailure { reason: "its type is of \(children.count) others" }
+        }
+
+        if code == 22 {
+            let width = children[0].type.physical.byteWidth ?? 0
+            guard case .Values(_) = children[0].layout, width > 1, width <= 8 else {
+                throw ArrowFailure { reason: "its runs end at \(children[0].type)" }
+            }
+
+            return made(children[1].type, .RunEnds, children)
+        }
+
+        if code == 17 {
+            // Writers call the two as they like.
+            let entry = children[0]
+            guard case .Fields = entry.layout, entry.children.count == 2 else {
+                throw ArrowFailure { reason: "its entries are no keys and values" }
+            }
+
+            let own = DataType.Struct([Field("key", entry.children[0].type), Field("value", entry.children[1].type)])
+            let renamed = ArrowNode { name: entry.name, type: own, layout: .Fields, children: entry.children, start: entry.start, end: entry.end }
+            return made(.List(own), .Lists(4), [renamed])
+        }
+
+        let size = type.int(0) ?? 0
+        if code == 16 && size < 0 {
+            throw ArrowFailure { reason: "it has Lists of \(size)" }
+        }
+
+        let layout: ArrowLayout = match code {
+            case 12 => .Lists(4)
+            case 21 => .Lists(8)
+            case 25 => .ListViews(4)
+            case 26 => .ListViews(8)
+            default => .EqualLists(size)
+        }
+
+        return made(.List(children[0].type), layout, children)
+    }
+}
+
+/// What a type that is of no others is.
+private fn plain(_ code: Int, _ type: FlatTable) throws(ArrowFailure) -> (DataType, ArrowLayout) {
+    let units: TimeUnit[>..] = [.Second, .Millisecond, .Microsecond, .Nanosecond]
+    // A unit that is left out is the second one, but for a moment.
+    let unit = type.short(0) ?? (code == 10 ? 0 : 1)
+    if [9, 10, 18].contains(code) && (unit < 0 || unit > 3) {
+        throw ArrowFailure { reason: "its type has no known unit, \(unit)" }
+    }
+
+    match code {
+        // As where Parquet has nothing.
+        case 1 => return (.I32, .Nothing)
+        case 2 => {
+            let made: DataType? = match (type.int(0) ?? 0, type.byte(1) == 1) {
+                case (8, true)   => .Some(.I8)
+                case (16, true)  => .Some(.I16)
+                case (32, true)  => .Some(.I32)
+                case (64, true)  => .Some(.I64)
+                case (8, false)  => .Some(.U8)
+                case (16, false) => .Some(.U16)
+                case (32, false) => .Some(.U32)
+                case (64, false) => .Some(.U64)
+                default          => none
+            }
+
+            if let made {
+                return (made, .Values(made.physical.byteWidth!))
+            }
+        }
+        case 3 => {
+            match type.short(0) ?? 0 {
+                case 0  => return (.F32, .Halves)
+                case 1  => return (.F32, .Values(4))
+                case 2  => return (.F64, .Values(8))
+                default => { }
+            }
+        }
+        case 4  => return (.Binary, .Runs(4))
+        case 5  => return (.String, .Runs(4))
+        case 19 => return (.Binary, .Runs(8))
+        case 20 => return (.String, .Runs(8))
+        case 23 => return (.Binary, .Views)
+        case 24 => return (.String, .Views)
+        case 6  => return (.Bool, .Bits)
+        case 7 => {
+            let bits = type.int(2) ?? 128
+            if [32, 64, 128, 256].contains(bits) {
+                let made = DataType.Decimal(precision: type.int(0) ?? 0, scale: type.int(1) ?? 0)
+                return (made, bits == 128 ? .Values(16) : .Decimals(bits / 8))
+            }
+        }
+        case 8 => {
+            match type.short(0) ?? 1 {
+                case 0  => return (.Date, .Values(4))
+                case 1  => return (.Date, .Milliseconds)
+                default => { }
+            }
+        }
+        case 9 => {
+            let bits = type.int(1) ?? 32
+            if bits == 32 || bits == 64 {
+                return (.Duration(unit: units[unit]), bits == 32 ? .Times : .Values(8))
+            }
+        }
+        case 10 => {
+            let zone = type.text(1)
+            return (.Datetime(unit: units[unit], zone: zone == "" ? none : zone), .Values(8))
+        }
+        case 11 => {
+            match type.short(0) ?? 0 {
+                case 0  => return (.Binary, .Pieces(4))
+                case 1  => return (.Binary, .Pieces(8))
+                case 2  => return (.Binary, .Pieces(16))
+                default => { }
+            }
+        }
+        case 14 => throw ArrowFailure { reason: "it is a Union, which is not read" }
+        case 15 => {
+            let width = type.int(0) ?? 0
+            if width >= 0 {
+                return (.Binary, .Pieces(width))
+            }
+        }
+        case 18 => return (.Duration(unit: units[unit]), .Values(8))
+        default => { }
+    }
+
+    throw ArrowFailure { reason: "it is of no known type, \(code)" }
+}
+
+private let deepestNode: Int = 100

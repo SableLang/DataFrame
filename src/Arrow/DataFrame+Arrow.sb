@@ -1,0 +1,88 @@
+module DataFrame
+
+import Sable.IO
+
+// Frames of Arrow's files and streams.
+
+extension DataFrame {
+    /// The frame that an Arrow file or stream holds, read by several threads. The second
+    /// version of Feather is such a file. Which of them it is, is found by how it begins.
+    ///
+    /// The types are the file's, with these where a DataType has no such one: a time of
+    /// day is a Duration since midnight, a Float16 an F32, a Map a List of Structs of its
+    /// key and value, and intervals and bytes of one length are Binary. Texts in a
+    /// dictionary are Categorical, and other values in one are as if they were not, as are
+    /// those that are run-end encoded. A column of nothing but nulls is I32. An extension
+    /// type is what it is stored as. Values are copied out of the file, so that it may
+    /// change once it is read.
+    ///
+    /// Throws `FrameError.Unreadable` for a file that cannot be read, is not Arrow, is
+    /// damaged, or has what is not read: Unions, Decimals of more than 38 digits, the
+    /// greatest byte first, and the first version of Feather. Throws `.RepeatedName`
+    /// where two columns have one name.
+    ///
+    /// ```sable
+    /// do {
+    ///     _ = try DataFrame.readArrow("no-such-file.arrow")
+    /// } catch {
+    ///     assert(error.description().hasPrefix("cannot read no-such-file.arrow: "))
+    /// }
+    /// ```
+    public static fn readArrow(_ path: some PathLike, _ options: ArrowOptions = ArrowOptions()) throws(FrameError) -> DataFrame {
+        return try whole(.File(path.filePath), options)
+    }
+
+    /// The frame that the Arrow file or stream holds whose bytes these are. As
+    /// `readArrow`, but values are shared with the bytes where they are as they are here.
+    ///
+    /// ```sable
+    /// do {
+    ///     _ = try DataFrame.parseArrow(bytes: "id,name\n1,ann\n".utf8.toArray())
+    /// } catch {
+    ///     assert(error.description() == "cannot read Arrow: it is not Arrow: it begins with neither ARROW1 nor a schema")
+    /// }
+    /// ```
+    public static fn parseArrow(bytes: U8[>..], _ options: ArrowOptions = ArrowOptions()) throws(FrameError) -> DataFrame {
+        return try whole(.Memory(bytes, format: "Arrow"), options)
+    }
+
+    /// Writes the frame as an Arrow file, or as a stream with
+    /// `ArrowWriteOptions.format`, over what is there. Several threads write it.
+    ///
+    /// Every type is written, and read by `readArrow` as it was. Others see texts, bytes
+    /// and Lists as the large ones, and a Categorical as texts in a dictionary.
+    ///
+    /// Throws `FrameError.Unwritable` for a file that cannot be written.
+    ///
+    /// ```sable
+    /// import Sable.IO
+    ///
+    /// let path = "sable-write-example.arrow"
+    /// let frame = try! DataFrame([Series("id", [1, 2, 3])])
+    /// try! frame.writeArrow(to: path)
+    /// assert(try! DataFrame.readArrow(path).columns[0].toArray(of: Int.self) == [1, 2, 3])
+    /// try! File.remove(path)
+    /// ```
+    public fn writeArrow(to path: some PathLike, _ options: ArrowWriteOptions = ArrowWriteOptions()) throws(FrameError) {
+        var writing = ArrowWriting(self, options)
+        try writing.write(to: path.filePath)
+    }
+
+    /// The frame as Arrow, as `writeArrow` writes it.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("name", ["ann", none]), Series("size", Column(["S", "L"], type: .Categorical))])
+    /// let again = try! DataFrame.parseArrow(bytes: try! frame.toArrow())
+    /// assert(again.schema == frame.schema && again.columns[0].nullCount == 1)
+    /// ```
+    public fn toArrow(_ options: ArrowWriteOptions = ArrowWriteOptions()) throws(FrameError) -> U8[>..] {
+        var writing = ArrowWriting(self, options)
+        return try writing.bytes()
+    }
+}
+
+private fn whole(_ input: ByteSource, _ options: ArrowOptions) throws(FrameError) -> DataFrame {
+    var query = QueryOptions()
+    query.degree = options.degree
+    return try LazyFrame(PlanNode(.Scan(ScanStep { source: try ArrowSource(input) }), [])).collect(query)
+}

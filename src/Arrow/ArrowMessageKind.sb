@@ -1,0 +1,11 @@
+module DataFrame
+
+/// What a message has.
+enum ArrowMessageKind {
+    Schema
+    Dictionary
+    Rows
+
+    /// Tensors, which are no columns.
+    Other
+}

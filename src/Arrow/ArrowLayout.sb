@@ -1,0 +1,51 @@
+module DataFrame
+
+/// How Arrow lays out the values of a column. What differs from how they are laid out
+/// here is made so when they are read. Sizes are in bytes.
+union ArrowLayout {
+    /// None of them is there.
+    Nothing
+
+    /// As here, so many bytes each.
+    Values(Int)
+    Bits
+
+    /// Float16.
+    Halves
+
+    /// Decimals of any size.
+    Decimals(Int)
+
+    /// Dates in milliseconds.
+    Milliseconds
+
+    /// Times of day in 32 bits.
+    Times
+
+    /// Texts or bytes by offsets of 4 bytes or 8.
+    Runs(Int)
+
+    /// Bytes, so many each.
+    Pieces(Int)
+
+    /// Texts or bytes, short ones in place and others by where they are.
+    Views
+
+    /// Lists by offsets of 4 bytes or 8.
+    Lists(Int)
+
+    /// Lists of so many each.
+    EqualLists(Int)
+
+    /// Lists by where each begins and how long it is, in 4 bytes or 8.
+    ListViews(Int)
+    Fields
+
+    /// Values that hold until the rows where they end: the children are the ends and the
+    /// values.
+    RunEnds
+
+    /// Places of so many bytes in the dictionary of the number. The child is how that
+    /// lays out its values, in a batch of its own.
+    Codes(Int, isSigned: Bool, dictionary: Int)
+}

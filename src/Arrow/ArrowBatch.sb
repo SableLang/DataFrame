@@ -1,0 +1,26 @@
+module DataFrame
+
+/// Some rows, or some values of a dictionary, before they are read.
+struct ArrowBatch {
+    let rowCount: Int
+    let header: FlatTable
+    let body: Range<Int>
+
+    /// Which of the file's dictionaries has the number, as a stream may have another for
+    /// the same one later.
+    var dictionaries: Dictionary<Int, Int>
+
+    init(_ header: FlatTable, _ body: Range<Int>, _ dictionaries: Dictionary<Int, Int>) throws(ArrowFailure) {
+        rowCount = header.long(0) ?? 0
+        if rowCount < 0 || rowCount > mostRows {
+            throw ArrowFailure { reason: "a batch has \(rowCount) rows" }
+        }
+
+        self.header = header
+        self.body = body
+        self.dictionaries = dictionaries
+    }
+}
+
+/// More than there are, and few enough to count with.
+private let mostRows: Int = 1 << 48

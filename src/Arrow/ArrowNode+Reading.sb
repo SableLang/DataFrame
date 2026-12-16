@@ -1,0 +1,334 @@
+module DataFrame
+
+// The values of a batch made those of a column here.
+
+extension ArrowNode {
+    /// Those of some rows. The dictionaries are by their numbers.
+    fn read(_ body: ArrowBody, _ rows: Range<Int>, _ dictionaries: Dictionary<Int, ArrowDictionary>) throws(ArrowFailure) -> ColumnChunk {
+        let (length, hasNulls) = try body.length(start)
+        if rows.upperBound > length {
+            throw ArrowFailure { reason: "a batch has \(length) values of \(rows.upperBound)" }
+        }
+
+        if rows.isEmpty {
+            var builder = ColumnBuilder(type)
+            return builder.finish()
+        }
+
+        match layout {
+            case .Nothing => return self.nothing(rows.count)
+            case .RunEnds => return try self.runs(body, rows, dictionaries)
+            default       => { }
+        }
+
+        // Where nothing is null, the first buffer may be left out.
+        let first = try body.index(start)
+        var validity: Bitmap? = none
+        if hasNulls, !(try body.buffer(first).0.isEmpty) {
+            let bits = try body.bits(first, rows)
+            validity = bits.setCount == bits.count ? none : bits
+        }
+
+        fn chunk(_ buffers: U8[:][>..], _ children: ColumnChunk[>..] = []) throws(ArrowFailure) -> ColumnChunk {
+            return try checked(type, rows.count, validity, buffers, children)
+        }
+
+        match layout {
+            case .Nothing | .RunEnds => preconditionFailure("read above")
+            case .Values(let width)  => return try chunk([try body.values(first + 1, rows, width: width)])
+            case .Bits               => return try chunk([try body.bits(first + 1, rows).bytes])
+            case .Halves => {
+                let halves = aligned(try body.values(first + 1, rows, width: 2), to: 2).reinterpreted(as: U16.self)
+                return try chunk([halves.map { widened($0) }.bytes])
+            }
+            case .Decimals(let width) => return try chunk([try decimals(try body.values(first + 1, rows, width: width), width, validity)])
+            case .Milliseconds => {
+                let moments = aligned(try body.values(first + 1, rows, width: 8), to: 8).reinterpreted(as: I64.self)
+                let perDay: I64 = 86_400_000
+                return try chunk([moments.map { I32.truncating($0 / perDay - ($0 % perDay < 0 ? 1 : 0)) }.bytes])
+            }
+            case .Times => {
+                let times = aligned(try body.values(first + 1, rows, width: 4), to: 4).reinterpreted(as: I32.self)
+                return try chunk([times.map { I64($0) }.bytes])
+            }
+            case .Runs(let width) => {
+                let offsets = try self.offsets(body, first + 1, rows, width)
+                let (start, end) = (offsets[0], offsets[rows.count])
+                if start < 0 || end < start {
+                    throw badOffsets
+                }
+
+                let data = try body.values(first + 2, Int(start)..<Int(end), width: 1)
+                return try chunk([rebased(offsets).bytes, data])
+            }
+            case .Pieces(let width) => {
+                let data = try body.values(first + 1, rows, width: width)
+                return try chunk([(0...rows.count).map { I64($0 * width) }.bytes, data])
+            }
+            case .Views => {
+                let (offsets, data) = try self.joined(body, first, rows, validity)
+                return try chunk([offsets.bytes, data])
+            }
+            case .Lists(let width) => {
+                let offsets = try self.offsets(body, first + 1, rows, width)
+                let (start, end) = (offsets[0], offsets[rows.count])
+                if start < 0 || end < start {
+                    throw badOffsets
+                }
+
+                return try chunk([rebased(offsets).bytes], [try children[0].read(body, Int(start)..<Int(end), dictionaries)])
+            }
+            case .EqualLists(let size) => {
+                guard let end = rows.upperBound.checkedMul(size) else {
+                    throw badOffsets
+                }
+
+                let values = try children[0].read(body, (rows.lowerBound * size)..<end, dictionaries)
+                return try chunk([(0...rows.count).map { I64($0 * size) }.bytes], [values])
+            }
+            case .ListViews(let width) => {
+                let starts = widened(try body.values(first + 1, rows, width: width), width)
+                let sizes = widened(try body.values(first + 2, rows, width: width), width)
+                return try self.gathered(body, starts, sizes, validity, dictionaries)
+            }
+            case .Fields => {
+                let parts = try children.map { child throws(ArrowFailure) in
+                    try within(child.name) { () throws(ArrowFailure) in try child.read(body, rows, dictionaries) }
+                }
+
+                return try chunk([], parts)
+            }
+            case .Codes(let width, let isSigned, let number) => {
+                guard let dictionary = dictionaries[number], dictionary.values.type == children[0].type else {
+                    throw ArrowFailure { reason: "there is no dictionary \(number) of \(children[0].type)" }
+                }
+
+                return try self.looked(up: codes(try body.values(first + 1, rows, width: width), width, isSigned), validity, dictionary)
+            }
+        }
+    }
+
+    /// So many nulls.
+    private fn nothing(_ count: Int) -> ColumnChunk {
+        return ColumnChunk(
+            type: type,
+            count: count,
+            validity: Bitmap(bytes: U8[>..](repeating: 0, count: (count + 7) / 8), count: count),
+            data: I32[>..](repeating: 0, count: count).bytes,
+            bits: Bitmap(bytes: [], count: 0),
+            offsets: [],
+            children: []
+        )
+    }
+
+    /// Where each of the rows begins, and where the last ends.
+    private fn offsets(_ body: ArrowBody, _ index: Int, _ rows: Range<Int>, _ width: Int) throws(ArrowFailure) -> I64[:] {
+        return widened(try body.values(index, rows.lowerBound..<(rows.upperBound + 1), width: width), width)
+    }
+
+    /// Texts or bytes by their views: the length, and then either up to 12 bytes, or the
+    /// first four of them, the buffer and where in it.
+    private fn joined(_ body: ArrowBody, _ first: Int, _ rows: Range<Int>, _ validity: Bitmap?) throws(ArrowFailure) -> (I64[>..], U8[>..]) {
+        let views = aligned(try body.values(first + 1, rows, width: 16), to: 4).reinterpreted(as: I32.self)
+        let pieces = try (0..<(try body.viewed(start))).map { at throws(ArrowFailure) in try body.buffer(first + 2 + at).0 }
+        var offsets: I64[>..] = [0]
+        offsets.reserveCapacity(rows.count + 1)
+        var size: I64 = 0
+        for at in 0..<rows.count {
+            if validity == none || validity![at] {
+                let length = views[at * 4]
+                if length > 12 {
+                    let (piece, place) = (Int(views[at * 4 + 2]), Int(views[at * 4 + 3]))
+                    if piece < 0 || piece >= pieces.count || place < 0 || place + Int(length) > pieces[piece].count {
+                        throw ArrowFailure { reason: "a view is of what is not there" }
+                    }
+                } else if length < 0 {
+                    throw ArrowFailure { reason: "a view is of \(length) bytes" }
+                }
+
+                size += I64(length)
+            }
+
+            offsets.append(size)
+        }
+
+        var data = ByteBuffer(endian: .Little)
+        data.reserveCapacity(Int(size))
+        // Not by a slice for each, which counts who holds the bytes: threads that read one
+        // batch would wait for each other.
+        unsafe {
+            let starts = pieces.map { $0.withPointer { $0 } }
+            views.bytes.withPointer { own in
+                for at in 0..<rows.count {
+                    let length = Int(offsets[at + 1] - offsets[at])
+                    if length > 12 {
+                        data.write(from: starts[Int(views[at * 4 + 2])] + Int(views[at * 4 + 3]), byteCount: length)
+                    } else if length > 0 {
+                        data.write(from: own + (at * 16 + 4), byteCount: length)
+                    }
+                }
+            }
+        }
+
+        return (offsets, data.takeBytes())
+    }
+
+    /// Lists that may be in any order in the child, and overlap.
+    private fn gathered(_ body: ArrowBody, _ starts: I64[:], _ sizes: I64[:], _ validity: Bitmap?, _ dictionaries: Dictionary<Int, ArrowDictionary>) throws(ArrowFailure) -> ColumnChunk {
+        var offsets: I64[>..] = [0]
+        offsets.reserveCapacity(starts.count + 1)
+        var (least, most, size): (I64, I64, I64) = (.max, 0, 0)
+        var isInOrder = true
+        for at in 0..<starts.count {
+            let (start, own) = (starts[at], sizes[at])
+            if own != 0 && (validity == none || validity![at]) {
+                guard start >= 0, own > 0, let end = start.checkedAdd(own), let total = size.checkedAdd(own) else {
+                    throw badOffsets
+                }
+
+                isInOrder = isInOrder && (size == 0 || start == most)
+                least = start < least ? start : least
+                most = end > most ? end : most
+                size = total
+            }
+
+            offsets.append(size)
+        }
+
+        let values = try children[0].read(body, size == 0 ? 0..<0 : Int(least)..<Int(most), dictionaries)
+        if isInOrder {
+            return try checked(type, starts.count, validity, [offsets.bytes], [values])
+        }
+
+        var places: Int[>..] = []
+        for at in 0..<starts.count {
+            let start = Int(starts[at] - least)
+            places.append(contentsOf: start..<(start + Int(offsets[at + 1] - offsets[at])))
+        }
+
+        return try checked(type, starts.count, validity, [offsets.bytes], [values.taking(places)])
+    }
+
+    /// Values that hold for several rows each.
+    private fn runs(_ body: ArrowBody, _ rows: Range<Int>, _ dictionaries: Dictionary<Int, ArrowDictionary>) throws(ArrowFailure) -> ColumnChunk {
+        let (ends, values) = (children[0], children[1])
+        let count = try body.length(ends.start).0
+        let width = ends.type.physical.byteWidth!
+        let found = widened(try body.values(try body.index(ends.start) + 1, 0..<count, width: width), width)
+        var places: Int[>..] = []
+        places.reserveCapacity(rows.count)
+        var (run, from) = (0, 0)
+        while run < count && found[run] <= I64(rows.lowerBound) {
+            run += 1
+        }
+
+        from = run
+        for row in rows {
+            while run < count && found[run] <= I64(row) {
+                run += 1
+            }
+
+            if run == count {
+                throw ArrowFailure { reason: "its runs end before its rows do" }
+            }
+
+            places.append(run - from)
+        }
+
+        return try values.read(body, from..<(run + 1), dictionaries).taking(places)
+    }
+
+    /// The values that places stand for.
+    private fn looked(up codes: I32[:], _ validity: Bitmap?, _ dictionary: ArrowDictionary) throws(ArrowFailure) -> ColumnChunk {
+        if type == .Categorical, dictionary.places == none {
+            return try checked(type, codes.count, validity, [codes.bytes], [dictionary.values])
+        }
+
+        let known = dictionary.places?.count ?? dictionary.values.count
+        var places = Int[>..](repeating: -1, count: codes.count)
+        for at in 0..<codes.count {
+            if validity == none || validity![at] {
+                let code = Int(codes[at])
+                if code < 0 || code >= known {
+                    throw ArrowFailure { reason: "place \(code) in a dictionary of \(known)" }
+                }
+
+                places[at] = dictionary.places == none ? code : Int(dictionary.places![code])
+            }
+        }
+
+        if type == .Categorical {
+            let isThere = packed(places.count) { places[$0] >= 0 }
+            return try checked(type, places.count, isThere, [places.map { I32(larger($0, 0)) }.bytes], [dictionary.values])
+        }
+
+        return picked(dictionary.values, places)
+    }
+}
+
+/// A chunk of buffers that may have anything in them.
+private fn checked(_ type: DataType, _ count: Int, _ validity: Bitmap?, _ buffers: U8[:][>..], _ children: ColumnChunk[>..]) throws(ArrowFailure) -> ColumnChunk {
+    do {
+        return try ColumnChunk(type: type, count: count, validity: validity, buffers: buffers, children: children)
+    } catch {
+        throw ArrowFailure { reason: error.description() }
+    }
+}
+
+/// Integers with a sign, of 2 bytes, 4 or 8.
+private fn widened(_ bytes: U8[:], _ width: Int) -> I64[:] {
+    let own = aligned(bytes, to: width)
+    return match width {
+        case 2  => own.reinterpreted(as: I16.self).map { I64($0) }
+        case 4  => own.reinterpreted(as: I32.self).map { I64($0) }
+        default => own.reinterpreted(as: I64.self)
+    }
+}
+
+/// The same from 0 on, as what they are in begins there.
+private fn rebased(_ offsets: I64[:]) -> I64[:] {
+    let start = offsets[0]
+    return start == 0 ? offsets : offsets.map { $0 &- start }
+}
+
+/// Places in a dictionary; -1 for one past any.
+private fn codes(_ bytes: U8[:], _ width: Int, _ isSigned: Bool) -> I32[:] {
+    let own = aligned(bytes, to: width)
+    return match (width, isSigned) {
+        case (1, true)  => own.reinterpreted(as: I8.self).map { I32($0) }
+        case (1, false) => own.map { I32($0) }
+        case (2, true)  => own.reinterpreted(as: I16.self).map { I32($0) }
+        case (2, false) => own.reinterpreted(as: U16.self).map { I32($0) }
+        // One without a sign that is past them is less than none.
+        case (4, _) => own.reinterpreted(as: I32.self)
+        default     => own.reinterpreted(as: I64.self).map { $0 < 0 || $0 > I64(I32.max) ? -1 : I32($0) }
+    }
+}
+
+/// Decimals of 4 bytes, 8 or 32 in 16.
+private fn decimals(_ bytes: U8[:], _ width: Int, _ validity: Bitmap?) throws(ArrowFailure) -> U8[:] {
+    let own = aligned(bytes, to: smaller(width, 8))
+    if width < 32 {
+        return width == 4 ? own.reinterpreted(as: I32.self).map { I128($0) }.bytes : own.reinterpreted(as: I64.self).map { I128($0) }.bytes
+    }
+
+    let words = own.reinterpreted(as: I64.self)
+    var made = I128[>..](repeating: 0, count: bytes.count / width)
+    for at in 0..<made.count {
+        if validity != none && !validity![at] {
+            continue
+        }
+
+        let high = words[at * 4 + 1]
+        let sign: I64 = high < 0 ? -1 : 0
+        if words[at * 4 + 2] != sign || words[at * 4 + 3] != sign {
+            throw ArrowFailure { reason: "a Decimal has more digits than its type" }
+        }
+
+        made[at] = I128(high) << 64 | I128(U64.truncating(words[at * 4]))
+    }
+
+    return made.bytes
+}
+
+private let badOffsets: ArrowFailure = ArrowFailure { reason: "it has offsets that are in no order" }

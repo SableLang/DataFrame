@@ -1,0 +1,174 @@
+module DataFrame
+
+import Sable.Concurrency
+
+/// A frame being written as Arrow, some batches at a time.
+struct ArrowWriting: FrameWriting {
+    private let frame: DataFrame
+    private let options: ArrowWriteOptions
+    private var row: Int = 0
+
+    /// How many bytes there are so far. Each message is at a multiple of 64, so that
+    /// buffers are.
+    private var size: Int = 0
+    private var isDone: Bool = false
+
+    /// Where each message is, how many bytes it has before its body, and in that.
+    private var dictionaries: I64[>..] = []
+    private var batches: I64[>..] = []
+
+    init(_ frame: DataFrame, _ options: ArrowWriteOptions) {
+        precondition(options.batchSize > 0, "\(options.batchSize) rows in a batch")
+        // A file has one dictionary for a column, and each chunk has categories of its own.
+        let columns = frame.columns.map { hasCategories($0.column.type) ? Series($0.name, $0.column.rechunked()) : $0 }
+        self.frame = DataFrame(columns, schema: frame.schema, rowCount: frame.rowCount)
+        self.options = options
+    }
+
+    mutating fn next() throws(FrameError) -> U8[>..][>..] {
+        if isDone {
+            return []
+        }
+
+        var parts = size == 0 ? self.head() : []
+        if row < frame.rowCount {
+            var ranges: Range<Int>[>..] = []
+            while row < frame.rowCount && ranges.count < larger(Platform.processorCount, 4) {
+                let end = frame.rowCount - row > options.batchSize ? row + options.batchSize : frame.rowCount
+                ranges.append(row..<end)
+                row = end
+            }
+
+            parts.append(contentsOf: self.rows(ranges))
+            return parts
+        }
+
+        isDone = true
+        parts.append(self.foot())
+        return parts
+    }
+
+    /// The schema, and the dictionaries in the order that it numbers them.
+    private mutating fn head() -> U8[>..][>..] {
+        var parts: U8[>..][>..] = options.format == .File ? [fileStart] : []
+        size = parts.isEmpty ? 0 : fileStart.count
+        parts.append(self.message(1, ArrowField.schema(frame.schema.fields), bodySize: 0).0)
+        var categories: ColumnChunk[>..] = []
+        for series in frame.columns where hasCategories(series.column.type) {
+            addCategories(series.column.whole, &categories)
+        }
+
+        for (number, values) in categories.enumerated() {
+            let column = ArrowWrittenColumn(values, options.compression)
+            let header = FlatValue.Table([(0, .Long(I64(number))), (1, batch([column], values.count, options.compression))])
+            let (head, block) = self.message(2, header, bodySize: column.bytes.count)
+            dictionaries.append(contentsOf: block)
+            parts.append(head)
+            parts.append(column.bytes)
+        }
+
+        return parts
+    }
+
+    /// A batch for each of the ranges.
+    private mutating fn rows(_ ranges: Range<Int>[>..]) -> U8[>..][>..] {
+        // The columns of all together, as one batch may have most of the rows.
+        let (columns, compression) = (frame.columns, options.compression)
+        let count = columns.count
+        let made = (0..<(ranges.count * count)).toArray().parallel.withGrain(1).map { at in
+            ArrowWrittenColumn(columns[at % count].column.sliced(ranges[at / count]).whole, compression)
+        }
+
+        var parts: U8[>..][>..] = []
+        for (at, range) in ranges.enumerated() {
+            let own = made[(at * count)..<((at + 1) * count)]
+            let (head, block) = self.message(3, batch(own, range.count, compression), bodySize: own.reduce(0) { $0 + $1.bytes.count })
+            batches.append(contentsOf: block)
+            parts.append(head)
+            for column in own where !column.bytes.isEmpty {
+                parts.append(column.bytes)
+            }
+        }
+
+        return parts
+    }
+
+    /// What is before the body of a message, and what the foot says of it.
+    private mutating fn message(_ kind: U8, _ header: FlatValue, bodySize: Int) -> (U8[>..], I64[>..]) {
+        let message = FlatWriter.write(.Table([(0, .Short(arrowVersion)), (1, .Byte(kind)), (2, header), (3, .Long(I64(bodySize)))]))
+        let padded = message.count + (-(size + 8 + message.count) & 63)
+        var made = ByteBuffer(endian: .Little)
+        made.writeU32(.max)
+        made.writeU32(U32(padded))
+        made.write(bytes: message)
+        made.write(bytes: padding[0..<(padded - message.count)])
+        let place = size
+        size += made.count + bodySize
+        return (made.takeBytes(), [I64(place), I64(8 + padded), I64(bodySize)])
+    }
+
+    /// The end of a stream, and of a file what says where the batches are.
+    private fn foot() -> U8[>..] {
+        var made = ByteBuffer(endian: .Little)
+        made.writeU32(.max)
+        made.writeU32(0)
+        if options.format == .File {
+            let foot = FlatWriter.write(.Table([
+                (0, .Short(arrowVersion)),
+                (1, ArrowField.schema(frame.schema.fields)),
+                (2, .Longs(dictionaries, each: 3)),
+                (3, .Longs(batches, each: 3)),
+            ]))
+            made.write(bytes: foot)
+            made.writeU32(U32(foot.count))
+            made.write(bytes: fileStart[0..<6])
+        }
+
+        return made.takeBytes()
+    }
+}
+
+/// What a batch says of itself.
+private fn batch(_ columns: ArrowWrittenColumn[:], _ count: Int, _ compression: ArrowCompression) -> FlatValue {
+    var (nodes, buffers): (I64[>..], I64[>..]) = ([], [])
+    var start: I64 = 0
+    for column in columns {
+        nodes.append(contentsOf: column.nodes)
+        for at in 0..<column.buffers.count {
+            buffers.append(column.buffers[at] + (at % 2 == 0 ? start : 0))
+        }
+
+        start += I64(column.bytes.count)
+    }
+
+    var fields: (Int, FlatValue)[>..] = [(0, .Long(I64(count))), (1, .Longs(nodes, each: 2)), (2, .Longs(buffers, each: 2))]
+    if let value = compression.value {
+        fields.append((3, value))
+    }
+
+    return .Table(fields)
+}
+
+private fn hasCategories(_ type: DataType) -> Bool {
+    return match type {
+        case .Categorical        => true
+        case .List(let element)  => hasCategories(element)
+        case .Struct(let fields) => fields.contains(where: { hasCategories($0.type) })
+        default                  => false
+    }
+}
+
+/// Those in a chunk, as `ArrowField.schema` numbers them.
+private fn addCategories(_ chunk: ColumnChunk, _ made: inout ColumnChunk[>..]) {
+    if chunk.type == .Categorical {
+        made.append(chunk.children[0])
+        return
+    }
+
+    for child in chunk.children {
+        addCategories(child, &made)
+    }
+}
+
+/// Up to where the first message is.
+private let fileStart: U8[>..] = "ARROW1\0\0".utf8.toArray()

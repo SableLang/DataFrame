@@ -1,0 +1,25 @@
+module DataFrame
+
+/// How a frame is written as Arrow, by `DataFrame.writeArrow` and `DataFrame.toArrow`.
+///
+/// ```sable
+/// var options = ArrowWriteOptions()
+/// options.compression = .Lz4
+/// options.batchSize = 1000
+/// let bytes = try! DataFrame([Series("id", [1, 2, 3])]).toArrow(options)
+/// assert(try! DataFrame.parseArrow(bytes: bytes).rowCount == 3)
+/// ```
+public struct ArrowWriteOptions {
+    /// Whether it is a file or a stream.
+    public var format: ArrowFormat = .File
+
+    /// How buffers are compressed.
+    public var compression: ArrowCompression = .None
+
+    /// How many rows a batch has at most. A reader holds the whole of one that is
+    /// compressed.
+    public var batchSize: Int = 1 << 16
+
+    /// The defaults.
+    public init() { }
+}

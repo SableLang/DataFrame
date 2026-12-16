@@ -1,0 +1,46 @@
+module DataFrame
+
+import Sable.IO.Compression
+
+/// How the buffers of Arrow are compressed: `ArrowWriteOptions.compression`.
+///
+/// ```sable
+/// var options = ArrowWriteOptions()
+/// options.compression = .Zstd
+/// ```
+@derive(Equatable, Hashable, Debug)
+public enum ArrowCompression {
+    /// Not at all, so that another program can use a file's values where they are.
+    None
+    Lz4
+
+    /// Smaller than LZ4 makes them.
+    Zstd
+
+    /// What says so in a batch.
+    var value: FlatValue? {
+        get {
+            return match self {
+                case .None => none
+                case .Lz4  => .Table([(0, .Byte(0))])
+                case .Zstd => .Table([(0, .Byte(1))])
+            }
+        }
+    }
+
+    /// The bytes compressed, after how many they were, or -1 where they are as they were
+    /// because that is smaller.
+    fn written(_ bytes: U8[:]) -> U8[:] {
+        if self == .None || bytes.isEmpty {
+            return bytes
+        }
+
+        let made = self == .Lz4 ? Lz4.compress(bytes, contentChecksum: false) : Zstd.compress(bytes, level: 1, checksum: false)
+        let isSmaller = made.count < bytes.count
+        var buffer = ByteBuffer(endian: .Little)
+        buffer.reserveCapacity(8 + smaller(made.count, bytes.count))
+        buffer.writeI64(isSmaller ? I64(bytes.count) : -1)
+        buffer.write(bytes: isSmaller ? made[0...] : bytes)
+        return buffer.takeBytes()
+    }
+}

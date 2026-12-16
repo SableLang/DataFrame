@@ -1,0 +1,18 @@
+module ArrowFormatTests
+
+import DataFrame
+import Sable.Testing
+
+@test
+fn aFileHasItsMarkAtBothEndsAndAStreamNone() throws {
+    let frame = try DataFrame([Series("n", [1, 2, 3])])
+    var options = ArrowWriteOptions()
+    let file = try frame.toArrow(options)
+    let mark = "ARROW1".utf8.toArray()
+    expect(file.starts(with: mark) && file[(file.count - 6)...].toArray() == mark)
+    options.format = .Stream
+    let stream = try frame.toArrow(options)
+    expect(stream[..<4].toArray() == [0xFF, 0xFF, 0xFF, 0xFF])
+    expect(stream[(stream.count - 8)...].toArray() == [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0])
+    expect(stream.count < file.count)
+}

@@ -3,14 +3,15 @@ module DataFrame
 import Sable.Text
 
 /// A table in FlatBuffers that is read: whatever is not where it should be is as if it
-/// were not there.
+/// were not there. Only as much of the format as Arrow's schemas and batches need (#25
+/// says why it is here).
 struct FlatTable {
     private let bytes: U8[:]
     private let start: Int
 
     /// The root of a whole buffer.
     static fn root(_ bytes: U8[:]) -> FlatTable? {
-        return int(bytes, 0).flatMap { $0 > 0 && Int($0) + 4 <= bytes.count ? FlatTable { bytes: bytes, start: Int($0) } : none }
+        return signed(bytes, 0).flatMap { $0 > 0 && Int($0) + 4 <= bytes.count ? FlatTable { bytes: bytes, start: Int($0) } : none }
     }
 
     fn byte(_ slot: Int) -> Int? => self.place(slot).flatMap { $0 < bytes.count ? Int(bytes[$0]) : none }
@@ -19,8 +20,26 @@ struct FlatTable {
         return self.place(slot).flatMap { $0 + 2 <= bytes.count ? Int(bytes.readI16(at: $0, endian: .Little)) : none }
     }
 
+    fn int(_ slot: Int) -> Int? => self.place(slot).flatMap { signed(bytes, $0) }.map { Int($0) }
+
+    fn long(_ slot: Int) -> Int? {
+        return self.place(slot).flatMap { $0 + 8 <= bytes.count ? Int(bytes.readI64(at: $0, endian: .Little)) : none }
+    }
+
+    /// How many a vector says that it has.
+    fn count(_ slot: Int) -> Int => self.target(slot).flatMap { signed(bytes, $0) }.map { Int($0) } ?? 0
+
+    /// The bytes of a vector whose elements are of so many, one after another.
+    fn elements(_ slot: Int, of width: Int) -> U8[:] {
+        guard let start = self.target(slot), let count = signed(bytes, start), count >= 0, Int(count) <= (bytes.count - start - 4) / width else {
+            return []
+        }
+
+        return bytes[(start + 4)..<(start + 4 + Int(count) * width)]
+    }
+
     fn text(_ slot: Int) -> String? {
-        guard let start = self.target(slot), let count = int(bytes, start), count >= 0, Int(count) <= bytes.count - start - 4 else {
+        guard let start = self.target(slot), let count = signed(bytes, start), count >= 0, Int(count) <= bytes.count - start - 4 else {
             return none
         }
 
@@ -30,7 +49,7 @@ struct FlatTable {
     fn table(_ slot: Int) -> FlatTable? => self.target(slot).map { FlatTable { bytes: bytes, start: $0 } }
 
     fn tables(_ slot: Int) -> FlatTable[>..] {
-        guard let start = self.target(slot), let count = int(bytes, start), count >= 0, Int(count) <= (bytes.count - start - 4) / 4 else {
+        guard let start = self.target(slot), let count = signed(bytes, start), count >= 0, Int(count) <= (bytes.count - start - 4) / 4 else {
             return []
         }
 
@@ -47,7 +66,7 @@ struct FlatTable {
 
     /// Where a field is; none where it is left out.
     private fn place(_ slot: Int) -> Int? {
-        guard let back = int(bytes, start) else {
+        guard let back = signed(bytes, start) else {
             return none
         }
 
@@ -68,7 +87,7 @@ struct FlatTable {
 
     /// What is pointed to from there, which is further on.
     private fn follow(_ place: Int) -> Int? {
-        guard let offset = int(bytes, place), offset > 0, Int(offset) <= bytes.count - place - 4 else {
+        guard let offset = signed(bytes, place), offset > 0, Int(offset) <= bytes.count - place - 4 else {
             return none
         }
 
@@ -76,6 +95,6 @@ struct FlatTable {
     }
 }
 
-private fn int(_ bytes: U8[:], _ place: Int) -> I32? {
+private fn signed(_ bytes: U8[:], _ place: Int) -> I32? {
     return place >= 0 && place + 4 <= bytes.count ? bytes.readI32(at: place, endian: .Little) : none
 }

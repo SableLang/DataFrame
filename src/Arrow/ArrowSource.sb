@@ -1,0 +1,53 @@
+module DataFrame
+
+/// An Arrow file or stream as the start of a lazy query, its columns known and its rows
+/// not read.
+final class ArrowSource: ScanSource {
+    private let input: ByteSource
+    private let bytes: U8[>..]
+    private let contents: ArrowContents
+    let schema: Schema
+
+    /// Reads what it says of itself.
+    init(_ input: ByteSource) throws(FrameError) {
+        self.input = input
+        bytes = try input.open()
+        do {
+            contents = try ArrowContents(bytes)
+        } catch {
+            throw .Unreadable(source: input.name, reason: error.reason)
+        }
+
+        schema = try Schema(contents.nodes.map { Field($0.name, $0.type) })
+    }
+
+    var text: String {
+        get {
+            return match input {
+                case .File(let path) => "arrow \(quoted("\(path)"))"
+                case .Memory(_, _)   => "arrow"
+            }
+        }
+    }
+
+    var isAtHand: Bool => false
+
+    fn isSame(as other: any ScanSource) -> Bool => (other as? ArrowSource) === self
+
+    fn reader(_ names: String[>..], where condition: Expr?, _ options: QueryOptions) throws(FrameError) -> any MorselReader {
+        var isMapped = false
+        if case .File(_) = input {
+            isMapped = true
+        }
+
+        let reading = ArrowReading {
+            bytes: bytes,
+            source: input.name,
+            isMapped: isMapped,
+            contents: contents,
+            nodes: names.map { contents.nodes[schema.index(of: $0)!] },
+            schema: try Schema(names.map { Field($0, schema.type(of: $0)!) }),
+        }
+        return ArrowMorsels(reading, options)
+    }
+}

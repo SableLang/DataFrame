@@ -1,0 +1,29 @@
+module ArrowWriteOptionsTests
+
+import DataFrame
+import Sable.Testing
+
+@test
+fn theDefaultsAreAFileThatIsNotCompressed() {
+    let options = ArrowWriteOptions()
+    expect(options.format == .File && options.compression == .None && options.batchSize == 1 << 16)
+}
+
+@test
+fn aBatchHasNoMoreRowsThanAsked() throws {
+    let frame = try DataFrame([Series("n", (0..<10).toArray())])
+    var options = ArrowWriteOptions()
+    options.format = .Stream
+    // Each message begins with a mark, at a multiple of 64: the schema, the batches and
+    // the end.
+    for (size, count) in [(10, 3), (5, 4), (4, 5), (1, 12)] {
+        options.batchSize = size
+        let bytes = try frame.toArrow(options)
+        let marks = (0..<(bytes.count / 64 + 1)).filter { bytes[($0 * 64)..<($0 * 64 + 4)].toArray() == [0xFF, 0xFF, 0xFF, 0xFF] }
+        expect(marks.count == count, "\(size)")
+        expect(try DataFrame.parseArrow(bytes: bytes).columns[0].toArray(of: Int.self) == frame.columns[0].toArray(of: Int.self))
+    }
+
+    options.batchSize = 0
+    expectPanic { _ = try! frame.toArrow(options) }
+}

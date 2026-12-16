@@ -1,0 +1,29 @@
+module ArrowCompressionTests
+
+import DataFrame
+import Sable.Testing
+
+@test(arguments: [ArrowCompression.Lz4, .Zstd])
+fn whatIsCompressedIsSmallerAndTheSame(compression: ArrowCompression) throws {
+    let values: Int?[>..] = (0..<20_000).map { $0 / 7 }
+    let frame = try DataFrame([Series("n", values)])
+    var options = ArrowWriteOptions()
+    let plain = try frame.toArrow(options)
+    expect(plain.count > 160_000)
+    options.compression = compression
+    let compressed = try frame.toArrow(options)
+    expect(compressed.count < plain.count / 2, "\(compression): \(compressed.count)")
+    expect(try DataFrame.parseArrow(bytes: compressed).columns[0].toArray(of: Int.self) == values)
+}
+
+/// A buffer that would grow is kept as it was.
+@test(arguments: [ArrowCompression.Lz4, .Zstd])
+fn whatDoesNotGetSmallerIsKept(compression: ArrowCompression) throws {
+    let frame = try DataFrame([Series("n", [-1234567890123456789])])
+    var options = ArrowWriteOptions()
+    let plain = try frame.toArrow(options)
+    options.compression = compression
+    let compressed = try frame.toArrow(options)
+    expect(compressed.count < plain.count + 64)
+    expect(try DataFrame.parseArrow(bytes: compressed).columns[0].toArray(of: Int.self) == [-1234567890123456789])
+}

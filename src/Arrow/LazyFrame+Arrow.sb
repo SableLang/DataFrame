@@ -1,0 +1,25 @@
+module DataFrame
+
+import Sable.IO
+
+extension LazyFrame {
+    /// A query over an Arrow file or stream, read when the query is run, and only the
+    /// columns that it uses. As `DataFrame.readArrow` otherwise.
+    ///
+    /// The file is read some rows at a time, so it may be larger than memory where the
+    /// query does not need all of them at once: `collect` says which steps do. The whole
+    /// of a batch is held if it is compressed, and so are dictionaries. What the file
+    /// says of itself is read at once, so that this throws what is wrong with that. The
+    /// file must not change until the query has run.
+    ///
+    /// ```sable
+    /// do {
+    ///     _ = try LazyFrame.scanArrow("no-such-file.arrow").filter(col("price") > 2).collect()
+    /// } catch {
+    ///     assert(error.description().hasPrefix("cannot read no-such-file.arrow: "))
+    /// }
+    /// ```
+    public static fn scanArrow(_ path: some PathLike) throws(FrameError) -> LazyFrame {
+        return LazyFrame(PlanNode(.Scan(ScanStep { source: try ArrowSource(.File(path.filePath)) }), []))
+    }
+}

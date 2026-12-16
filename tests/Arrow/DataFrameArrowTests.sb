@@ -1,0 +1,278 @@
+module DataFrameArrowTests
+
+// What is expected of each file is what pyarrow reads from it, as
+// tools/write-arrow-fixtures.py writes it down.
+
+import DataFrame
+import Sable.IO
+import Sable.IO.Hashing
+import Sable.Testing
+import Sable.Text
+import Sable.Time
+
+let directory: String = "tests/data/arrow"
+
+private let digits: U8[>..] = "0123456789abcdef".utf8.toArray()
+
+fn hex(_ bytes: U8[:], _ made: inout U8[>..]) {
+    for byte in bytes {
+        made.append(digits[Int(byte >> 4)])
+        made.append(digits[Int(byte & 15)])
+    }
+}
+
+/// A value as tools/write-arrow-fixtures.py writes it.
+fn write(_ chunk: ColumnChunk, _ at: Int, _ made: inout U8[>..]) {
+    if chunk.isNull(at: at) {
+        made.append(utf8: "-")
+        return
+    }
+
+    match chunk.type {
+        case .I8                                   => made.append(utf8: "\(chunk.values(as: I8.self)[at])")
+        case .I16                                  => made.append(utf8: "\(chunk.values(as: I16.self)[at])")
+        case .I32 | .Date                          => made.append(utf8: "\(chunk.values(as: I32.self)[at])")
+        case .I64 | .Datetime(_, _) | .Duration(_) => made.append(utf8: "\(chunk.values(as: I64.self)[at])")
+        case .U8                                   => made.append(utf8: "\(chunk.values(as: U8.self)[at])")
+        case .U16                                  => made.append(utf8: "\(chunk.values(as: U16.self)[at])")
+        case .U32                                  => made.append(utf8: "\(chunk.values(as: U32.self)[at])")
+        case .U64                                  => made.append(utf8: "\(chunk.values(as: U64.self)[at])")
+        case .F32                                  => made.append(utf8: "\(chunk.values(as: F32.self)[at].bits)")
+        case .F64                                  => made.append(utf8: "\(chunk.values(as: F64.self)[at].bits)")
+        case .Decimal(_, _)                        => made.append(utf8: "\(chunk.values(as: I128.self)[at])")
+        case .Bool                                 => made.append(utf8: chunk.value(at: at, as: Bool.self)! ? "1" : "0")
+        case .String                               => hex(chunk.value(at: at, as: String.self)!.utf8.toArray(), &made)
+        case .Categorical => {
+            let code = Int(chunk.values(as: I32.self)[at])
+            hex(chunk.children[0].value(at: code, as: String.self)!.utf8.toArray(), &made)
+        }
+        case .Binary => hex(chunk.value(at: at, as: U8[:].self)!, &made)
+        case .Struct(_) => {
+            made.append(utf8: "{")
+            for (index, child) in chunk.children.enumerated() {
+                made.append(utf8: index == 0 ? "" : ",")
+                write(child, at, &made)
+            }
+
+            made.append(utf8: "}")
+        }
+        default => {
+            let offsets = chunk.buffers[1]!.reinterpreted(as: I64.self)
+            made.append(utf8: "[")
+            for index in offsets[at]..<offsets[at + 1] {
+                made.append(utf8: index == offsets[at] ? "" : ",")
+                write(chunk.children[0], Int(index), &made)
+            }
+
+            made.append(utf8: "]")
+        }
+    }
+}
+
+/// The rows, the columns, and the CRC-32 of all the values.
+fn summary(_ frame: DataFrame) -> String {
+    var text: U8[>..] = []
+    for (index, series) in frame.columns.enumerated() {
+        for chunk in series.column.chunks {
+            for row in 0..<chunk.count {
+                text.append(utf8: text.isEmpty ? "" : "\n")
+                text.append(utf8: "\(index):")
+                write(chunk, row, &text)
+            }
+        }
+    }
+
+    var sum: U8[>..] = []
+    hex(Crc32.hash(text).bigEndianBytes(), &sum)
+    return "\(frame.rowCount) \(frame.columnCount) \(try! String.fromUtf8(sum))"
+}
+
+fn error(_ body: () throws(FrameError) -> Void) -> String {
+    do {
+        try body()
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+/// What is expected of each file.
+fn expected() throws -> (name: String, values: String)[>..] {
+    return try File.readLines("\(directory)/expected.txt").filter { !$0.isEmpty }.map { line in
+        let words = line.split(" ", maxSplits: 1)
+        return ("\(words[0])", "\(words[1])")
+    }
+}
+
+@test
+fn whatPyarrowWritesIsRead() throws {
+    let files = try expected()
+    require(files.count == 24)
+    for (name, values) in files {
+        let path = "\(directory)/\(name)"
+        if values.hasPrefix("! ") {
+            let found = error { () throws(FrameError) in _ = try DataFrame.readArrow(path) }
+            expect(found.contains(values.replacing("! ", with: "")), "\(name): \(found)")
+            continue
+        }
+
+        do {
+            let found = summary(try DataFrame.readArrow(path))
+            expect(found == values, "\(name): \(found), and not \(values)")
+            // Bytes at hand are shared, not copied.
+            expect(summary(try DataFrame.parseArrow(bytes: try File.readBytes(path))) == values, name)
+        } catch {
+            expect(false, "\(name): \(error)")
+        }
+    }
+}
+
+@test
+fn typesAreTheFiles() throws {
+    let simple = try DataFrame.readArrow("\(directory)/simple.arrow").schema
+    for (name, type) in [
+        ("nothing", DataType.I32),
+        ("flag", DataType.Bool),
+        ("i8", DataType.I8),
+        ("u64", DataType.U64),
+        ("f16", DataType.F32),
+        ("f64", DataType.F64),
+        ("text", DataType.String),
+        ("largeText", DataType.String),
+        ("textView", DataType.String),
+        ("bytesView", DataType.Binary),
+        ("fixed", DataType.Binary),
+        ("d32", DataType.Decimal(precision: 5, scale: 2)),
+        ("d256", DataType.Decimal(precision: 38, scale: 2)),
+        ("date64", DataType.Date),
+        ("clocks", DataType.Duration(unit: .Second)),
+        ("clockns", DataType.Duration(unit: .Nanosecond)),
+        ("ats", DataType.Datetime(unit: .Second, zone: none)),
+        ("zoned", DataType.Datetime(unit: .Millisecond, zone: "Europe/Berlin")),
+        ("forus", DataType.Duration(unit: .Microsecond)),
+        ("months", DataType.Binary),
+    ] {
+        expect(simple.type(of: name) == type, name)
+    }
+
+    let nested = try DataFrame.readArrow("\(directory)/nested.arrow").schema
+    expect(nested.type(of: "view") == .List(.I32))
+    expect(nested.type(of: "pair") == .List(.I64))
+    expect(nested.type(of: "map") == .List(.Struct([Field("key", .String), Field("value", .I32)])))
+    expect(nested.type(of: "textRuns") == .String)
+    let coded = try DataFrame.readArrow("\(directory)/coded.arrow").schema
+    expect(coded.type(of: "u64") == .Categorical)
+    expect(coded.type(of: "numbers") == .I64)
+    expect(coded.type(of: "lists") == .List(.Categorical))
+}
+
+/// A frame of every type, with nulls, in several chunks that have categories of their
+/// own.
+fn every() throws -> DataFrame {
+    let frames = try ["simple", "nested", "coded"].map { try DataFrame.readArrow("\(directory)/\($0)-batches.arrow") }
+    var columns: Series[>..] = []
+    for (at, frame) in frames.enumerated() {
+        for series in frame.columns {
+            columns.append(Series("\(at)\(series.name)", series.column))
+        }
+    }
+
+    columns.append(Series("shop", try Column((0..<300).map { "shop \($0 % 7)" }, type: .Categorical).sliced(0..<200).appending(Column((0..<100).map { "s \($0)" }, type: .Categorical))))
+    return try DataFrame(columns)
+}
+
+@test(arguments: [ArrowCompression.None, .Lz4, .Zstd])
+fn whatIsWrittenIsReadAsItWas(compression: ArrowCompression) throws {
+    let frame = try every()
+    var options = ArrowWriteOptions()
+    options.compression = compression
+    for format in [ArrowFormat.File, .Stream] {
+        options.format = format
+        for size in [1, 77, 1000] {
+            options.batchSize = size
+            // Also a slice, which starts within a byte of the nulls.
+            for part in [frame, frame.sliced(13..<211)] {
+                let again = try DataFrame.parseArrow(bytes: part.toArrow(options))
+                expect(again.schema == part.schema)
+                expect(summary(again) == summary(part), "\(format), \(size)")
+            }
+        }
+    }
+}
+
+@test
+fn framesWithoutRowsOrColumnsAreWritten() throws {
+    let frame = try every().sliced(0..<0)
+    for format in [ArrowFormat.File, .Stream] {
+        var options = ArrowWriteOptions()
+        options.format = format
+        let again = try DataFrame.parseArrow(bytes: frame.toArrow(options))
+        expect(again.schema == frame.schema && again.rowCount == 0)
+        expect(try DataFrame.parseArrow(bytes: DataFrame([]).toArrow(options)).columnCount == 0)
+    }
+}
+
+/// What is read does not depend on the file any more.
+@test
+fn aFileIsWrittenOverByWhatWasReadFromIt() throws {
+    let temporary = try Temp.directory()
+    defer {
+        try! temporary.remove()
+    }
+
+    let path = "\(temporary.path.appending("own.arrow"))"
+    let values = (0..<100_000).toArray()
+    try DataFrame([Series("id", values), Series("text", values.map { "\($0)" })]).writeArrow(to: path)
+    let frame = try DataFrame.readArrow(path)
+    try frame.filter(col("id") >= 99_990).writeArrow(to: path)
+    expect(frame.columns[0].toArray(of: Int.self) == values.map { .Some($0) })
+    expect(try DataFrame.readArrow(path).columns[1].toArray(of: String.self) == (99_990..<100_000).map { "\($0)" })
+}
+
+@test
+fn whatCannotBeWrittenIsAnError() throws {
+    let frame = try DataFrame([Series("id", [1])])
+    expect(error { () throws(FrameError) in try frame.writeArrow(to: "tests/data/no-such/file.arrow") }.hasPrefix("cannot write "))
+}
+
+@test
+fn whatIsNotArrowIsAnError() throws {
+    fn found(_ bytes: U8[:]) -> String => error { () throws(FrameError) in _ = try DataFrame.parseArrow(bytes: bytes.toArray()) }
+
+    let notArrow = "cannot read Arrow: it is not Arrow: it begins with neither ARROW1 nor a schema"
+    expect(found([]) == notArrow)
+    expect(found([0xFF, 0xFF, 0xFF, 0xFF]) == notArrow)
+    expect(found("PAR1 and so on".utf8.toArray()) == notArrow)
+    expect(found("FEA1 and so on".utf8.toArray()).contains("the first version of Feather"))
+    expect(found("ARROW1".utf8.toArray()).contains("a part of an Arrow file"))
+    expect(found("ARROW1\0\0~~~~~~~~~~~~ARROW1".utf8.toArray()).contains("its foot is said to have"))
+
+    let file = try DataFrame([Series("id", [1, 2, 3])]).toArrow()
+    expect(found(file[..<(file.count - 1)]).contains("a part of an Arrow file"))
+    var options = ArrowWriteOptions()
+    options.format = .Stream
+    let stream = try DataFrame([Series("id", [1, 2, 3])]).toArrow(options)
+    // The last eight bytes only say that it ends.
+    expect(try DataFrame.parseArrow(bytes: stream[..<(stream.count - 8)].toArray()).rowCount == 3)
+    expect(found(stream[..<(stream.count - 9)]).contains("it ends within a message"))
+}
+
+/// Whatever is changed in a file, it is read or an error, and what is read can be used.
+@test(arguments: ["simple.arrow", "nested.arrows", "coded.arrow", "coded-lz4.arrow", "nested-zstd.arrow", "deltas.arrows"])
+fn aDamagedFileIsReadOrAnError(name: String) throws {
+    let bytes = try File.readBytes("\(directory)/\(name)")
+    var refused = 0
+    for round in 0..<150 {
+        var damaged = bytes
+        // Near the start and the end is what a file says of itself.
+        let place = round * 7919 % (bytes.count < 8000 ? bytes.count : 8000)
+        damaged[round % 2 == 0 ? place : bytes.count - 1 - place] ^= round % 3 == 0 ? 0xFF : 1 << (round % 8)
+        do {
+            expect(try DataFrame.parseArrow(bytes: damaged).toArrow().count > 0)
+        } catch {
+            refused += 1
+        }
+    }
+
+    expect(refused > 0)
+}

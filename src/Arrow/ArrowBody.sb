@@ -1,0 +1,200 @@
+module DataFrame
+
+import Sable.Concurrency
+import Sable.IO.Compression
+
+/// The lengths and buffers of a batch.
+struct ArrowBody {
+    /// Two numbers for each column, and what is in one: how many values, and how many of
+    /// them null.
+    private let nodes: U8[:]
+
+    /// Two numbers for each buffer: where it is, and how many bytes it has.
+    private let buffers: U8[:]
+
+    /// How many buffers all views before each have besides their own two.
+    private let views: Int[>..]
+
+    /// How they are compressed, if so: 0 for LZ4 and 1 for Zstd.
+    private let codec: Int?
+    private let bytes: U8[:]
+
+    /// Whether the bytes are a file's, which may change once it is read: they are copied
+    /// out of it.
+    private let isMapped: Bool
+
+    /// Those that are decompressed already.
+    private var opened: Dictionary<Int, U8[:]> = [:]
+
+    init(_ batch: ArrowBatch, of bytes: U8[:], isMapped: Bool) throws(ArrowFailure) {
+        nodes = batch.header.elements(1, of: 16)
+        buffers = batch.header.elements(2, of: 16)
+        var views: Int[>..] = [0]
+        let counts = batch.header.elements(4, of: 8)
+        for at in 0..<(counts.count / 8) {
+            let count = counts.readI64(at: at * 8, endian: .Little)
+            if count < 0 || count > I64(buffers.count) {
+                throw ArrowFailure { reason: "a column of views has \(count) buffers" }
+            }
+
+            views.append(views[at] + Int(count))
+        }
+
+        self.views = views
+        codec = batch.header.table(3).map { $0.byte(0) ?? 0 }
+        self.bytes = bytes[batch.body]
+        self.isMapped = isMapped
+    }
+
+    var isCompressed: Bool => codec != none
+
+    /// How many values are at the place, and whether any is null.
+    fn length(_ place: ArrowPlace) throws(ArrowFailure) -> (Int, Bool) {
+        if place.node * 16 + 16 > nodes.count {
+            throw ArrowFailure { reason: "a batch has too few columns" }
+        }
+
+        let count = nodes.readI64(at: place.node * 16, endian: .Little)
+        return (count < 0 ? 0 : Int(count), nodes.readI64(at: place.node * 16 + 8, endian: .Little) != 0)
+    }
+
+    /// Where buffers from the place on are among all.
+    fn index(_ place: ArrowPlace) throws(ArrowFailure) -> Int {
+        if place.view >= views.count {
+            throw ArrowFailure { reason: "a batch says too little of its views" }
+        }
+
+        return place.buffer + views[place.view]
+    }
+
+    /// How many buffers the views at the place have besides.
+    fn viewed(_ place: ArrowPlace) throws(ArrowFailure) -> Int {
+        if place.view + 1 >= views.count {
+            throw ArrowFailure { reason: "a batch says too little of its views" }
+        }
+
+        return views[place.view + 1] - views[place.view]
+    }
+
+    /// A buffer, and whether it has to be copied to be kept.
+    fn buffer(_ index: Int) throws(ArrowFailure) -> (U8[:], Bool) {
+        if let own = opened[index] {
+            return (own, false)
+        }
+
+        let own = try self.stored(index)
+        if codec == none || own.isEmpty {
+            return (own, isMapped)
+        }
+
+        if own.count < 8 {
+            throw ArrowFailure { reason: "a buffer is compressed, and has \(own.count) bytes" }
+        }
+
+        // One that would not be smaller is as it is.
+        let size = own.readI64(at: 0, endian: .Little)
+        if size == -1 {
+            return (own[8...], isMapped)
+        }
+
+        if size < 0 {
+            throw ArrowFailure { reason: "a buffer has \(size) bytes" }
+        }
+
+        let made: U8[>..]
+        do {
+            let limits = DecompressionLimits(maximumLength: Int(size))
+            made = match codec! {
+                case 0  => try Lz4.decompress(own[8...], limits: limits)
+                case 1  => try Zstd.decompress(own[8...], limits: limits)
+                default => throw ArrowFailure { reason: "it is compressed in no known way, \(codec!)" }
+            }
+        } catch let error as ArrowFailure {
+            throw error
+        } catch {
+            throw ArrowFailure { reason: "a buffer cannot be decompressed: \(error)" }
+        }
+
+        if I64(made.count) != size {
+            throw ArrowFailure { reason: "a buffer is said to have \(size) bytes, and has \(made.count)" }
+        }
+
+        return (made, false)
+    }
+
+    /// The bytes of the values, so many each, in some rows.
+    fn values(_ index: Int, _ rows: Range<Int>, width: Int) throws(ArrowFailure) -> U8[:] {
+        let (own, isMapped) = try self.buffer(index)
+        if width > 0 && rows.upperBound > own.count / width {
+            throw ArrowFailure { reason: "a buffer of \(own.count) bytes has \(rows.upperBound) values of \(width)" }
+        }
+
+        return kept(own[(rows.lowerBound * width)..<(rows.upperBound * width)], isMapped)
+    }
+
+    /// The bits of some rows.
+    fn bits(_ index: Int, _ rows: Range<Int>) throws(ArrowFailure) -> Bitmap {
+        let (own, isMapped) = try self.buffer(index)
+        if (rows.upperBound + 7) / 8 > own.count {
+            throw ArrowFailure { reason: "a buffer of \(own.count) bytes has \(rows.upperBound) bits" }
+        }
+
+        let bits = Bitmap(own, from: rows.lowerBound, count: rows.count)
+        return Bitmap(bytes: kept(bits.bytes, isMapped), count: rows.count)
+    }
+
+    /// About how many bytes the buffers between the places have.
+    fn byteCount(_ start: ArrowPlace, _ end: ArrowPlace) -> Int {
+        guard let first = try? self.index(start), let last = try? self.index(end) else {
+            return 0
+        }
+
+        var total = 0
+        for index in first..<larger(first, last) {
+            if let own = try? self.stored(index) {
+                let said = codec == none || own.count < 8 ? I64(own.count) : own.readI64(at: 0, endian: .Little)
+                total += said < 0 ? own.count : smaller(Int(said), 1 << 40)
+            }
+        }
+
+        return total
+    }
+
+    /// The same, the buffers of the columns decompressed, by several threads.
+    fn open(_ columns: ArrowNode[>..], degree: Int) throws(ArrowFailure) -> ArrowBody {
+        var places: Int[>..] = []
+        for column in columns {
+            let (first, last) = (try self.index(column.start), try self.index(column.end))
+            places.append(contentsOf: first..<last)
+        }
+
+        let made = try places.parallel.withDegree(degree).withGrain(1).map { place throws(ArrowFailure) in try self.buffer(place).0 }
+        var body = self
+        for (at, place) in places.enumerated() {
+            body.opened[place] = made[at]
+        }
+
+        return body
+    }
+
+    /// A buffer as it is in the batch.
+    private fn stored(_ index: Int) throws(ArrowFailure) -> U8[:] {
+        if index * 16 + 16 > buffers.count {
+            throw ArrowFailure { reason: "a batch has too few buffers" }
+        }
+
+        let start = buffers.readI64(at: index * 16, endian: .Little)
+        let size = buffers.readI64(at: index * 16 + 8, endian: .Little)
+        if size == 0 {
+            return []
+        }
+
+        if start < 0 || size < 0 || start > I64(bytes.count) || size > I64(bytes.count) - start {
+            throw ArrowFailure { reason: "a buffer is said to be past the end of its batch" }
+        }
+
+        return bytes[Int(start)..<Int(start + size)]
+    }
+}
+
+private fn kept(_ bytes: U8[:], _ isMapped: Bool) -> U8[:] => isMapped ? bytes.toArray() : bytes

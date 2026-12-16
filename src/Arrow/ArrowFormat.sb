@@ -1,0 +1,20 @@
+module DataFrame
+
+/// Which of Arrow's two formats is written: `ArrowWriteOptions.format`. Both are read
+/// alike.
+///
+/// ```sable
+/// var options = ArrowWriteOptions()
+/// options.format = .Stream
+/// let bytes = try! DataFrame([Series("id", [1, 2])]).toArrow(options)
+/// assert(try! DataFrame.parseArrow(bytes: bytes).rowCount == 2)
+/// ```
+@derive(Equatable, Hashable, Debug)
+public enum ArrowFormat {
+    /// With a foot that says where each batch is, so that any can be read by itself.
+    /// This is what the second version of Feather is.
+    File
+
+    /// One batch after another, for a reader that takes them as they come.
+    Stream
+}

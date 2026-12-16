@@ -1,0 +1,138 @@
+module DataFrame
+
+/// The rows of an Arrow file or stream, one batch after another, large ones in ranges of
+/// rows.
+struct ArrowMorsels: MorselReader {
+    private let reading: ArrowReading
+    private let options: QueryOptions
+    private let size: Int
+    let morselBytes: Int
+
+    // Those before 'next' are done.
+    private var next: Int = 0
+
+    /// What is left of the batch before it.
+    private var current: ArrowMorsel? = none
+    private var isBegun: Bool = false
+
+    // The dictionaries read so far, by their places in the file.
+    private var dictionaries: Dictionary<Int, ArrowDictionary> = [:]
+
+    init(_ reading: ArrowReading, _ options: QueryOptions) {
+        let rowBytes = bytesPerRow(reading)
+        self.reading = reading
+        self.options = options
+        size = smaller(options.morselSize, options.bytesAtOnce.map { larger($0 / rowBytes, fewestRows) } ?? options.morselSize)
+        // What a file says of itself may be anything.
+        morselBytes = size * smaller(rowBytes, (1 << 60) / size)
+    }
+
+    mutating fn next(_ count: Int) -> (any Morsel)[>..] {
+        var morsels: (any Morsel)[>..] = []
+        while morsels.count < count {
+            guard var morsel = current else {
+                if next == reading.contents.batches.count {
+                    break
+                }
+
+                current = self.open(next)
+                next += 1
+                continue
+            }
+
+            let (start, end) = (morsel.rows.lowerBound, morsel.rows.upperBound)
+            let isLast = end - start <= size || morsel.failure != none
+            current = none
+            if !isLast {
+                morsel.rows = start..<(start + size)
+                var rest = morsel
+                rest.rows = (start + size)..<end
+                current = rest
+            }
+
+            morsels.append(morsel)
+        }
+
+        if morsels.isEmpty && !isBegun {
+            morsels.append(ArrowMorsel { reading: reading, index: 0, rows: 0..<0, body: none, dictionaries: [:], failure: none })
+        }
+
+        isBegun = true
+        return morsels
+    }
+
+    /// All rows of a batch; none where it has none.
+    private mutating fn open(_ index: Int) -> ArrowMorsel? {
+        let batch = reading.contents.batches[index]
+        if batch.rowCount == 0 {
+            return none
+        }
+
+        let rows = 0..<batch.rowCount
+        do {
+            let own = try reading.dictionaries(of: reading.nodes, in: batch, &dictionaries)
+            var body = try reading.open(batch)
+            // A thread that reads all of a batch decompresses it.
+            if body.isCompressed && batch.rowCount > size {
+                body = try body.open(reading.nodes, degree: options.degree)
+            }
+
+            return ArrowMorsel { reading: reading, index: index, rows: rows, body: body, dictionaries: own, failure: none }
+        } catch {
+            return ArrowMorsel { reading: reading, index: index, rows: rows, body: none, dictionaries: [:], failure: error }
+        }
+    }
+}
+
+private struct ArrowMorsel: Morsel {
+    let reading: ArrowReading
+
+    /// The batch, and which of its rows.
+    let index: Int
+    var rows: Range<Int>
+
+    /// None for no rows, and where there is a failure.
+    let body: ArrowBody?
+    let dictionaries: Dictionary<Int, ArrowDictionary>
+    let failure: ArrowFailure?
+
+    fn read(limit: Int?) throws(FrameError) -> DataFrame {
+        do {
+            if let failure {
+                throw failure
+            }
+
+            guard let body else {
+                return DataFrame(schema: reading.schema)
+            }
+
+            let own = rows.lowerBound..<(rows.lowerBound + smaller(limit ?? rows.count, rows.count))
+            let made = try reading.nodes.map { node throws(ArrowFailure) in
+                let chunk = try within(node.name) { () throws(ArrowFailure) in try node.read(body, own, dictionaries) }
+                return Series(node.name, Column(node.type, ofChecked: [chunk]))
+            }
+
+            return DataFrame(made, schema: reading.schema, rowCount: own.count)
+        } catch {
+            throw .Unreadable(source: reading.source, reason: "batch \(index), \(error.reason)")
+        }
+    }
+}
+
+/// About how many bytes the columns' values take for each row, by some of the batches.
+private fn bytesPerRow(_ reading: ArrowReading) -> Int {
+    let batches = reading.contents.batches
+    let step = larger(batches.count / 16, 1)
+    var (rows, bytes) = (1, 0)
+    for at in 0..<batches.count where at % step == 0 {
+        if let body = try? reading.open(batches[at]) {
+            rows += batches[at].rowCount
+            bytes += reading.nodes.reduce(0) { $0 + body.byteCount($1.start, $1.end) }
+        }
+    }
+
+    return bytes / rows + 1
+}
+
+/// Fewer would cost more to hand out than to read.
+private let fewestRows: Int = 256

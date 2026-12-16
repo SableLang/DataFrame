@@ -35,7 +35,7 @@ the module `DataFrame`.
 | `Csv` | CSV read, scanned and written, its types inferred |
 | `Json` | JSON and JSON Lines read and written, their columns and types inferred |
 | `Parquet` | Parquet read, scanned and written: its metadata, pages and encodings, and the row groups left out |
-| `Arrow` | the schemas of Arrow, as its libraries keep them in files of other formats |
+| `Arrow` | Arrow's files and streams read, scanned and written, its schemas also where its libraries keep them in files of other formats, and what is needed of FlatBuffers for them |
 | `Files` | what the formats share: where bytes come from, and how a frame is written a part at a time |
 | `Cleaning` | nulls filled and dropped, duplicates, value counts |
 | `Text` | searches, changes and measures of text |

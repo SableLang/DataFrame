@@ -1,0 +1,75 @@
+module LazyFrameArrowTests
+
+import DataFrame
+import Sable.Testing
+
+let directory: String = "tests/data/arrow"
+
+fn options(morselSize: Int, degree: Int = 0, memoryLimit: Int? = none) -> QueryOptions {
+    var options = QueryOptions()
+    options.morselSize = morselSize
+    options.degree = degree
+    options.memoryLimit = memoryLimit
+    return options
+}
+
+/// The types and values as text.
+fn written(_ frame: DataFrame) -> String {
+    return "\(frame.schema)" + frame.table(TableFormat { width: none, rows: 10_000, valueWidth: 1000 })
+}
+
+@test
+fn onlyTheColumnsUsedAreRead() throws {
+    let path = "\(directory)/simple-batches.arrow"
+    let whole = try DataFrame.readArrow(path)
+    let file = try LazyFrame.scanArrow(path)
+    expect(try file.schema() == whole.schema)
+    let query = file.filter(col("id") >= 290).select([col("text")])
+    // A path on Windows has backslashes, which are escaped there.
+    let steps = try query.explain().replacing("\\\\", with: "/")
+    expect(steps.contains("scan arrow \"tests/data/arrow/simple-batches.arrow\", 1 of 43 columns: text, where col(\"id\") >= 290"), steps)
+    expect(written(try query.collect()) == written(try whole.filter(col("id") >= 290).select([col("text")])))
+    expect(try file.select([Expr.rowCount]).collect().columns[0].toArray(of: Int.self) == [300])
+    expect(try file.filter(col("id") < 0).collect().schema == whole.schema)
+}
+
+/// Each column by itself, as what comes before it in a batch is passed over.
+@test(arguments: ["simple", "nested", "coded"])
+fn anyColumnIsReadByItself(name: String) throws {
+    let file = try LazyFrame.scanArrow("\(directory)/\(name)-zstd.arrow")
+    let whole = try file.collect()
+    for field in whole.schema.fields {
+        expect(written(try file.select([col(field.name)]).collect()) == written(try whole.select([col(field.name)])), field.name)
+    }
+}
+
+/// Ranges of rows begin and end within batches, and within bytes of the nulls.
+@test(arguments: ["simple.arrow", "nested.arrow", "coded.arrow", "simple-lz4.arrow", "nested-zstd.arrow", "coded.arrows"])
+fn anySizeOfMorselGivesTheSame(name: String) throws {
+    let file = try LazyFrame.scanArrow("\(directory)/\(name)")
+    let whole = try file.collect(options(morselSize: 1_000_000))
+    let text = written(whole)
+    for size in [1, 7, 50, 129] {
+        expect(written(try file.collect(options(morselSize: size))) == text, "\(name) in \(size)")
+    }
+
+    expect(written(try file.collect(options(morselSize: 20, degree: 1, memoryLimit: 1 << 20))) == text)
+    expect(written(try file.head(133).collect(options(morselSize: 20))) == written(whole.head(133)))
+    expect(written(try file.sliced(40..<173).collect(options(morselSize: 20))) == written(whole.sliced(40..<173)))
+}
+
+/// A stream may have another dictionary of the same number later, or add to one.
+@test(arguments: ["replaced.arrows", "deltas.arrows", "deltas.arrow"])
+fn eachBatchHasItsOwnDictionary(name: String) throws {
+    let file = try LazyFrame.scanArrow("\(directory)/\(name)")
+    let wanted: String?[>..] = name.hasPrefix("replaced") ? ["b", "a", "a", "b", "b", "b"] : ["a", "a", "b", none, "a", "c", "b"]
+    for size in [1, 2, 100] {
+        expect(try file.collect(options(morselSize: size)).columns[0].toArray(of: String.self) == wanted)
+    }
+}
+
+@test
+fn whatIsWrongWithAFileIsSaidWhenItIsScanned() throws {
+    expectThrows(FrameError.self) { _ = try LazyFrame.scanArrow("tests/data/no-such.arrow") }
+    expectThrows(FrameError.self) { _ = try LazyFrame.scanArrow("\(directory)/expected.txt") }
+}

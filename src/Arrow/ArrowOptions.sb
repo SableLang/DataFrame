@@ -1,0 +1,18 @@
+module DataFrame
+
+/// How Arrow is made a frame, by `DataFrame.readArrow` and `DataFrame.parseArrow`.
+///
+/// ```sable
+/// var options = ArrowOptions()
+/// options.degree = 1
+/// let bytes = try! DataFrame([Series("id", [1, 2, 3])]).toArrow()
+/// assert(try! DataFrame.parseArrow(bytes: bytes, options).rowCount == 3)
+/// ```
+public struct ArrowOptions {
+    /// How many threads read with at most; 0 for as many as there are workers. The frame
+    /// is the same for any. A query has its own: `QueryOptions.degree`.
+    public var degree: Int = 0
+
+    /// The defaults.
+    public init() { }
+}

@@ -1,0 +1,12 @@
+module DataFrame
+
+/// How many lengths and buffers of a batch come before something.
+struct ArrowPlace {
+    var node: Int = 0
+
+    /// Without the further ones of views, of which each batch may have any number.
+    var buffer: Int = 0
+
+    /// Columns of views.
+    var view: Int = 0
+}

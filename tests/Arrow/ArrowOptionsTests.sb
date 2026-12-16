@@ -1,0 +1,17 @@
+module ArrowOptionsTests
+
+import DataFrame
+import Sable.Testing
+
+@test(arguments: [0, 1, 2, 7])
+fn anyNumberOfThreadsReadsTheSame(degree: Int) throws {
+    var options = ArrowOptions()
+    expect(options.degree == 0)
+    options.degree = degree
+    let values = (0..<200_000).map { $0 % 3 == 0 ? none : $0 / 7 }
+    var writing = ArrowWriteOptions()
+    writing.compression = .Lz4
+    writing.batchSize = 150_000
+    let bytes = try DataFrame([Series("n", values)]).toArrow(writing)
+    expect(try DataFrame.parseArrow(bytes: bytes, options).columns[0].toArray(of: Int.self) == values)
+}
