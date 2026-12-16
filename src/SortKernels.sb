@@ -1,0 +1,97 @@
+module DataFrame
+
+// Rows put in order by one chunk of keys, stably.
+
+/// A row and what it is sorted by, side by side so that a comparison reads no
+/// other memory.
+struct KeyedRow<K> {
+    let key: K
+    let row: Int
+}
+
+/// The rows, sorted by their values in the chunk; equal ones, and nulls, stay
+/// in the order given.
+fn reordered(_ rows: Int[:], by chunk: ColumnChunk, _ key: SortKey) -> Int[>..] {
+    var nulls: Int[>..] = []
+    var valid = rows.toArray()
+    if chunk.validity != none {
+        valid = []
+        for row in rows {
+            if chunk.isNull(at: row) {
+                nulls.append(row)
+            } else {
+                valid.append(row)
+            }
+        }
+    }
+
+    let sorted = sortedRows(valid, by: chunk, isDescending: key.isDescending)
+    var made = key.nulls == .First ? nulls : sorted
+    made.append(contentsOf: key.nulls == .First ? sorted : nulls)
+    return made
+}
+
+/// The rows, none of them a null's, sorted.
+fn sortedRows(_ rows: Int[:], by chunk: ColumnChunk, isDescending: Bool) -> Int[>..] {
+    fn numbers<T: FixedWidthElement & Comparable>(_ type: T.Type) -> Int[>..] {
+        let values = chunk.values(as: T.self)
+        return sortedRows(rows, isDescending, { values[$0] }) { $0 < $1 }
+    }
+
+    fn floats<T: FixedWidthElement & FloatingPoint>(_ type: T.Type) -> Int[>..] {
+        let values = chunk.values(as: T.self)
+        return sortedRows(rows, isDescending, { values[$0] }) { isLess($0, $1) }
+    }
+
+    if chunk.type == .Categorical {
+        let codes = chunk.values(as: I32.self)
+        let ranks = ranks(of: chunk.dictionary[0])
+        return sortedRows(rows, isDescending, { ranks[Int(codes[$0])] }) { $0 < $1 }
+    }
+
+    return match chunk.type.physical {
+        case .I8     => numbers(I8.self)
+        case .I16    => numbers(I16.self)
+        case .I32    => numbers(I32.self)
+        case .I64    => numbers(I64.self)
+        case .I128   => numbers(I128.self)
+        case .U8     => numbers(U8.self)
+        case .U16    => numbers(U16.self)
+        case .U32    => numbers(U32.self)
+        case .U64    => numbers(U64.self)
+        case .F32    => floats(F32.self)
+        case .F64    => floats(F64.self)
+        case .Bool   => sortedRows(rows, isDescending, { chunk.bits[$0] }) { !$0 && $1 }
+        case .Binary => sortedRows(rows, isDescending, { U8[:].load(from: chunk, at: $0) }) { precedes($0, $1) }
+    }
+}
+
+fn sortedRows<K>(_ rows: Int[:], _ isDescending: Bool, _ key: (Int) -> K, _ before: (K, K) -> Bool) -> Int[>..] {
+    var keyed: KeyedRow<K>[>..] = []
+    keyed.reserveCapacity(rows.count)
+    for row in rows {
+        keyed.append(KeyedRow { key: key(row), row: row })
+    }
+
+    // Turned around, not reversed after: equal rows keep their order.
+    if isDescending {
+        keyed.sort(by: (a, b) => before(b.key, a.key))
+    } else {
+        keyed.sort(by: (a, b) => before(a.key, b.key))
+    }
+
+    return keyed.map { $0.row }
+}
+
+/// Where each category comes among them all by its text, the same for two of
+/// one text, which another program's may have.
+fn ranks(of categories: ColumnChunk) -> Int[>..] {
+    let order = sortedRows((0..<categories.count).map { $0 }, by: categories, isDescending: false)
+    var ranks = Int[>..](repeating: 0, count: categories.count)
+    for at in 1..<larger(order.count, 1) {
+        let isSame = U8[:].load(from: categories, at: order[at - 1]) == U8[:].load(from: categories, at: order[at])
+        ranks[order[at]] = ranks[order[at - 1]] + (isSame ? 0 : 1)
+    }
+
+    return ranks
+}

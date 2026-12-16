@@ -1,0 +1,143 @@
+module DataFrameSortingTests
+
+import DataFrame
+import Sable.Math
+import Sable.Testing
+import Sable.Time
+
+/// The rows' numbers in the order that sorting by the column puts them.
+fn order(_ column: Column, _ key: (Expr) -> SortKey) throws(FrameError) -> Int?[>..] {
+    let frame = try DataFrame([Series("a", column), Series("row", (0..<column.count).map { $0 })])
+    return try frame.sorted(by: [key(col("a"))]).columns[1].toArray(of: Int.self)
+}
+
+/// Sorts a column of greatest, null, least, middle, least, null all four ways.
+fn checkOrders(_ column: Column) throws {
+    expect(column.count == 6 && column.nullCount == 2)
+    expect(try order(column) { $0.ascending() } == [1, 5, 2, 4, 3, 0], "\(column.type)")
+    expect(try order(column) { $0.ascending(nulls: .Last) } == [2, 4, 3, 0, 1, 5], "\(column.type)")
+    expect(try order(column) { $0.descending() } == [1, 5, 0, 3, 2, 4], "\(column.type)")
+    expect(try order(column) { $0.descending(nulls: .Last) } == [0, 3, 2, 4, 1, 5], "\(column.type)")
+}
+
+@test
+fn everyTypeSortsWithNullsOnEitherSide() throws {
+    let numbers = try DataFrame([Series("a", [100, none, 1, 20, 1, none])])
+    for type in [DataType.I8, .I16, .I32, .I64, .U8, .U16, .U32, .U64, .F32, .F64, .Decimal(precision: 30, scale: 4)] {
+        try checkOrders(numbers.select([col("a").cast(to: type)]).columns[0].column)
+        if type != .U8 && type != .U16 && type != .U32 && type != .U64 {
+            try checkOrders(numbers.select([(col("a") - 50).cast(to: type)]).columns[0].column)
+        }
+    }
+
+    let noon = LocalDateTime.of(year: 1969, month: 3, day: 1, hour: 12, minute: 0, second: 0)!
+    let later = noon.adding(Duration.days(400))
+    let latest = later.adding(Duration.days(40))
+    try checkOrders(Column([latest, none, noon, later, noon, none]))
+    try checkOrders(Column([latest.date, none, noon.date, later.date, noon.date, none]))
+    try checkOrders(Column([latest.assumingUtc(), none, noon.assumingUtc(), later.assumingUtc(), noon.assumingUtc(), none]))
+    try checkOrders(Column([Duration.seconds(5), none, Duration.seconds(-5), Duration.zero, Duration.seconds(-5), none]))
+    try checkOrders(Column(["é", none, "Z", "a", "Z", none]))
+    let (least, middle, most): (U8[:], U8[:], U8[:]) = ([], [1], [1, 0])
+    try checkOrders(Column([most, none, least, middle, least, none]))
+    // Codes are in the order of their first use, which is not the text's.
+    try checkOrders(Column(["é", none, "Z", "a", "Z", none], type: .Categorical))
+    try checkOrders(Column([F64.nan, none, -F64.infinity, F64.infinity, -F64.infinity, none]))
+}
+
+@test
+fn boolsSort() throws {
+    let column = Column([true, none, false, true, false])
+    expect(try order(column) { $0.ascending() } == [1, 2, 4, 0, 3])
+    expect(try order(column) { $0.descending(nulls: .Last) } == [0, 3, 2, 4, 1])
+}
+
+@test
+fn zerosAndNaNsAreEqualToTheirOwn() throws {
+    expect(try order(Column([0.0, -0.0, F64.nan, 0.0, -F64.nan])) { $0.ascending() } == [0, 1, 3, 2, 4])
+    expect(try order(Column([0.0, -0.0, F64.nan, 0.0, -F64.nan])) { $0.descending() } == [2, 4, 0, 1, 3])
+}
+
+@test
+fn laterKeysSettleWhatEarlierLeave() throws {
+    let frame = try DataFrame([
+        Series("a", ["x", "y", none, "x", "y", "x", none]),
+        Series("b", [1, none, 5, none, 3, 2, 6]),
+        Series("row", [0, 1, 2, 3, 4, 5, 6]),
+    ])
+    fn sorted(_ keys: SortKey[>..]) throws(FrameError) -> Int?[>..] => try frame.sorted(by: keys).columns[2].toArray(of: Int.self)
+
+    expect(try sorted([col("a").ascending(), col("b").descending()]) == [6, 2, 3, 5, 0, 1, 4])
+    expect(try sorted([col("a").descending(nulls: .Last), col("b").ascending(nulls: .Last)]) == [4, 1, 0, 5, 3, 2, 6])
+    expect(try sorted([col("a").ascending()]) == [2, 6, 0, 3, 5, 1, 4])
+    expect(try sorted([]) == [0, 1, 2, 3, 4, 5, 6])
+}
+
+@test
+fn keysAreExpressions() throws {
+    let frame = try DataFrame([Series("a", [3, -4, 1])])
+    expect(try frame.sorted(by: [(col("a") * col("a")).descending()]).columns[0].toArray(of: Int.self) == [-4, 3, 1])
+    expect(try frame.sorted(by: [lit(1).ascending()]).columns[0].toArray(of: Int.self) == [3, -4, 1])
+    expectThrows(FrameError.UnknownColumn(name: "b", known: ["a"])) { _ = try frame.sorted(by: [col("b").ascending()]) }
+    expect((try? frame.sorted(by: [(col("a") + "x").ascending()])) == none)
+}
+
+@test
+fn everyColumnMovesWithItsRow() throws {
+    let a = try Column([3, 1]).appending(Column([none, 2]))
+    let text = try Column(["c", "a", none], type: .Categorical).appending(Column(["b"], type: .Categorical))
+    let frame = try DataFrame([Series("a", a), Series("text", text), Series("flag", [true, none, false, true])])
+    let sorted = try frame.sorted(by: [col("a").ascending(nulls: .Last)])
+    expect(sorted.schema == frame.schema && sorted.rowCount == 4)
+    expect(sorted.columns[0].toArray(of: Int.self) == [1, 2, 3, none])
+    expect(sorted.columns[1].toArray(of: String.self) == ["a", "b", "c", none])
+    expect(sorted.columns[2].toArray(of: Bool.self) == [none, true, true, false])
+
+    // By text whose chunks have categories of their own.
+    expect(try frame.sorted(by: [col("text").descending(nulls: .Last)]).columns[0].toArray(of: Int.self) == [3, 2, 1, none])
+    expect(try frame.sliced(1..<4).sorted(by: [col("text").ascending()]).columns[0].toArray(of: Int.self) == [none, 1, 2])
+}
+
+@test
+fn categoriesOfOneTextAreEqual() throws {
+    // As another program may write them: 'b' is there twice.
+    let codes: I32[>..] = [2, 1, 0]
+    let chunk = try ColumnChunk(type: .Categorical, count: 3, validity: none, buffers: [codes.bytes], categories: Column(["b", "a", "b"]).chunks[0])
+    expect(try order(Column(chunk)) { $0.ascending() } == [1, 0, 2])
+}
+
+@test
+fn fewRowsAreSorted() throws {
+    let empty = DataFrame(schema: try Schema([Field("a", .I64)]))
+    expect(try empty.sorted(by: [col("a").ascending()]).rowCount == 0)
+    expect((try? empty.sorted(by: [col("b").ascending()])) == none)
+    expect(try DataFrame([]).sorted(by: []).rowCount == 0)
+    expect(try order(Column([1])) { $0.descending() } == [0])
+    expect(try order(Column([none, none, none] as Int?[>..])) { $0.ascending(nulls: .Last) } == [0, 1, 2])
+}
+
+@test
+fn anySortIsStableAndInOrder() {
+    forAll { (seeds: U8[>..], isDescending: Bool, isLast: Bool) in
+        let values: Int?[>..] = seeds.map { $0 % 7 == 0 ? none : Int($0 % 5) }
+        let sorted = try! order(Column(values)) {
+            let nulls = isLast ? NullOrder.Last : .First
+            return isDescending ? $0.descending(nulls: nulls) : $0.ascending(nulls: nulls)
+        }
+
+        // Nulls as a value before or after all others, then the row itself.
+        fn rank(_ row: Int) -> Int {
+            guard let value = values[row] else {
+                return isLast ? 10 : -10
+            }
+
+            return isDescending ? -value : value
+        }
+
+        expect(sorted.count == values.count)
+        for at in 1..<(sorted.count > 1 ? sorted.count : 1) {
+            let (a, b) = (sorted[at - 1]!, sorted[at]!)
+            expect(rank(a) < rank(b) || (rank(a) == rank(b) && a < b))
+        }
+    }
+}

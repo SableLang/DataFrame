@@ -1,0 +1,53 @@
+module DataFrame
+
+// Frames in another order.
+
+extension DataFrame {
+    /// The rows in the order of the first key, those equal in it in the order
+    /// of the second, and so on. Rows equal in every key stay in the order they
+    /// had. Without keys it is the frame as it is.
+    ///
+    /// Values are ordered as `<` on expressions orders them: text and bytes by
+    /// their bytes, which for text is by code points; a Categorical by its
+    /// text, not its codes; false before true; and NaN after every number, so
+    /// first where the key is descending.
+    ///
+    /// Throws as `select` does, for a key that does not suit the columns.
+    ///
+    /// ```sable
+    /// let people = try! DataFrame([
+    ///     Series("name", ["ann", "bob", "cyd", "dan"]),
+    ///     Series("team", ["b", "a", "b", "a"]),
+    ///     Series("age", [31, 27, 40, 27]),
+    /// ])
+    /// let sorted = try! people.sorted(by: [col("team").ascending(), col("age").descending()])
+    /// assert(sorted.columns[0].toArray(of: String.self) == ["bob", "dan", "cyd", "ann"])
+    /// ```
+    public fn sorted(by keys: SortKey[:]) throws(FrameError) -> DataFrame {
+        let binder = ExprBinder(schema)
+        var bound: BoundExpr[>..] = []
+        for key in keys {
+            bound.append(try binder.bind(key.expression.node))
+        }
+
+        let evaluator = ExprEvaluator(self)
+        var order = (0..<rowCount).map { $0 }
+
+        // By the last key first: each sort is stable, so it keeps the order of
+        // the later keys where its own are equal.
+        for at in (0..<keys.count).reversed() {
+            let values = try evaluator.evaluate(bound[at])
+            if !bound[at].isConstant && rowCount > 1 {
+                order = reordered(order, by: values.rechunked().chunks[0], keys[at])
+            }
+        }
+
+        let isInOrder = (0..<rowCount).allSatisfy { order[$0] == $0 }
+        if isInOrder {
+            return self
+        }
+
+        let moved = columns.map { Series($0.name, Column($0.column.rechunked().chunks[0].taking(order))) }
+        return DataFrame(moved, schema: schema, rowCount: rowCount)
+    }
+}

@@ -1,0 +1,17 @@
+module DataFrame
+
+/// Where a sort puts nulls, whichever way the values go.
+///
+/// ```sable
+/// let frame = try! DataFrame([Series("a", [2, none, 1])])
+/// let last = try! frame.sorted(by: [col("a").ascending(nulls: .Last)])
+/// assert(last.columns[0].toArray(of: Int.self) == [1, 2, none])
+/// ```
+@derive(Equatable, Hashable, Debug)
+public enum NullOrder {
+    /// Before every value, as Polars does unless told otherwise.
+    First
+
+    /// After every value, as pandas does.
+    Last
+}

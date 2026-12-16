@@ -171,13 +171,14 @@ fn compared<T: FixedWidthElement & Comparable>(_ operation: BinaryOperation, _ g
     return bools(bits, group.validity())
 }
 
+/// Whether a float comes before another, NaN after every number.
+fn isLess<T: FloatingPoint>(_ a: T, _ b: T) -> Bool => a < b || (b != b && a == a)
+
 /// As `compared`, with NaN equal to itself and after every number.
 fn comparedFloats<T: FixedWidthElement & FloatingPoint>(_ operation: BinaryOperation, _ group: ChunkGroup, _ type: T.Type) -> ColumnChunk {
     let left = group.chunks[0].values(as: T.self)
     let right = group.chunks[1].values(as: T.self)
     let (first, second) = (group.steps[0], group.steps[1])
-    fn isLess(_ a: T, _ b: T) -> Bool => a < b || (b != b && a == a)
-
     let bits = compared(operation, group.count, {
         let (a, b) = (left[$0 * first], right[$0 * second])
         return a == b || (a != a && b != b)

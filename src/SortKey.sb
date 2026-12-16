@@ -1,0 +1,42 @@
+module DataFrame
+
+/// What to sort by, and which way: `Expr.ascending` and `Expr.descending` make
+/// one.
+///
+/// ```sable
+/// let key = col("age").descending(nulls: .Last)
+/// assert(key.isDescending && key.nulls == .Last)
+/// ```
+public struct SortKey {
+    /// The values sorted by.
+    public let expression: Expr
+
+    /// Whether the greatest comes first.
+    public let isDescending: Bool
+
+    /// Where nulls go.
+    public let nulls: NullOrder
+}
+
+extension Expr {
+    /// To sort by its values, the least first.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [2, none, 1])])
+    /// assert(try! frame.sorted(by: [col("a").ascending()]).columns[0].toArray(of: Int.self) == [none, 1, 2])
+    /// ```
+    public fn ascending(nulls: NullOrder = .First) -> SortKey {
+        return SortKey { expression: self, isDescending: false, nulls: nulls }
+    }
+
+    /// To sort by its values, the greatest first. Nulls stay where 'nulls'
+    /// says: the direction does not move them.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [2, none, 3])])
+    /// assert(try! frame.sorted(by: [col("a").descending()]).columns[0].toArray(of: Int.self) == [none, 3, 2])
+    /// ```
+    public fn descending(nulls: NullOrder = .First) -> SortKey {
+        return SortKey { expression: self, isDescending: true, nulls: nulls }
+    }
+}

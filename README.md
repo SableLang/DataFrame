@@ -13,7 +13,8 @@ chunks, with builders and slices that share storage. So are frames: a
 `DataFrame` of named `Series`, with its `Schema`, printed as a table, and made
 of rows of a `Serializable` struct and read back as them. Numeric columns share
 their memory with `Tensor`. Expressions are in: select, filter, columns added
-or replaced, rename and cast. Everything after them is not there yet.
+or replaced, rename and cast; and so is sorting. Everything after them is not
+there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -114,6 +115,17 @@ Results are Polars's, except where it would lose something without a word. An
 integer past its type is an error that names the row and does not wrap, a
 Decimal product keeps every digit, and a Date moves only by whole days. `Expr`
 documents each type rule.
+
+```sable
+import DataFrame
+
+let people = try! DataFrame([Series("name", ["ann", "bob", "cyd"]), Series("age", [31, none, 31])])
+let oldest = try! people.sorted(by: [col("age").descending(nulls: .Last), col("name").descending()])
+assert(try! oldest.column("name").toArray(of: String.self) == ["cyd", "ann", "bob"])
+```
+
+`sorted` is stable. Nulls come first unless a key says otherwise, whichever way
+it goes, as in Polars.
 
 ## Columns
 

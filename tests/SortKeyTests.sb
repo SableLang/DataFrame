@@ -1,0 +1,13 @@
+module SortKeyTests
+
+import DataFrame
+import Sable.Testing
+
+@test
+fn nullsComeFirstUnlessAsked() {
+    let up = col("a").ascending()
+    let down = col("a").descending()
+    expect(!up.isDescending && up.nulls == .First && "\(up.expression)" == "col(\"a\")")
+    expect(down.isDescending && down.nulls == .First)
+    expect(col("a").ascending(nulls: .Last).nulls == .Last && col("a").descending(nulls: .Last).nulls == .Last)
+}
