@@ -7,18 +7,19 @@ import Sable.Math
 
 fn aggregated(_ aggregation: Aggregation, _ chunk: ColumnChunk, _ groups: Grouping, _ type: DataType) throws(RowFailure) -> ColumnChunk {
     return match aggregation {
-        case .Sum                         => try sums(chunk, groups, type)
-        case .Mean                        => try means(chunk, groups, type)
-        case .Minimum                     => picked(chunk, bestRows(chunk, groups, isLeast: true))
-        case .Maximum                     => picked(chunk, bestRows(chunk, groups, isLeast: false))
-        case .Count                       => numbers(type, validCounts(chunk, groups), none)
-        case .UniqueCount                 => numbers(type, uniqueCounts(chunk, groups), none)
-        case .First                       => picked(chunk, endRows(chunk, groups, isFirst: true))
-        case .Last                        => picked(chunk, endRows(chunk, groups, isFirst: false))
-        case .List                        => lists(chunk, groups, type)
-        case .Quantile(let share)         => quantiles(chunk, groups, share)
-        case .Variance(let kind)          => spreads(chunk, groups, kind) { $0.variance(kind) }
-        case .StandardDeviation(let kind) => spreads(chunk, groups, kind) { $0.standardDeviation(kind) }
+        case .Sum                          => try sums(chunk, groups, type)
+        case .Mean                         => try means(chunk, groups, type)
+        case .Minimum                      => picked(chunk, bestRows(chunk, groups, isLeast: true))
+        case .Maximum                      => picked(chunk, bestRows(chunk, groups, isLeast: false))
+        case .Count                        => numbers(type, validCounts(chunk, groups), none)
+        case .UniqueCount                  => numbers(type, uniqueCounts(chunk, groups), none)
+        case .First                        => picked(chunk, endRows(chunk, groups, isFirst: true))
+        case .Last                         => picked(chunk, endRows(chunk, groups, isFirst: false))
+        case .List                         => lists(chunk, groups, type)
+        case .Quantile(let share)          => quantiles(chunk, groups, share)
+        case .Variance(let kind)           => spreads(chunk, groups, kind) { $0.variance(kind) }
+        case .StandardDeviation(let kind)  => spreads(chunk, groups, kind) { $0.standardDeviation(kind) }
+        case .Covariance(_) | .Correlation => paired(aggregation, chunk, groups)
     }
 }
 

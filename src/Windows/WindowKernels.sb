@@ -19,16 +19,17 @@ fn moved(_ aggregation: Aggregation, _ chunk: ColumnChunk, _ windows: RowWindows
 
             return try integerMeans(movedIntegers(chunk, windows, used), used, chunk.type, type)
         }
-        case .Minimum                     => picked(chunk, movedBest(chunk, windows, isLeast: true))
-        case .Maximum                     => picked(chunk, movedBest(chunk, windows, isLeast: false))
-        case .Count                       => numbers(type, used, none)
-        case .UniqueCount                 => numbers(type, movedUniqueCounts(chunk, windows), none)
-        case .First                       => picked(chunk, partitions.byRow(windows.lows.map { partitions.row(at: $0) }))
-        case .Last                        => picked(chunk, partitions.byRow(windows.highs.map { partitions.row(at: $0 - 1) }))
-        case .List                        => movedLists(chunk, windows, type)
-        case .Quantile(let share)         => movedQuantiles(chunk, windows, used, share)
-        case .Variance(let kind)          => movedSpreads(chunk, windows, kind) { $0.variance(kind) }
-        case .StandardDeviation(let kind) => movedSpreads(chunk, windows, kind) { $0.standardDeviation(kind) }
+        case .Minimum                      => picked(chunk, movedBest(chunk, windows, isLeast: true))
+        case .Maximum                      => picked(chunk, movedBest(chunk, windows, isLeast: false))
+        case .Count                        => numbers(type, used, none)
+        case .UniqueCount                  => numbers(type, movedUniqueCounts(chunk, windows), none)
+        case .First                        => picked(chunk, partitions.byRow(windows.lows.map { partitions.row(at: $0) }))
+        case .Last                         => picked(chunk, partitions.byRow(windows.highs.map { partitions.row(at: $0 - 1) }))
+        case .List                         => movedLists(chunk, windows, type)
+        case .Quantile(let share)          => movedQuantiles(chunk, windows, used, share)
+        case .Variance(let kind)           => movedSpreads(chunk, windows, kind) { $0.variance(kind) }
+        case .StandardDeviation(let kind)  => movedSpreads(chunk, windows, kind) { $0.standardDeviation(kind) }
+        case .Covariance(_) | .Correlation => movedPairs(aggregation, chunk, windows)
     }
 
     return counts.allSatisfy { $0 >= 0 } ? made : made.kept(where: isEnough)

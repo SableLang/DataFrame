@@ -24,13 +24,13 @@ fn nested(_ operation: NestedOperation, _ chunk: ColumnChunk, _ type: DataType) 
     }
 }
 
-fn structure(_ group: ChunkGroup, _ type: DataType) -> ColumnChunk {
+fn structure(_ group: ChunkGroup, _ type: DataType, _ validity: Bitmap?) -> ColumnChunk {
     var children: ColumnChunk[>..] = []
     for (at, chunk) in group.chunks.enumerated() {
         children.append(group.steps[at] == 1 ? chunk : chunk.taking(Int[>..](repeating: 0, count: group.count)))
     }
 
-    return ColumnChunk(type: type, count: group.count, validity: none, data: [], bits: Bitmap(bytes: [], count: 0), offsets: [], children: children)
+    return ColumnChunk(type: type, count: group.count, validity: validity, data: [], bits: Bitmap(bytes: [], count: 0), offsets: [], children: children)
 }
 
 /// The values of both chunks in one, and where the second's start.

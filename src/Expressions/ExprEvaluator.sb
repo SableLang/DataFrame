@@ -50,13 +50,13 @@ struct ExprEvaluator {
                     }
                 }
             }
-            case .Structure(let operands) => {
+            case .Structure(let operands, let isWhole) => {
                 var columns: Column[>..] = []
                 for operand in operands {
                     columns.append(try self.evaluate(operand))
                 }
 
-                return try self.each(bound, operands, columns) { structure($0, bound.type) }
+                return try self.each(bound, operands, columns) { structure($0, bound.type, isWhole ? $0.validity() : none) }
             }
             case .Moving(let aggregation, let operand, let window) => {
                 let chunk = try self.rows(of: operand).whole

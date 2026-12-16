@@ -1,0 +1,241 @@
+module DataFrame
+
+import Sable.Math
+
+// Summaries of whole frames. For those of groups there are the aggregates.
+
+extension DataFrame {
+    /// What the columns are like, or what the expressions give: a column for
+    /// each, after one that names the statistic of each row.
+    ///
+    /// | Statistic | Of |
+    /// |---|---|
+    /// | `count`, how many are not null, and `nullCount` | all |
+    /// | `mean` | numbers, Bools, dates and times |
+    /// | `standardDeviation`, of a sample | numbers |
+    /// | `min`, then `25%` and the other 'quantiles', then `max` | all but Lists and Structs; quantiles of numbers |
+    ///
+    /// Each is as the aggregate of its name makes it, and null where there is
+    /// none. Numbers' are all F64, which rounds integers past 2^53; those of
+    /// other columns are text, as Polars has it. Throws as `select` does. Traps
+    /// for a quantile outside 0 to 1.
+    ///
+    /// ```sable
+    /// let people = try! DataFrame([Series("age", [20, none, 40]), Series("name", ["ann", "bob", "cyd"])])
+    /// let made = try! people.described(quantiles: [0.5])
+    /// assert(made.columns[0].toArray(of: String.self) == ["count", "nullCount", "mean", "standardDeviation", "min", "50%", "max"])
+    /// assert(made.columns[1].value(at: 2, as: F64.self) == 30 && made.columns[1].value(at: 5, as: F64.self) == 30)
+    /// assert(made.columns[2].toArray(of: String.self) == ["3", "0", none, none, "ann", none, "cyd"])
+    /// ```
+    public fn described(
+        _ expressions: Expr[:]? = none,
+        quantiles shares: F64[:] = [0.25, 0.5, 0.75],
+        names: String = "statistic"
+    ) throws(FrameError) -> DataFrame {
+        precondition(shares.allSatisfy { $0 >= 0 && $0 <= 1 }, "a quantile outside 0 to 1")
+        let frame = expressions == none ? self : try self.evaluated(expressions!, rowCount: rowCount)
+        var labels: String[>..] = ["count", "nullCount", "mean", "standardDeviation", "min"]
+        labels.append(contentsOf: shares.map { percentText($0) })
+        labels.append("max")
+        var made: Series[>..] = [Series(names, labels)]
+        for series in frame.columns {
+            made.append(isNumeric(series.type) ? try describedNumbers(series, shares) : try describedOther(series, shares.count))
+        }
+
+        return try DataFrame(made)
+    }
+
+    /// The correlation of every column of numbers with every other, or of all
+    /// that the expressions give: a row and a column for each, after a column of
+    /// their names. Each is as `Expr.correlation` makes it, of the rows where
+    /// neither of the two is null, as in pandas.
+    ///
+    /// Throws as `select` does, `FrameError.UnsupportedOperation` for an
+    /// expression that is no number, and `.RepeatedName` where a column has the
+    /// name of the names'.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, 2, 3]), Series("b", [3, 2, 1]), Series("c", ["x", "y", "z"])])
+    /// let made = try! frame.correlations()
+    /// assert(made.schema.names == ["column", "a", "b"])
+    /// assert(made.columns[0].toArray(of: String.self) == ["a", "b"])
+    /// assert(made.columns[1].toArray(of: F64.self) == [1, -1])
+    /// ```
+    public fn correlations(_ expressions: Expr[:]? = none, names: String = "column") throws(FrameError) -> DataFrame {
+        return try self.crossed(expressions, names) { $0.correlation(with: $1) }
+    }
+
+    /// The covariance of every column of numbers with every other, as
+    /// `correlations` has the correlation: the variances are on the diagonal.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, 2, 3]), Series("b", [6, 4, 2])])
+    /// let made = try! frame.covariances()
+    /// assert(made.columns[1].toArray(of: F64.self) == [1, -2])
+    /// assert(made.columns[2].toArray(of: F64.self) == [-2, 4])
+    /// ```
+    public fn covariances(_ expressions: Expr[:]? = none, _ kind: VarianceKind = .Sample, names: String = "column") throws(FrameError) -> DataFrame {
+        return try self.crossed(expressions, names) { $0.covariance(with: $1, kind) }
+    }
+
+    /// How many of the numbers are in each of so many bins of one width, from
+    /// the least to the greatest of them or over the range: a row for each bin,
+    /// with its `start`, its `end` and the `count`. A bin has its start and not
+    /// its end, but the last has both.
+    ///
+    /// Nulls, NaN, infinities and numbers outside the range are not counted.
+    /// Where all are the same the bins are about that one, and where there are
+    /// none from 0 to 1, as in NumPy.
+    ///
+    /// Throws as `select` does, `FrameError.UnsupportedOperation` for what is no
+    /// number, and `.EvaluationFailed` where the numbers are further apart than
+    /// an F64 can be great. Traps for fewer than one bin and for a range that is
+    /// not finite.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, 2, 2, none, 3, 5])])
+    /// let bins = try! frame.histogram(of: col("a"), bins: 2)
+    /// assert(bins.columns[0].toArray(of: F64.self) == [1, 3])
+    /// assert(bins.columns[1].toArray(of: F64.self) == [3, 5])
+    /// assert(bins.columns[2].toArray(of: Int.self) == [3, 2])
+    /// ```
+    public fn histogram(of expression: Expr, bins: Int = 10, range: ClosedRange<F64>? = none) throws(FrameError) -> DataFrame {
+        precondition(bins >= 1, "a histogram of \(bins) bins")
+        precondition(range == none || (range!.upperBound - range!.lowerBound).isFinite, "a histogram's range is finite")
+        let bound = try ExprBinder(schema).bind(expression.node)
+        if !isNumeric(bound.type) {
+            throw .UnsupportedOperation(expression: "histogram(of: \(expression))", types: [bound.type])
+        }
+
+        let values = numbersThere(try ExprEvaluator(self).rows(of: cast(bound, .F64)).whole).filter { $0.isFinite }
+        let covered = binned(range ?? spanned(values))
+        if !(covered.upperBound - covered.lowerBound).isFinite {
+            throw .EvaluationFailed(expression: "histogram(of: \(expression))", row: none, reason: "the numbers are too far apart: give it a range")
+        }
+
+        let made = Sable.Math.histogram(values, bins: bins, range: covered)
+        return try DataFrame([
+            Series("start", made.edges[0..<bins]),
+            Series("end", made.edges[1...]),
+            Series("count", made.counts),
+        ])
+    }
+
+    /// A value for each two columns, the same either way round.
+    private fn crossed(_ expressions: Expr[:]?, _ names: String, _ made: (Expr, Expr) -> Expr) throws(FrameError) -> DataFrame {
+        let chosen = try self.evaluated(expressions ?? columns.filter { isNumeric($0.type) }.map { col($0.name) }, rowCount: rowCount).columns
+        for (at, series) in chosen.enumerated() where !isNumeric(series.type) {
+            throw .UnsupportedOperation(expression: "\(made(expressions![at], expressions![at]))", types: [series.type])
+        }
+
+        // Cast once, not for each pair.
+        let numbers = try DataFrame(chosen).select(chosen.map { col($0.name).cast(to: .F64) })
+        let count = chosen.count
+        var values = F64?[>..](repeating: none, count: count * count)
+        for row in 0..<count {
+            for column in row..<count {
+                let value = try numbers.select([made(col(chosen[row].name), col(chosen[column].name))]).columns[0].value(at: 0, as: F64.self)
+                values[row * count + column] = value
+                values[column * count + row] = value
+            }
+        }
+
+        var results: Series[>..] = [Series(names, chosen.map { $0.name })]
+        for (at, series) in chosen.enumerated() {
+            results.append(Series(series.name, values[at * count..<(at + 1) * count]))
+        }
+
+        return try DataFrame(results)
+    }
+}
+
+fn describedNumbers(_ series: Series, _ shares: F64[:]) throws(FrameError) -> Series {
+    // An F32's mean and deviation are rounded once, to F64.
+    let wide = series.type == .F32 ? try DataFrame([series]).select([col(series.name).cast(to: .F64)]).columns[0] : series
+    fn one(_ aggregation: Aggregation) throws(FrameError) -> F64? {
+        return try DataFrame([wide]).select([Expr(.Aggregate(aggregation, .Reference(name: series.name))).cast(to: .F64)]).columns[0].value(at: 0, as: F64.self)
+    }
+
+    var made: F64?[>..] = [
+        F64.converting(series.count - series.nullCount),
+        F64.converting(series.nullCount),
+        try one(.Mean),
+        try one(.StandardDeviation(.Sample)),
+        try one(.Minimum),
+    ]
+    // The values are put in order once for them all.
+    let values = numbersThere(try DataFrame([wide]).select([col(series.name).cast(to: .F64)]).columns[0].column.whole)
+    made.append(contentsOf: values.isEmpty ? shares.map { _ in none as F64? } : Sable.Math.quantiles(values, shares).map { $0 as F64? })
+    made.append(try one(.Maximum))
+    return Series(series.name, made)
+}
+
+fn describedOther(_ series: Series, _ shareCount: Int) throws(FrameError) -> Series {
+    fn one(_ aggregation: Aggregation) throws(FrameError) -> String? {
+        if aggregation.result(of: series.type) == none {
+            return none
+        }
+
+        let made = try DataFrame([series]).select([Expr(.Aggregate(aggregation, .Reference(name: series.name)))]).columns[0].column
+        return made.isNull(at: 0) ? none : valueText(made, at: 0)
+    }
+
+    var made: String?[>..] = ["\(series.count - series.nullCount)", "\(series.nullCount)", try one(.Mean), none, try one(.Minimum)]
+    for _ in 0..<shareCount {
+        made.append(none)
+    }
+
+    made.append(try one(.Maximum))
+    return Series(series.name, made)
+}
+
+/// A share in percent: 0.25 is 25%, and 0.001 is 0.1%.
+fn percentText(_ share: F64) -> String {
+    // 0.07 * 100 is a little more than 7.
+    let percent = (share * 1e12).rounded() / 1e10
+    let whole = Int(percent)
+    return percent == F64.converting(whole) ? "\(whole)%" : "\(percent)%"
+}
+
+/// The values of a chunk of F64 that are not null.
+fn numbersThere(_ chunk: ColumnChunk) -> F64[>..] {
+    let values = chunk.values(as: F64.self)
+    if chunk.validity == none {
+        return values.toArray()
+    }
+
+    var made: F64[>..] = []
+    made.reserveCapacity(chunk.count)
+    forEachValid(chunk) { made.append(values[$0]) }
+    return made
+}
+
+/// From the least to the greatest of finite numbers; 0 to 1 without any.
+fn spanned(_ values: F64[:]) -> ClosedRange<F64> {
+    if values.isEmpty {
+        return 0.0...1.0
+    }
+
+    var (low, high) = (values[0], values[0])
+    for value in values {
+        low = value < low ? value : low
+        high = value > high ? value : high
+    }
+
+    return low...high
+}
+
+/// A range that bins have a width in: about one number, half of 1 to each side,
+/// or as much as tells it from its neighbours where that is more.
+///
+/// Sable's own `histogram` adds the half alone, which is nothing to a great
+/// number, and traps (Rikarin/Sable#1101, to undo in #39).
+fn binned(_ range: ClosedRange<F64>) -> ClosedRange<F64> {
+    if range.lowerBound != range.upperBound {
+        return range
+    }
+
+    let least = range.lowerBound.abs() * 1e-12
+    let side = least > 0.5 ? least : 0.5
+    return range.lowerBound - side...range.upperBound + side
+}

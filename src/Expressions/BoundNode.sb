@@ -34,7 +34,8 @@ union BoundNode {
     @indirect
     Text(TextOperation, BoundExpr)
 
-    Structure(BoundExpr[>..])
+    /// A Struct is null where any of its fields is, if it has to be whole.
+    Structure(BoundExpr[>..], isWhole: Bool)
 
     @indirect
     Aggregate(Aggregation, BoundExpr)

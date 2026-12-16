@@ -15,9 +15,9 @@ of rows of a `Serializable` struct and read back as them. Numeric columns share
 their memory with `Tensor`. Expressions are in: select, filter, columns added
 or replaced, rename and cast; and so are sorting, joins, group-by with its
 aggregates, pivot, unpivot, concat, explode, window functions, the parts, zones
-and windows of time, text, and what cleans data of nulls and duplicates.
-Columns may hold Lists and Structs, one in the other too. The rest of the
-operations, and everything after them, are not there yet.
+and windows of time, text, what cleans data of nulls and duplicates, and
+statistics. Columns may hold Lists and Structs, one in the other too. The lazy
+engine, reading and writing files, and what comes after are not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -305,6 +305,32 @@ assert(try! readings.valueCounts(of: sensor).columns[1].toArray(of: Int.self) ==
 NaN is a value, not a null: nothing fills or drops it unless it is made null
 first, by `when(heat.isNaN, then: Expr.null, otherwise: heat)`. Null is equal to
 null where duplicates are looked for and values counted.
+
+## Statistics
+
+```sable
+import DataFrame
+
+let homes = try! DataFrame([
+    Series("town", ["x", "y", "x", "y", "x"]),
+    Series("size", [50, 80, 60, none, 100]),
+    Series("price", [100, 170, 120, 90, 200]),
+])
+print(try! homes.described())
+
+let related = try! homes.correlations()
+assert(related.schema.names == ["column", "size", "price"])
+assert(related.columns[2].value(at: 0, as: F64.self)! > 0.99)
+
+let towns = try! homes.grouped(by: [col("town")]).aggregated([col("size").covariance(with: col("price"))])
+assert(towns.columns[1].isNull(at: 1))
+
+let bins = try! homes.histogram(of: col("price"), bins: 2)
+assert(bins.columns[2].toArray(of: Int.self) == [3, 2])
+```
+
+`covariance` and `correlation` are aggregates as `mean` is, so they go with
+groups, `over` and `rolling`. Rows where either number is null are left out.
 
 ## Lists and Structs
 

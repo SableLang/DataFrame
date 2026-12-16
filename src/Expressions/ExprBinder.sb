@@ -113,7 +113,7 @@ struct ExprBinder {
 
                 // Two of one name are refused as two columns are.
                 _ = try Schema(fields)
-                return BoundExpr { node: .Structure(operands), type: .Struct(fields), source: node, shape: shape }
+                return BoundExpr { node: .Structure(operands, isWhole: false), type: .Struct(fields), source: node, shape: shape }
             }
             case .Moving(let inner, let window) => {
                 if !inner.isAggregated {
@@ -158,6 +158,20 @@ struct ExprBinder {
             }
             case .Aggregate(let aggregation, let inner) => {
                 return try self.aggregate(aggregation, try self.bind(inner), node)
+            }
+            case .Paired(let aggregation, let left, let right) => {
+                let (left, right) = (try self.bind(left), try self.bind(right))
+                if !isNumeric(left.type) || !isNumeric(right.type) {
+                    throw .UnsupportedOperation(expression: node.text, types: [left.type, right.type])
+                }
+
+                let pair = BoundExpr {
+                    node: .Structure([cast(left, .F64), cast(right, .F64)], isWhole: true),
+                    type: .Struct([Field("0", .F64), Field("1", .F64)]),
+                    source: node,
+                    shape: left.shape.with(right.shape),
+                }
+                return try self.aggregate(aggregation, pair, node)
             }
         }
     }

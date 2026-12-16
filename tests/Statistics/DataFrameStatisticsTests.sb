@@ -1,0 +1,168 @@
+module DataFrameStatisticsTests
+
+import DataFrame
+import Sable.Math
+import Sable.Testing
+import Sable.Time
+
+fn error(_ body: () throws(FrameError) -> Void) -> String {
+    do {
+        try body()
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+fn floats(_ frame: DataFrame, _ column: Int) -> F64?[>..] => frame.columns[column].toArray(of: F64.self)
+
+fn ints(_ frame: DataFrame, _ column: Int) -> Int?[>..] => frame.columns[column].toArray(of: Int.self)
+
+let labels: String?[>..] = ["count", "nullCount", "mean", "standardDeviation", "min", "25%", "50%", "75%", "max"]
+
+@test
+fn numbersAreDescribed() throws {
+    let whole = try DataFrame([Series("a", [4, none, 1, 2, 3, none, 5])])
+    for type in [DataType.I8, .I64, .U16, .F32, .F64, .Decimal(precision: 9, scale: 2)] {
+        let typed = try whole.select([col("a").cast(to: type)])
+        for frame in [typed, try DataFrame.concatenated([typed.head(2), typed.sliced(2..<7)])] {
+            let made = try frame.described()
+            expect(made.columns[0].toArray(of: String.self) == labels)
+            expect(made.columns[1].type == .F64 && floats(made, 1) == [5, 2, 3, 2.5.squareRoot(), 1, 2, 3, 4, 5], "\(type)")
+        }
+    }
+}
+
+@test
+fn whatIsNoNumberIsDescribedInText() throws {
+    let nulls: String?[>..] = [none, none, none]
+    let frame = try DataFrame([
+        Series("s", ["é", none, "a"]),
+        Series("d", ["2024-01-03", "2024-01-01", none]),
+        Series("t", [true, false, true]),
+        Series("n", nulls),
+    ]).withColumns([
+        col("s").cast(to: .Categorical).renamed("c"),
+        col("d").cast(to: .Date),
+        col("s").split(by: ",").renamed("l"),
+        col("s").cast(to: .Binary).renamed("b"),
+    ])
+    let made = try frame.described()
+    expect(made.schema.names == ["statistic", "s", "d", "t", "n", "c", "l", "b"])
+    fn text(_ column: Int) -> String?[>..] => made.columns[column].toArray(of: String.self)
+
+    expect(text(1) == ["2", "1", none, none, "a", none, none, none, "é"])
+    expect(text(2)[2]!.hasPrefix("2024-01-02") && text(2)[4] == "2024-01-01" && text(2)[8] == "2024-01-03")
+    expect(text(3)[0] == "3" && text(3)[2]!.hasPrefix("0.66") && text(3)[4] == "false" && text(3)[8] == "true")
+    expect(text(4) == ["0", "3", none, none, none, none, none, none, none])
+    expect(text(5) == text(1))
+    expect(text(6) == ["2", "1", none, none, none, none, none, none, none])
+    expect(text(7)[4] != none && text(7)[8] != none)
+}
+
+@test
+fn nothingAndTheSameAreDescribed() throws {
+    let frame = try DataFrame([Series("a", [7, 7, 7]), Series("s", ["x", "x", "x"])])
+    expect(floats(try frame.described(), 1) == [3, 0, 7, 0, 7, 7, 7, 7, 7])
+    let empty = try frame.head(0).described()
+    expect(floats(empty, 1) == [0, 0, none, none, none, none, none, none, none])
+    expect(empty.columns[2].toArray(of: String.self) == ["0", "0", none, none, none, none, none, none, none])
+    let nulls = try DataFrame([Series("a", [none, none] as F64?[>..])]).described()
+    expect(floats(nulls, 1) == [0, 2, none, none, none, none, none, none, none])
+    expect(try DataFrame([]).described().schema.names == ["statistic"])
+
+    let nan = floats(try DataFrame([Series("a", [1, F64.nan])]).described(), 1)
+    expect(nan[0] == 2 && nan[2]!.isNaN && nan[3]!.isNaN && nan[6]!.isNaN)
+}
+
+@test
+fn whatToDescribeIsChosen() throws {
+    let frame = try DataFrame([Series("a", [1, 2, 3]), Series("statistic", [1, 2, 3])])
+    let made = try frame.described([(col("a") * 2).renamed("twice")], quantiles: [0, 0.001, 0.07, 1])
+    expect(made.schema.names == ["statistic", "twice"])
+    expect(made.columns[0].toArray(of: String.self) == ["count", "nullCount", "mean", "standardDeviation", "min", "0%", "0.1%", "7%", "100%", "max"])
+    expect(floats(made, 1)[5] == 2 && floats(made, 1)[8] == 6)
+    expect(error { _ = try frame.described() }.contains("both named 'statistic'"))
+    expect(try frame.described(names: "of").schema.names == ["of", "a", "statistic"])
+    expect(error { _ = try frame.described([col("x")]) }.hasPrefix("there is no column 'x'"))
+    expectPanic { _ = try! DataFrame([]).described(quantiles: [1.5]) }
+}
+
+@test
+fn everyTwoColumnsAreSetTogether() throws {
+    let frame = try DataFrame([
+        Series("a", [1, 2, 3, none]),
+        Series("s", ["x", "y", "z", "w"]),
+        Series("b", [3.0, 2, 1, 50]),
+        Series("same", [5, 5, 5, 5]),
+        Series("none", [none, none, none, none] as F64?[>..]),
+    ])
+    let made = try frame.correlations()
+    expect(made.schema.names == ["column", "a", "b", "same", "none"])
+    expect(made.columns[0].toArray(of: String.self) == ["a", "b", "same", "none"])
+    // Of the rows that have both, so 50 is in b's own alone.
+    expect(floats(made, 1)[0] == 1 && floats(made, 1)[1] == -1 && floats(made, 2)[0] == -1 && floats(made, 2)[1] == 1)
+    expect(floats(made, 3)[0]!.isNaN && floats(made, 3)[2]!.isNaN && floats(made, 1)[2]!.isNaN)
+    expect(made.columns[4].nullCount == 4 && floats(made, 1)[3] == none)
+
+    let spread = try frame.covariances([col("a"), (col("a") * 2).renamed("twice")])
+    expect(floats(spread, 1) == [1, 2] && floats(spread, 2) == [2, 4])
+    let all = try frame.covariances([col("a")], .Population, names: "of")
+    expect(all.schema.names == ["of", "a"] && (floats(all, 1)[0]! - 2.0 / 3).abs() < 1e-12)
+
+    let empty = try frame.head(0).correlations()
+    expect(empty.rowCount == 4 && (1..<5).allSatisfy { empty.columns[$0].nullCount == 4 })
+    let textOnly = try frame.select([col("s")]).correlations()
+    expect(textOnly.schema.names == ["column"] && textOnly.rowCount == 0)
+    expect(error { _ = try frame.correlations([col("a"), col("s")]) } == "col(\"s\").correlation(with: col(\"s\")): there is no such operation on String")
+    expect(error { _ = try frame.correlations([col("a")], names: "a") }.contains("both named 'a'"))
+}
+
+@test
+fn numbersFallIntoBins() throws {
+    let whole = try DataFrame([Series("a", [0, none, 1, 2, 3, 4, 4, none])])
+    for type in [DataType.I16, .F32, .F64, .Decimal(precision: 5, scale: 1)] {
+        let frame = try whole.select([col("a").cast(to: type)])
+        let made = try frame.histogram(of: col("a"), bins: 4)
+        expect(made.schema.fields == [Field("start", .F64), Field("end", .F64), Field("count", .I64)])
+        expect(floats(made, 0) == [0, 1, 2, 3] && floats(made, 1) == [1, 2, 3, 4] && ints(made, 2) == [1, 1, 1, 3], "\(type)")
+    }
+
+    let part = try whole.histogram(of: col("a") * 2, bins: 2, range: 2.0...6.0)
+    expect(floats(part, 0) == [2, 4] && ints(part, 2) == [1, 2])
+    expect(try whole.histogram(of: col("a")).rowCount == 10)
+    // Of one value for all rows.
+    expect(ints(try whole.histogram(of: lit(1), bins: 1), 2) == [8])
+}
+
+@test
+fn nothingAndTheSameFallIntoBins() throws {
+    let nulls = try DataFrame([Series("a", [none, none] as F64?[>..])])
+    for frame in [nulls, nulls.head(0)] {
+        let made = try frame.histogram(of: col("a"), bins: 2)
+        expect(floats(made, 0) == [0, 0.5] && floats(made, 1) == [0.5, 1] && ints(made, 2) == [0, 0])
+    }
+
+    let same = try DataFrame([Series("a", [3, 3])]).histogram(of: col("a"), bins: 2)
+    expect(floats(same, 0) == [2.5, 3] && floats(same, 1) == [3, 3.5] && ints(same, 2) == [0, 2])
+
+    // Half of 1 to each side is nothing to these.
+    for value in [1e17, -1e300] {
+        let great = try DataFrame([Series("a", [value, value])]).histogram(of: col("a"), bins: 4)
+        expect(ints(great, 2).map { $0! }.max() == 2 && floats(great, 0)[0]! < value && floats(great, 1)[3]! > value, "\(value)")
+    }
+}
+
+@test
+fn whatIsNotFiniteIsInNoBin() throws {
+    let frame = try DataFrame([Series("a", [1, F64.nan, F64.infinity, -F64.infinity, 2])])
+    let made = try frame.histogram(of: col("a"), bins: 1)
+    expect(floats(made, 0) == [1] && floats(made, 1) == [2] && ints(made, 2) == [2])
+
+    let wide = try DataFrame([Series("a", [-1.7e308, 0, 1.7e308])])
+    expect(error { _ = try wide.histogram(of: col("a")) } == "histogram(of: col(\"a\")): the numbers are too far apart: give it a range")
+    expect(ints(try wide.histogram(of: col("a"), bins: 1, range: -1.0...1.0), 2) == [1])
+    expect(error { _ = try DataFrame([Series("a", ["x"])]).histogram(of: col("a")) } == "histogram(of: col(\"a\")): there is no such operation on String")
+    expectPanic { _ = try! DataFrame([Series("a", [1])]).histogram(of: col("a"), bins: 0) }
+    expectPanic { _ = try! DataFrame([Series("a", [1])]).histogram(of: col("a"), range: 0.0...F64.infinity) }
+}

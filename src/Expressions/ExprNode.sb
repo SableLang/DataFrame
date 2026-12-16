@@ -26,6 +26,9 @@ union ExprNode {
     RowCount
     Aggregate(Aggregation, ExprNode)
 
+    /// An aggregate of two values of each row.
+    Paired(Aggregation, ExprNode, ExprNode)
+
     /// Its aggregates are of each row's window.
     Moving(ExprNode, RowWindow)
     Windowed(WindowFunction, ExprNode)
@@ -48,14 +51,15 @@ union ExprNode {
                     case .FieldNamed(let name) => name
                     default                    => node.name
                 }
-                case .Temporal(_, let node)  => node.name
-                case .Text(_, let node)      => node.name
-                case .Structure(let nodes)   => nodes[0].name
-                case .RowCount               => "rowCount"
-                case .Moving(let node, _)    => node.name
-                case .Windowed(_, let node)  => node.name
-                case .Over(let node, _, _)   => node.name
-                case .Aggregate(_, let node) => node.name
+                case .Temporal(_, let node)          => node.name
+                case .Text(_, let node)              => node.name
+                case .Structure(let nodes)           => nodes[0].name
+                case .RowCount                       => "rowCount"
+                case .Moving(let node, _)            => node.name
+                case .Windowed(_, let node)          => node.name
+                case .Over(let node, _, _)           => node.name
+                case .Aggregate(_, let node)         => node.name
+                case .Paired(_, let left, let right) => left.name ?? right.name
             }
         }
     }
@@ -97,7 +101,8 @@ union ExprNode {
                     let by = listed(keys.map { $0.text })
                     return "\(node.operandText).over([\(by)]\(order.isEmpty ? "" : ", orderedBy: [\(listed(order.map { $0.text }))]"))"
                 }
-                case .Aggregate(let aggregation, let node) => "\(node.operandText).\(aggregation.text)"
+                case .Aggregate(let aggregation, let node)         => "\(node.operandText).\(aggregation.text)"
+                case .Paired(let aggregation, let left, let right) => "\(left.operandText).\(aggregation.text(with: right.text))"
             }
         }
     }
@@ -117,6 +122,7 @@ union ExprNode {
                 case .Text(_, let node)                                => [node]
                 case .Structure(let nodes)                             => nodes
                 case .Aggregate(_, let node)                           => [node]
+                case .Paired(_, let left, let right)                   => [left, right]
                 case .Moving(let node, _)                              => [node]
                 case .Windowed(_, let node)                            => [node]
                 case .Over(let node, let keys, let order) => {
@@ -136,10 +142,10 @@ union ExprNode {
     var isAggregated: Bool {
         get {
             return match self {
-                case .RowCount | .Aggregate(_, _) => true
-                case .Moving(_, _)                => false
-                case .Over(let node, _, _)        => node.isAggregated
-                default                           => parts.contains(where: { $0.isAggregated })
+                case .RowCount | .Aggregate(_, _) | .Paired(_, _, _) => true
+                case .Moving(_, _)                                   => false
+                case .Over(let node, _, _)                           => node.isAggregated
+                default                                              => parts.contains(where: { $0.isAggregated })
             }
         }
     }

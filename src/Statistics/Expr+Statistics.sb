@@ -1,0 +1,34 @@
+module DataFrame
+
+import Sable.Math
+
+// Aggregates of two values of each row.
+
+extension Expr {
+    /// The covariance of the two numbers of each row, of a sample unless told
+    /// otherwise. Rows where either is null are left out; it is null where there
+    /// are too few others, a sample's being at least two, and NaN with a NaN
+    /// among them. It is an aggregate as `variance` is: of a group, of a
+    /// partition with `over`, or of the rows about each with `rolling`.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, 2, 3, none]), Series("b", [2, 4, 6, 100])])
+    /// assert(try! frame.select([col("a").covariance(with: col("b"))]).columns[0].toArray(of: F64.self) == [2])
+    /// ```
+    public fn covariance(with other: Expr, _ kind: VarianceKind = .Sample) -> Expr {
+        return Expr(.Paired(.Covariance(kind), node, other.node))
+    }
+
+    /// Pearson's correlation of the two numbers of each row: 1 where they are on
+    /// a rising line, -1 on a falling one. Rows where either is null are left
+    /// out; it is null where there are fewer than two others, and NaN with a NaN
+    /// among them or where either number is the same in them all.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, 2, 3, 4]), Series("b", [8, 6, 4, 9])])
+    /// let moving = try! frame.select([col("a").correlation(with: col("b")).rolling(3)])
+    /// assert(moving.columns[0].value(at: 1, as: F64.self) == none)
+    /// assert(moving.columns[0].value(at: 2, as: F64.self) == -1)
+    /// ```
+    public fn correlation(with other: Expr) -> Expr => Expr(.Paired(.Correlation, node, other.node))
+}

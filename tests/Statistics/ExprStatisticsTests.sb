@@ -1,0 +1,132 @@
+module ExprStatisticsTests
+
+import DataFrame
+import Sable.Math
+import Sable.Testing
+
+let a: Expr = col("a")
+let b: Expr = col("b")
+
+fn one(_ frame: DataFrame, _ expression: Expr) -> F64? => try! frame.select([expression]).columns[0].value(at: 0, as: F64.self)
+
+fn error(_ frame: DataFrame, _ expression: Expr) -> String {
+    do {
+        _ = try frame.select([expression])
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+fn areClose(_ made: F64?, _ wanted: F64?) -> Bool {
+    guard let x = made, let y = wanted else {
+        return made == wanted
+    }
+
+    return x == y || (x.isNaN && y.isNaN) || (x - y).abs() <= 1e-9 * (1 + y.abs())
+}
+
+/// Numbers without a pattern, the same each time, with nulls here and there.
+fn frame(_ count: Int) -> DataFrame {
+    var (first, second, keys): (F64?[>..], F64?[>..], Int[>..]) = ([], [], [])
+    for at in 0..<count {
+        let x = F64.converting(at * 7919 % 101) / 7
+        first.append(at % 11 == 3 ? none : x)
+        second.append(at % 13 == 5 ? none : x * 0.5 - F64.converting(at * 104729 % 37))
+        keys.append(at * 31 % 4)
+    }
+
+    return try! DataFrame([Series("a", first), Series("b", second), Series("k", keys)])
+}
+
+/// By Sable.Math, of the rows that have both.
+fn slow(_ frame: DataFrame, _ made: (F64[:], F64[:]) -> F64) -> F64 {
+    let both = try! frame.droppingNulls(in: [a, b])
+    return made(both.columns[0].toArray(of: F64.self).map { $0! }, both.columns[1].toArray(of: F64.self).map { $0! })
+}
+
+@test
+fn pairsAreAsSableHasThem() throws {
+    let frame = frame(200)
+    for chunked in [frame, try DataFrame.concatenated([frame.sliced(0..<50), frame.sliced(50..<50), frame.sliced(50..<200)])] {
+        expect(areClose(one(chunked, a.covariance(with: b)), slow(frame) { covariance($0, $1) }))
+        expect(areClose(one(chunked, a.covariance(with: b, .Population)), slow(frame) { covariance($0, $1, .Population) }))
+        expect(areClose(one(chunked, a.correlation(with: b)), slow(frame) { correlation($0, $1) }))
+    }
+
+    let groups = try frame.grouped(by: [col("k")]).aggregated([a.covariance(with: b).renamed("v"), a.correlation(with: b).renamed("r")])
+    let over = try frame.select([a.correlation(with: b).over([col("k")])])
+    for group in 0..<groups.rowCount {
+        let key = groups.columns[0].value(at: group, as: Int.self)!
+        let own = try frame.filter(col("k") == key)
+        expect(areClose(groups.columns[1].value(at: group, as: F64.self), slow(own) { covariance($0, $1) }), "\(key)")
+        expect(areClose(groups.columns[2].value(at: group, as: F64.self), slow(own) { correlation($0, $1) }), "\(key)")
+        for row in 0..<frame.rowCount where frame.columns[2].value(at: row, as: Int.self) == key {
+            expect(areClose(over.columns[0].value(at: row, as: F64.self), groups.columns[2].value(at: group, as: F64.self)), "\(row)")
+        }
+    }
+}
+
+@test
+fn pairsMoveWithAWindow() throws {
+    let frame = frame(120)
+    let made = try frame.select([a.correlation(with: b).rolling(9, minimumCount: 2), a.covariance(with: b).cumulative().renamed("c")])
+    for row in 0..<120 {
+        let low = row < 8 ? 0 : row - 8
+        let window = frame.sliced(low..<row + 1)
+        let count = try window.droppingNulls(in: [a, b]).rowCount
+        expect(areClose(made.columns[0].value(at: row, as: F64.self), count < 2 ? none : slow(window) { correlation($0, $1) }), "\(row)")
+        let all = frame.sliced(0..<row + 1)
+        let seen = try all.droppingNulls(in: [a, b]).rowCount
+        expect(areClose(made.columns[1].value(at: row, as: F64.self), seen < 2 ? none : slow(all) { covariance($0, $1) }), "\(row)")
+    }
+}
+
+@test
+fn tooFewPairsAreNull() throws {
+    let few = try DataFrame([Series("a", [1, none, 3]), Series("b", [none, 2, 5])])
+    expect(one(few, a.covariance(with: b)) == none && one(few, a.correlation(with: b)) == none)
+    expect(one(few, a.covariance(with: b, .Population)) == 0)
+    for empty in [few.head(0), few.head(2)] {
+        for expression in [a.covariance(with: b), a.covariance(with: b, .Population), a.correlation(with: b)] {
+            expect(try empty.select([expression]).rowCount == 1 && one(empty, expression) == none, "\(expression)")
+        }
+    }
+}
+
+@test
+fn whatDoesNotVaryHasNoCorrelation() throws {
+    let frame = try DataFrame([Series("a", [0.1, 0.1, 0.1]), Series("b", [1, 2, 4])])
+    expect(one(frame, a.correlation(with: b))!.isNaN && one(frame, b.correlation(with: a))!.isNaN && one(frame, a.correlation(with: a))!.isNaN)
+    expect(one(frame, a.covariance(with: b)) == 0)
+
+    let nan = try DataFrame([Series("a", [1, F64.nan, 2]), Series("b", [1, 2, 4])])
+    expect(one(nan, a.correlation(with: b))!.isNaN && one(nan, b.covariance(with: a))!.isNaN)
+}
+
+@test
+fn aCorrelationIsOfAnySize() throws {
+    for size in [1e-90, 1, 1e90] {
+        let frame = try DataFrame([Series("a", [size, 2 * size, 3 * size]), Series("b", [-size, -2 * size, -3 * size])])
+        expect(one(frame, a.correlation(with: a)) == 1 && one(frame, a.correlation(with: b)) == -1, "\(size)")
+    }
+}
+
+@test
+fn pairsAreOfAnyNumbers() throws {
+    let whole = try DataFrame([Series("a", [1, 2, 4]), Series("b", [3, 5, 1])])
+    for type in [DataType.I8, .U64, .F32, .Decimal(precision: 9, scale: 2)] {
+        let frame = try whole.select([a.cast(to: type), b])
+        let made = try frame.select([a.covariance(with: b)]).columns[0]
+        expect(made.type == .F64 && areClose(made.value(at: 0, as: F64.self), -2), "\(type)")
+    }
+
+    // With what is worked out, and among other aggregates.
+    expect(areClose(one(whole, (a * 2).covariance(with: b - 1) / a.variance()), -4 / (7.0 / 3.0)))
+    expect("\(a.covariance(with: b + 1, .Population))" == "col(\"a\").covariance(with: col(\"b\") + 1, .Population)")
+    expect("\((a + b).correlation(with: b))" == "(col(\"a\") + col(\"b\")).correlation(with: col(\"b\"))")
+    expect(try whole.select([a.correlation(with: b)]).schema.names == ["a"])
+    expect(error(whole, a.covariance(with: b.cast(to: .String))) == "col(\"a\").covariance(with: col(\"b\").cast(to: String)): there is no such operation on I64 and String")
+    expect(error(whole, lit(1).correlation(with: lit(2))).contains("an aggregate is of a value for each row"))
+    expect(error(whole, a.sum().correlation(with: b.sum())).contains("an aggregate is of a value for each row"))
+}

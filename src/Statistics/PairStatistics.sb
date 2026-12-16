@@ -1,0 +1,106 @@
+module DataFrame
+
+import Sable.Math
+
+/// How two numbers of each row vary together, taken a row at a time, as
+/// `RunningStatistics` does for one.
+struct PairStatistics {
+    var first: RunningStatistics
+    var second: RunningStatistics
+
+    /// The sum of the products of both differences from the means.
+    var products: F64
+
+    init() {
+        first = RunningStatistics()
+        second = RunningStatistics()
+        products = 0
+    }
+
+    var count: Int => first.count
+
+    mutating fn add(_ a: F64, _ b: F64) {
+        let delta = count == 0 ? 0 : a - first.mean
+        first.add(a)
+        second.add(b)
+        products += delta * (b - second.mean)
+    }
+
+    /// Those of both runs together.
+    fn merged(with other: PairStatistics) -> PairStatistics {
+        if count == 0 || other.count == 0 {
+            return count == 0 ? other : self
+        }
+
+        var both = PairStatistics()
+        both.first = first.merged(with: other.first)
+        both.second = second.merged(with: other.second)
+        let share = F64.converting(count) * (F64.converting(other.count) / F64.converting(both.count))
+        both.products = products + other.products + (other.first.mean - first.mean) * (other.second.mean - second.mean) * share
+        return both
+    }
+
+    fn covariance(_ kind: VarianceKind) -> F64 => products / F64.converting(kind == .Sample ? count - 1 : count)
+
+    /// Pearson's, -1 to 1; NaN where either does not vary.
+    var correlation: F64 {
+        get {
+            // By one after the other: their product may be past an F64 where
+            // neither is.
+            let made = self.covariance(.Population) / first.standardDeviation(.Population) / second.standardDeviation(.Population)
+            return made > 1 ? 1 : made < -1 ? -1 : made
+        }
+    }
+}
+
+/// The pairs of a Struct of two F64s.
+struct PairValues {
+    let chunk: ColumnChunk
+    let first: F64[:]
+    let second: F64[:]
+
+    init(_ chunk: ColumnChunk) {
+        self.chunk = chunk
+        first = chunk.field(at: 0).values(as: F64.self)
+        second = chunk.field(at: 1).values(as: F64.self)
+    }
+
+    /// What the rows with both come to by themselves; nothing for a null.
+    fn statistics(of row: Int) -> PairStatistics {
+        var one = PairStatistics()
+        if !chunk.isNull(at: row) {
+            one.add(first[row], second[row])
+        }
+
+        return one
+    }
+}
+
+/// Each group's covariance or correlation, null where there are too few pairs.
+fn pairResults(_ aggregation: Aggregation, _ statistics: PairStatistics[>..]) -> ColumnChunk {
+    let least = aggregation == .Covariance(.Population) ? 1 : 2
+    let made = statistics.map { one in
+        if one.count < least {
+            return 0.0
+        }
+
+        return match aggregation {
+            case .Covariance(let kind) => one.covariance(kind)
+            default                    => one.correlation
+        }
+    }
+
+    return numbers(.F64, made, packed(statistics.count) { statistics[$0].count >= least })
+}
+
+fn paired(_ aggregation: Aggregation, _ chunk: ColumnChunk, _ groups: Grouping) -> ColumnChunk {
+    let values = PairValues(chunk)
+    var statistics = PairStatistics[>..](repeating: PairStatistics(), count: groups.count)
+    forEachValid(chunk) { statistics[groups.group(of: $0)].add(values.first[$0], values.second[$0]) }
+    return pairResults(aggregation, statistics)
+}
+
+fn movedPairs(_ aggregation: Aggregation, _ chunk: ColumnChunk, _ windows: RowWindows) -> ColumnChunk {
+    let values = PairValues(chunk)
+    return pairResults(aggregation, windows.folded(PairStatistics(), { values.statistics(of: $0) }) { $0.merged(with: $1) })
+}
