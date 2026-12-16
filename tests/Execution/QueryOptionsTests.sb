@@ -1,0 +1,252 @@
+module QueryOptionsTests
+
+import DataFrame
+import Sable.IO
+import Sable.Testing
+import Sable.Text
+
+fn options(_ size: Int, _ degree: Int = 0, limit: Int? = none) -> QueryOptions {
+    var made = QueryOptions()
+    made.morselSize = size
+    made.degree = degree
+    made.memoryLimit = limit
+    return made
+}
+
+/// The types and values as text, every digit of a float.
+fn written(_ frame: DataFrame) -> String {
+    var text = "\(frame.rowCount) rows of \(frame.schema)\n"
+    for column in frame.columns where column.type == .F64 {
+        text += "\(column.name): \(column.toArray(of: F64.self))\n"
+    }
+
+    return text + frame.table(TableFormat { width: none, rows: 10_000, valueWidth: 1000 })
+}
+
+/// What the query makes, or the error, which is to be the same for any options.
+fn outcome(_ query: LazyFrame, line: Int = #line) -> String {
+    fn made(_ options: QueryOptions) -> String {
+        do {
+            return written(try query.collect(options))
+        } catch {
+            return error.description()
+        }
+    }
+
+    let expected = made(options(1 << 16))
+    for (size, degree) in [(1, 0), (7, 1), (7, 4), (100, 3)] {
+        expect(made(options(size, degree)) == expected, "line \(line): \(size) rows, \(degree) threads")
+    }
+
+    return expected
+}
+
+/// Of 500 rows, with nulls, NaN, and floats whose sum goes by their order.
+fn values() -> DataFrame {
+    let rows = 0..<500
+    return try! DataFrame([
+        Series("k", rows.map { $0 % 11 == 0 ? none : ["a", "b", "ä", ""][$0 * 7 % 4] as String? }),
+        Series("g", rows.map { $0 * 31 % 97 }),
+        Series("n", rows.map { $0 % 13 == 5 ? none as Int? : $0 * 37 % 101 - 50 }),
+        Series("x", rows.map { $0 % 17 == 3 ? none as F64? : $0 == 60 ? F64.nan : F64.converting($0 * 7919 % 1000) * ($0 % 3 == 0 ? 1e15 : 0.1) }),
+        Series("t", rows.map { "\($0 % 23)" }),
+    ])
+}
+
+@test
+fn aggregatesAreThoseOfTheFrame() throws {
+    let frame = try values().withColumns([
+        col("n").cast(to: .Decimal(precision: 20, scale: 2)).renamed("d"),
+        col("k").cast(to: .Categorical).renamed("c"),
+        col("x").cast(to: .F32).renamed("f"),
+        (col("n") > 0).renamed("b"),
+    ])
+    var all: Expr[>..] = [Expr.rowCount]
+    for name in ["k", "n", "x", "d", "c", "f", "b"] {
+        let one = col(name)
+        for (kind, made) in [("min", one.min()), ("max", one.max()), ("count", one.count()), ("unique", one.uniqueCount()), ("first", one.first()), ("last", one.last()), ("list", one.list())] {
+            all.append(made.renamed("\(name) \(kind)"))
+        }
+    }
+
+    for name in ["n", "x", "d", "f"] {
+        let one = col(name)
+        for (kind, made) in [
+            ("sum", one.sum()), ("mean", one.mean()), ("median", one.quantile(0.5)), ("variance", one.variance()), ("deviation", one.standardDeviation(.Population)),
+            ("covariance", one.covariance(with: col("g"))), ("correlation", one.correlation(with: col("g"))),
+        ] {
+            all.append(made.renamed("\(name) \(kind)"))
+        }
+    }
+
+    // Of several aggregates, one of them twice, and beside values.
+    all.append(((col("n").max() - col("n").min()) * 2 + col("n").sum()).renamed("made"))
+    all.append(when(col("n").sum() > 0, then: lit("more"), otherwise: "less").renamed("text"))
+    all.append(structOf([col("n").sum(), Expr.rowCount]).renamed("both"))
+    all.append(lit(3).renamed("three"))
+    // What has to see all rows together.
+    let nested = ((col("x") - col("x").mean()).max()).renamed("far")
+
+    for keys in [[], [col("k")], [col("g")], [col("c"), col("g") % 5], [col("x")], [structOf([col("k"), col("b")]).renamed("s")]] as Expr[>..][>..] {
+        expect(outcome(frame.lazy().grouped(by: keys).aggregated(all)) == written(try frame.grouped(by: keys).aggregated(all)))
+        expect(outcome(frame.lazy().grouped(by: keys).aggregated([nested])) == written(try frame.grouped(by: keys).aggregated([nested])))
+    }
+
+    expect(outcome(frame.lazy().select(all)) == written(try frame.select(all)))
+    expect(outcome(frame.lazy().select([nested])) == written(try frame.select([nested])))
+    expect(outcome(frame.lazy().filter(col("n") > 1000).select(all)) == written(try frame.head(0).select(all)))
+    expect(outcome(frame.lazy().filter(col("n") > 1000).grouped(by: [col("k")]).aggregated(all)) == written(try frame.head(0).grouped(by: [col("k")]).aggregated(all)))
+    // All of a Categorical's chunks have categories of their own.
+    let names = try DataFrame.concatenated([frame.sliced(250..<500), frame.sliced(0..<250)]).lazy().withColumns([col("k").cast(to: .Categorical)])
+    expect(outcome(names.grouped(by: [col("k")]).aggregated([col("n").sum()])) == outcome(names.filter(col("g") >= 0).grouped(by: [col("k")]).aggregated([col("n").sum()])))
+}
+
+@test
+fn sumsPastTheLargestMayComeBack() throws {
+    let most = "9".repeated(38)
+    let frame = try DataFrame([Series("t", [most, most, "-\(most)", "-5"])]).withColumns([col("t").cast(to: .Decimal(precision: 38, scale: 0)).renamed("d")])
+    let sum = try frame.select([col("d").sum().cast(to: .String)])
+    expect(sum.columns[0].toArray(of: String.self) == ["\("9".repeated(37))4"])
+    expect(outcome(frame.lazy().select([col("d").sum().cast(to: .String)])) == written(sum))
+    expect(outcome(frame.lazy().head(2).select([col("d").sum()])) == "col(\"d\").sum(): the sum does not fit Decimal(38, 0)")
+}
+
+@test
+fn joinsAndRowsAreThoseOfTheFrame() throws {
+    let (a, b) = (values(), try values().sliced(100..<160).select([col("k"), col("g"), col("n").renamed("m")]))
+    for kind in [JoinKind.Inner, .Left, .Right, .Full, .Semi, .Anti] {
+        for matchesNulls in [false, true] {
+            let query = a.lazy().filter(col("g") > 3).joined(with: b.lazy(), on: [col("k"), col("g") + 0], kind: kind, matchesNulls: matchesNulls)
+            expect(outcome(query) == written(try a.filter(col("g") > 3).joined(with: b, on: [col("k"), col("g") + 0], kind: kind, matchesNulls: matchesNulls)))
+        }
+    }
+
+    let rows = a.lazy().filter(col("n") > 0)
+    let eager = try a.filter(col("n") > 0)
+    expect(outcome(rows.head(20)) == written(eager.head(20)))
+    expect(outcome(rows.head(0)) == written(eager.head(0)))
+    expect(outcome(rows.head(9999)) == written(eager))
+    expect(outcome(rows.tail(20)) == written(eager.tail(20)))
+    expect(outcome(rows.tail(0)) == written(eager.tail(0)))
+    expect(outcome(rows.sliced(13..<27)) == written(eager.sliced(13..<27)))
+    expect(outcome(rows.sliced(13..<27).withColumns([col("n") + 1]).tail(3)) == written(try eager.sliced(13..<27).withColumns([col("n") + 1]).tail(3)))
+    for kept in [KeptDuplicate.First, .Last, .None] {
+        expect(outcome(rows.unique(by: [col("k"), col("t")], keeping: kept)) == written(try eager.unique(by: [col("k"), col("t")], keeping: kept)))
+        expect(outcome(rows.unique(keeping: kept)) == written(try eager.unique(keeping: kept)))
+    }
+
+    // Each has its columns in another order.
+    let parts = LazyFrame.concatenated([rows, a.lazy().select([col("x"), col("t"), col("n"), col("g"), col("k")]).filter(col("g") < 9), a.lazy().head(0)])
+    expect(outcome(parts.filter(col("n") > 5)) == written(try DataFrame.concatenated([eager, a.filter(col("g") < 9)]).filter(col("n") > 5)))
+}
+
+@test
+fn anErrorIsThatOfTheFirstRowThatHasOne() throws {
+    let texts = (0..<500).map { $0 == 341 ? "x" : $0 == 402 ? "y" : "\($0)" }
+    let frame = try DataFrame([Series("t", texts), Series("n", (0..<500).toArray())])
+    let query = frame.lazy().filter(col("n") >= 10).withColumns([(col("t").cast(to: .I64) + 1).renamed("a"), (lit(1000) - col("n") * 2).cast(to: .U8).renamed("b")])
+    // Rows are counted in what the step was given.
+    let first = outcome(query)
+    expect(first.hasPrefix("col(\"t\").cast(to: I64), row 331: ") || first.contains(", row 0: "), "\(first)")
+    expect(outcome(frame.lazy().filter(col("n") >= 10).select([col("t").cast(to: .I64)])).contains(", row 331: "))
+    expect(outcome(frame.lazy().filter(col("n") >= 10).grouped(by: [col("n") % 2]).aggregated([col("t").cast(to: .I64).sum()])).contains(", row 331: "))
+    // Those that are enough come before it.
+    let cast = frame.lazy().select([col("t").cast(to: .I64)])
+    expect(outcome(cast.head(341)) == written(try frame.head(341).select([col("t").cast(to: .I64)])))
+    expect(outcome(cast.head(342)).contains(", row 341: "))
+    expect(outcome(cast.sliced(300..<341)) == written(try frame.sliced(300..<341).select([col("t").cast(to: .I64)])))
+    // The rows of the second are counted after those of the first.
+    expect(outcome(LazyFrame.concatenated([frame.lazy().head(300), frame.lazy().filter(col("n") > 1)]).select([col("t").cast(to: .I64)])).contains(", row 639: "))
+}
+
+/// A pattern of this program's, which keeps something as it is used.
+final class CountingPattern: Pattern {
+    var searches: Int = 0
+
+    fn firstMatch(in text: Substring, from start: String.Index) -> Range<String.Index>? {
+        searches += 1
+        return "7b".firstMatch(in: text, from: start)
+    }
+
+    fn lastMatch(in text: Substring, before end: String.Index) -> Range<String.Index>? => "7b".lastMatch(in: text, before: end)
+
+    fn matchEnd(in text: Substring, startingAt start: String.Index) -> String.Index? => "7b".matchEnd(in: text, startingAt: start)
+
+    fn matchStart(in text: Substring, endingAt end: String.Index) -> String.Index? => "7b".matchStart(in: text, endingAt: end)
+}
+
+@test
+fn patternsMaySearchForSeveralThreads() throws {
+    let frame = try DataFrame([Series("t", (0..<3000).map { "a\($0)b\($0 * 7)" })])
+    let regex = try Regex(#"a(\d+)b(?<rest>\d+)"#)
+    let query = frame.lazy().select([
+        col("t").captures(of: regex).renamed("captures"), col("t").replacing(regex, with: "$2-$1").renamed("replaced"), col("t").matches(of: regex).renamed("matches"),
+        col("t").contains("7b").renamed("text"), col("t").matchCount(of: CharSet("13")).renamed("set"),
+    ])
+    let expected = written(try query.collect(options(1 << 16)))
+    for size in [1, 100] {
+        expect(written(try query.collect(options(size, 8))) == expected)
+    }
+
+    // One thread at a time has another's.
+    let pattern = CountingPattern()
+    let found = try frame.lazy().select([col("t").contains(pattern)]).collect(options(10, 8))
+    expect(written(found) == written(try frame.select([col("t").contains("7b")])))
+    expect(pattern.searches == 3000)
+}
+
+@test
+fn aFilePastTheLimitIsReadWithinIt() throws {
+    let directory = try Temp.directory()
+    defer {
+        try! directory.remove()
+    }
+
+    let path = "\(directory.path.appending("large.csv"))"
+    var text = "shop,price,note\n"
+    for at in 0..<40_000 {
+        text += "\(["a", "b", "c"][at % 3]),\(at % 1000),this is what note \(at) says\n"
+    }
+
+    try File.write(path, text)
+    // The text is of 1.3 MB, and its values of more.
+    let limit = 600_000
+    expect(text.utf8Count > 2 * limit)
+    let sales = try LazyFrame.scanCsv(path)
+    let queries = [
+        sales.grouped(by: [col("shop")]).aggregated([col("price").sum().renamed("sum"), col("price").max(), col("note").last()]),
+        sales.filter(col("price") > 990).select([col("shop"), col("price") * 2]),
+        sales.select([col("note").length(in: .Bytes).mean()]),
+        sales.unique(by: [col("price")]).tail(7),
+        sales.joined(with: sales.filter(col("price") == 5 & col("shop") == "a").head(1), on: [col("price"), col("shop")]).select([col("note")]),
+    ]
+    for (at, query) in queries.enumerated() {
+        let expected = written(try query.collect())
+        for degree in [1, 4] {
+            expect(written(try query.collect(options(1 << 16, degree, limit: limit))) == expected, "\(at)")
+        }
+    }
+
+    // What is all of it does not fit.
+    for query in [sales, sales.sorted(by: [col("price").ascending()]), sales.grouped(by: [col("note")]).aggregated([Expr.rowCount])] {
+        do {
+            _ = try query.collect(options(1 << 16, 2, limit: limit))
+            expect(false, "it fits")
+        } catch {
+            guard case .MemoryLimitExceeded(let own, let needed) = error else {
+                throw error
+            }
+
+            expect(own == limit && needed > limit)
+            expect(error.description() == "the query needs to hold \(needed) bytes at least, past its limit of 600000")
+        }
+    }
+}
+
+@test
+fn aFrameInMemoryDoesNotCount() throws {
+    let frame = try DataFrame([Series("a", (0..<100_000).toArray())])
+    let sums = try frame.lazy().filter(col("a") % 2 == 0).select([(col("a") + 1).sum()]).collect(options(1 << 16, 2, limit: 200_000))
+    expect(sums.columns[0].toArray(of: Int.self) == [2_500_000_000])
+    expect(try frame.lazy().head(50_000).collect(options(1 << 16, 2, limit: 1_000_000)).rowCount == 50_000)
+}

@@ -21,7 +21,9 @@ struct ScanStep {
         }
     }
 
-    fn run() throws(FrameError) -> DataFrame => try source.read(names ?? source.schema.names, where: condition)
+    /// The frame that it is, but for the columns read; none where rows have to be
+    /// looked at.
+    var frame: DataFrame? => condition == none ? (source as? FrameSource)?.frame : none
 
     fn schema() throws(FrameError) -> Schema {
         guard let names else {

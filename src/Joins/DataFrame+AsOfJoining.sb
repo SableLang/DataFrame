@@ -43,14 +43,19 @@ extension DataFrame {
         suffix: String = "_right"
     ) throws(FrameError) -> DataFrame {
         let own = rightKey ?? key
-        let values = try JoinKeys(self, other, [key], [own]).chunks[0]
+        let values = try JoinKeys(schema, other.schema, [key], [own]).values(of: self, other)[0]
         let isMeasured = direction == .Nearest || within != none
         if isMeasured && !isNumeric(values.type) && !isTime(values.type) || isNested(values.type) {
             throw .UnsupportedOperation(expression: "\(key.node.operandText) - \(own.node.operandText)", types: [values.type, values.type])
         }
 
-        let pairs = try JoinKeys(self, other, keys, rightKeys ?? keys)
-        let (ids, idCount) = keys.isEmpty ? (Int[>..](repeating: 0, count: values.count), 1) : pairs.ids(matchesNulls: false)
+        let pairs = try JoinKeys(schema, other.schema, keys, rightKeys ?? keys)
+        var (ids, idCount) = (Int[>..](repeating: 0, count: values.count), 1)
+        if !keys.isEmpty {
+            let index = KeyIndex(try pairs.values(of: self, other), matchesNulls: false)
+            (ids, idCount) = (index.own, index.count)
+        }
+
         let search = AsOfSearch { values: values, ids: ids, idCount: idCount, leftCount: rowCount }
         let rows = match direction {
             case .Backward => try search.rows(isBackward: true, within: within)

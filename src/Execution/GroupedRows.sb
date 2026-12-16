@@ -1,0 +1,127 @@
+module DataFrame
+
+import Sable.Concurrency
+
+/// The groups of the rows so far, which those of more morsels are added to in their
+/// order.
+struct GroupedRows {
+    private let plan: AggregatePlan
+    private let degree: Int
+    private let budget: MemoryBudget
+
+    // The keys of each group, and what its rows came to.
+    private var keys: ColumnChunk[>..] = []
+    private var count: Int
+    private var aggregates: FoldedAggregate[>..]
+
+    // Morsels not added yet, and how many groups they have. To find the groups of
+    // some among all costs as much as there are of all, so it waits for some times
+    // as many, and where room is short for as many.
+    private var waiting: GroupedMorsel[>..] = []
+    private var waitingGroups: Int = 0
+
+    /// How many bytes it holds of the budget.
+    private(set) var held: Int = 0
+
+    init(_ plan: AggregatePlan, degree: Int, _ budget: MemoryBudget) {
+        self.plan = plan
+        self.degree = degree
+        self.budget = budget
+        count = plan.keys.isEmpty ? 1 : 0
+        aggregates = plan.steps.map { FoldedAggregate($0) }
+    }
+
+    mutating fn add(_ morsels: GroupedMorsel[>..]) throws(FrameError) {
+        for morsel in morsels {
+            // The keys of none still say what types there are.
+            if morsel.rowCount > 0 || (keys.isEmpty && waiting.isEmpty) {
+                waiting.append(morsel)
+                waitingGroups += morsel.groups.count
+                try self.hold(held + morsel.byteCount)
+            }
+        }
+
+        if waitingGroups >= (budget.left == none ? 4 : 1) * count {
+            try self.addWaiting()
+        }
+    }
+
+    private mutating fn addWaiting() throws(FrameError) {
+        let morsels = waiting
+        waiting = []
+        waitingGroups = 0
+        var groups: Int[>..][>..] = []
+        if plan.keys.isEmpty {
+            groups = morsels.map { _ in [0] }
+        } else if !morsels.isEmpty {
+            var chunks: ColumnChunk[>..] = []
+            for at in 0..<plan.keys.count {
+                var parts: ColumnChunk[>..] = keys.isEmpty ? [] : [keys[at]]
+                for morsel in morsels {
+                    parts.append(morsel.keys[at])
+                }
+
+                chunks.append(Column(parts[0].type, ofChecked: parts).whole)
+            }
+
+            // Those there are come first, so they keep their numbers.
+            let all = Grouping.by(chunks)
+            var row = count
+            for morsel in morsels {
+                groups.append(all.ids[row..<(row + morsel.groups.count)].toArray())
+                row += morsel.groups.count
+            }
+
+            if keys.isEmpty || all.count > count {
+                keys = chunks.map { $0.taking(all.firsts) }
+            }
+
+            count = all.count
+        }
+
+        let (before, count) = (aggregates, count)
+        let rows = morsels.enumerated().filter { $0.1.rowCount > 0 }.map { $0.0 }
+        let (kept, places) = (rows.map { morsels[$0] }, rows.map { groups[$0] })
+        aggregates = (0..<before.count).toArray().parallel.withDegree(degree).withGrain(1).map { before[$0].adding(kept, at: $0, places, count: count) }
+        try self.hold(aggregates.reduce(keys.reduce(0) { $0 + $1.byteCount }) { $0 + $1.byteCount })
+    }
+
+    private mutating fn hold(_ bytes: Int) throws(FrameError) {
+        budget.release(held)
+        held = bytes
+        try budget.hold(bytes)
+    }
+
+    /// A row of each group: its keys, then the results.
+    mutating fn finish() throws(FrameError) -> DataFrame {
+        try self.addWaiting()
+        let (done, count, plan) = (aggregates, count, plan)
+        let made = (0..<done.count).toArray().parallel.withDegree(degree).withGrain(1).map { at in
+            var outcome = MorselOutcome<ColumnChunk>()
+            do {
+                outcome.value = try done[at].finish(count: count)
+            } catch {
+                outcome.error = .EvaluationFailed(expression: plan.steps[at].source.text, row: error.row, reason: error.reason)
+            }
+
+            return outcome
+        }
+
+        var columns: Series[>..] = []
+        for (at, outcome) in made.enumerated() {
+            guard let chunk = outcome.value else {
+                throw plan.named(outcome.error!)
+            }
+
+            columns.append(Series("\(at)", Column(chunk)))
+        }
+
+        var all: Series[>..] = []
+        for (at, key) in keys.enumerated() {
+            all.append(Series(plan.keys[at].node.resultName, Column(key)))
+        }
+
+        all.append(contentsOf: try plan.finished(columns, count: count))
+        return try DataFrame(all)
+    }
+}

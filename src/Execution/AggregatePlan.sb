@@ -1,0 +1,142 @@
+module DataFrame
+
+/// Aggregates of groups of rows, or of all, that are worked out some rows at a time.
+struct AggregatePlan {
+    let keys: Expr[>..]
+    let steps: AggregateStep[>..]
+
+    /// The names and values of the results, whose columns are the steps'.
+    let results: (String, BoundExpr)[>..]
+
+    /// Expressions that the steps have in common.
+    let shared: BoundExpr[>..]
+
+    /// Whether a result is a group's, which an error then names.
+    let isGrouped: Bool
+
+    /// None where the expressions must see all rows together: where an aggregate is
+    /// of another, or of what is worked out from several rows.
+    static fn of(_ keys: Expr[>..]?, _ expressions: Expr[>..], _ schema: Schema, sharing shared: BoundExpr[>..]) throws(FrameError) -> AggregatePlan? {
+        for key in keys ?? [] {
+            if !key.node.isRowwise {
+                return none
+            }
+        }
+
+        let binder = ExprBinder(schema, isGrouped: keys != none)
+        var steps: AggregateStep[>..] = []
+        var results: (String, BoundExpr)[>..] = []
+        for expression in expressions {
+            let bound = try binder.bind(expression.node)
+            if bound.shape == .Rows {
+                return none
+            }
+
+            guard let made = ofSteps(bound, &steps) else {
+                return none
+            }
+
+            results.append((expression.node.resultName, made))
+        }
+
+        if keys == none && steps.isEmpty {
+            return none
+        }
+
+        return AggregatePlan { keys: keys ?? [], steps: steps, results: results, shared: shared, isGrouped: keys != none }
+    }
+
+    /// What the rows of a morsel come to.
+    fn morsel(_ frame: DataFrame) throws(FrameError) -> GroupedMorsel {
+        let values = keys.isEmpty ? [] : try frame.evaluated(keys, rowCount: frame.rowCount).columns.map { $0.column.whole }
+        let groups = keys.isEmpty ? .whole : Grouping.by(values)
+        let evaluator = ExprEvaluator(frame, sharing: shared)
+        var parts: AggregatePart[>..] = []
+        for step in steps {
+            parts.append(try step.part(evaluator, groups))
+        }
+
+        return GroupedMorsel { rowCount: frame.rowCount, keys: values.map { $0.taking(groups.firsts) }, groups: groups, parts: parts }
+    }
+
+    /// The results, given the steps' columns, for so many groups.
+    fn finished(_ columns: Series[>..], count: Int) throws(FrameError) -> Series[>..] {
+        let evaluator = ExprEvaluator(columns, rowCount: count, .whole, isPartitioned: false)
+        var made: Series[>..] = []
+        for (name, bound) in results {
+            do {
+                let column = try evaluator.evaluate(bound)
+                made.append(Series(name, bound.isConstant ? column.repeated(count) : column))
+            } catch {
+                throw self.named(error)
+            }
+        }
+
+        return made
+    }
+
+    /// An error of a result.
+    fn named(_ error: FrameError) -> FrameError {
+        if !isGrouped, case .EvaluationFailed(let expression, _, let reason) = error {
+            return .EvaluationFailed(expression: expression, row: none, reason: reason)
+        }
+
+        return error
+    }
+}
+
+/// The expression with a column in the place of each aggregate, which is added to
+/// the steps unless it is there; none where that cannot be.
+private fn ofSteps(_ bound: BoundExpr, _ steps: inout AggregateStep[>..]) -> BoundExpr? {
+    fn all(_ parts: BoundExpr[>..]) -> BoundExpr[>..]? {
+        var made: BoundExpr[>..] = []
+        for part in parts {
+            guard let one = ofSteps(part, &steps) else {
+                return none
+            }
+
+            made.append(one)
+        }
+
+        return made
+    }
+
+    fn of(_ step: AggregateStep) -> BoundExpr {
+        let at = steps.firstIndex(where: { $0.isSame(as: step) }) ?? steps.count
+        if at == steps.count {
+            steps.append(step)
+        }
+
+        return BoundExpr { node: .Column(index: at), type: bound.type, source: bound.source, shape: .Rows }
+    }
+
+    match bound.node {
+        case .RowCount => {
+            return of(AggregateStep { aggregation: none, operand: none, type: bound.type, source: bound.source })
+        }
+        case .Aggregate(let aggregation, let operand) => {
+            return operand.isRowwise ? of(AggregateStep { aggregation: aggregation, operand: operand, type: bound.type, source: bound.source }) : none
+        }
+        case .Moving(_, _, _) | .Windowed(_, _) | .Over(_, _, _, _) | .Column(_) => return none
+        default                                                                  => { }
+    }
+
+    guard let parts = all(bound.parts) else {
+        return none
+    }
+
+    let node: BoundNode = match bound.node {
+        case .Unary(let operation, _)              => .Unary(operation, parts[0])
+        case .Binary(let operation, _, _)          => .Binary(operation, parts[0], parts[1])
+        case .Conditional(_, _, _)                 => .Conditional(condition: parts[0], value: parts[1], other: parts[2])
+        case .Cast(_, let orNull)                  => .Cast(parts[0], orNull: orNull)
+        case .Nested(let operation, _)             => .Nested(operation, parts[0])
+        case .Temporal(let operation, _, let zone) => .Temporal(operation, parts[0], zone)
+        case .Text(let operation, _)               => .Text(operation, parts[0])
+        case .Structure(_, let isWhole)            => .Structure(parts, isWhole: isWhole)
+        default                                    => bound.node
+    }
+
+    let shape = parts.contains(where: { $0.shape == .Rows }) ? ExprShape.Rows : .Constant
+    return BoundExpr { node: node, type: bound.type, source: bound.source, shape: shape }
+}

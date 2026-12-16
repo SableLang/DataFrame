@@ -1,0 +1,11 @@
+module DataFrame
+
+/// A source of a pipeline, and the places of the steps that its rows go through
+/// among all of the pipeline.
+struct PipelineSegment {
+    var reader: any MorselReader
+    var steps: Int[>..] = []
+
+    /// How many rows there were before.
+    var row: Int = 0
+}

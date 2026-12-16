@@ -1,0 +1,52 @@
+module DataFrame
+
+import Sable.Concurrency
+import Sable.Globalization
+import Sable.Text
+
+/// What a text is searched for, so that several threads may do it at once.
+union SearchedPattern {
+    Nothing
+    Text(String)
+    Character(Char)
+    Characters(CharSet)
+    Collated(CollationPattern)
+
+    /// What a `Regex` is made of: it keeps what it found out about itself, so each
+    /// thread needs its own.
+    Expression(String, RegexOptions, stepLimit: Int?)
+
+    /// Another program's, of which nothing is known: one thread at a time.
+    Other(Mutex<any Pattern>)
+
+    init(_ pattern: (any Pattern)?) {
+        guard let pattern else {
+            self = .Nothing
+            return
+        }
+
+        self = match pattern {
+            case let text as String               => .Text(text)
+            case let text as Substring            => .Text(text.toString())
+            case let character as Char            => .Character(character)
+            case let characters as CharSet        => .Characters(characters)
+            case let collated as CollationPattern => .Collated(collated)
+            case let regex as Regex               => .Expression(regex.pattern, regex.options, stepLimit: regex.stepLimit)
+            default                               => .Other(Mutex(pattern))
+        }
+    }
+
+    /// What the body gives for the pattern, which is the caller's alone until it is
+    /// done.
+    fn with<R, E: Error>(_ body: ((any Pattern)?) throws(E) -> R) throws(E) -> R {
+        return match self {
+            case .Nothing                                         => try body(none)
+            case .Text(let text)                                  => try body(text)
+            case .Character(let character)                        => try body(character)
+            case .Characters(let characters)                      => try body(characters)
+            case .Collated(let collated)                          => try body(collated)
+            case .Expression(let pattern, let options, let limit) => try body(try! Regex(pattern, options: options, stepLimit: limit))
+            case .Other(let lock)                                 => try lock.withLock { (pattern) throws(E) in try body(pattern) }
+        }
+    }
+}

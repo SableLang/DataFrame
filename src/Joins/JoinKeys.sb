@@ -1,29 +1,34 @@
 module DataFrame
 
-/// The keys of both sides of a join, worked out and brought to one type for
-/// each pair, so that equal ones are stored alike.
+/// The keys of both sides of a join, each pair brought to one type, so that equal
+/// ones are stored alike.
 struct JoinKeys {
-    /// The values of each pair: the left's rows, then the right's.
-    let chunks: ColumnChunk[>..]
+    private let left: BoundExpr[>..]
+    private let right: BoundExpr[>..]
+
+    /// What each pair is compared as.
+    let types: DataType[>..]
 
     /// The columns each pair is of; none where either is worked out.
     let columns: (Int, Int)?[>..]
 
-    init(_ left: DataFrame, _ right: DataFrame, _ leftKeys: Expr[:], _ rightKeys: Expr[:]) throws(FrameError) {
+    init(_ leftSchema: Schema, _ rightSchema: Schema, _ leftKeys: Expr[:], _ rightKeys: Expr[:]) throws(FrameError) {
         precondition(leftKeys.count == rightKeys.count, "\(leftKeys.count) keys of the left for \(rightKeys.count) of the right")
-        var chunks: ColumnChunk[>..] = []
+        var left: BoundExpr[>..] = []
+        var right: BoundExpr[>..] = []
+        var types: DataType[>..] = []
         var columns: (Int, Int)?[>..] = []
         for at in 0..<leftKeys.count {
             let (first, second) = (leftKeys[at].node, rightKeys[at].node)
-            let a = try ExprBinder(left.schema).bind(first)
-            let b = try ExprBinder(right.schema).bind(second)
+            let a = try ExprBinder(leftSchema).bind(first)
+            let b = try ExprBinder(rightSchema).bind(second)
             guard let type = keyType(a.type, b.type) else {
                 throw .UnsupportedOperation(expression: "\(first.operandText) == \(second.operandText)", types: [a.type, b.type])
             }
 
-            var parts = try values(of: a, as: type, left).chunks
-            parts.append(contentsOf: try values(of: b, as: type, right).chunks)
-            chunks.append(Column(type, ofChecked: parts).whole)
+            left.append(a)
+            right.append(b)
+            types.append(type)
             if case .Column(let i) = a.node, case .Column(let j) = b.node {
                 columns.append((i, j))
             } else {
@@ -31,34 +36,31 @@ struct JoinKeys {
             }
         }
 
-        self.chunks = chunks
+        self.left = left
+        self.right = right
+        self.types = types
         self.columns = columns
     }
 
-    /// A number for each row, the left's and then the right's, the same for
-    /// rows equal in every key; -1 for one that matches nothing, as a null
-    /// does not unless told to. And how many numbers there are.
-    fn ids(matchesNulls: Bool) -> (Int[>..], Int) {
-        let groups = Grouping.by(chunks)
-        var ids = groups.ids
-        if !matchesNulls {
-            for chunk in chunks {
-                if chunk.validity != none {
-                    for row in 0..<ids.count {
-                        if chunk.isNull(at: row) {
-                            ids[row] = -1
-                        }
-                    }
-                }
-            }
+    /// The values of each key for the rows of one side.
+    fn values(of frame: DataFrame, isLeft: Bool) throws(FrameError) -> ColumnChunk[>..] {
+        var chunks: ColumnChunk[>..] = []
+        for (at, bound) in (isLeft ? left : right).enumerated() {
+            chunks.append(try valuesOfKey(bound, as: types[at], frame).whole)
         }
 
-        return (ids, groups.count)
+        return chunks
+    }
+
+    /// Those of the left's rows, then those of the right's.
+    fn values(of left: DataFrame, _ right: DataFrame) throws(FrameError) -> ColumnChunk[>..] {
+        let (first, second) = (try self.values(of: left, isLeft: true), try self.values(of: right, isLeft: false))
+        return (0..<types.count).map { Column(types[$0], ofChecked: [first[$0], second[$0]]).whole }
     }
 }
 
 /// The expression's value, of the type, for each row of the frame.
-private fn values(of bound: BoundExpr, as type: DataType, _ frame: DataFrame) throws(FrameError) -> Column {
+private fn valuesOfKey(_ bound: BoundExpr, as type: DataType, _ frame: DataFrame) throws(FrameError) -> Column {
     var own = type
     if case .Datetime(let unit, _) = type, case .Datetime(_, let zone) = bound.type {
         own = .Datetime(unit: unit, zone: zone)

@@ -50,5 +50,16 @@ final class PlanNode {
         }
     }
 
+    /// Whether the result is known to have columns, before anything has run.
+    var hasColumns: Bool {
+        get {
+            guard let schema = try? self.schema() else {
+                return false
+            }
+
+            return schema != none && schema!.count > 0
+        }
+    }
+
     fn with(_ inputs: PlanNode[>..]) -> PlanNode => PlanNode(operation, inputs)
 }

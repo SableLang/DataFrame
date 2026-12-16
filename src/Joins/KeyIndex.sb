@@ -1,0 +1,80 @@
+module DataFrame
+
+/// A number for each row of some keys, the same for rows equal in every one, by
+/// which the rows of other chunks of those types are found.
+struct KeyIndex {
+    private let columns: (any ValueIndex)[>..]
+
+    // For each key after the first: the numbers so far with that key's, as one
+    // number, and what number they make together.
+    private let pairs: Dictionary<Int, Int>[>..]
+    private let matchesNulls: Bool
+
+    /// How many numbers there are.
+    let count: Int
+
+    /// Of the rows it was made of: -1 for one that matches nothing, as a null does
+    /// not unless told to.
+    let own: Int[>..]
+
+    init(_ chunks: ColumnChunk[:], matchesNulls: Bool) {
+        var columns: (any ValueIndex)[>..] = []
+        var pairs: Dictionary<Int, Int>[>..] = []
+        var (ids, count) = ([] as Int[>..], 0)
+        for (at, chunk) in chunks.enumerated() {
+            let (index, found) = valueIndex(of: chunk)
+            let next = withNulls(found, chunk, index.count, matchesNulls)
+            columns.append(index)
+            if at == 0 {
+                (ids, count) = (next, index.count + 1)
+                continue
+            }
+
+            var known: Dictionary<Int, Int> = [:]
+            for row in 0..<ids.count {
+                ids[row] = ids[row] < 0 || next[row] < 0 ? -1 : known.orInsert(ids[row] * (index.count + 1) + next[row], known.count)
+            }
+
+            count = known.count
+            pairs.append(known)
+        }
+
+        self.columns = columns
+        self.pairs = pairs
+        self.matchesNulls = matchesNulls
+        self.count = count
+        own = ids
+    }
+
+    /// The numbers of the rows of other chunks; -1 for one that no row it was made
+    /// of is equal to.
+    fn ids(of chunks: ColumnChunk[:]) -> Int[>..] {
+        var ids = withNulls(columns[0].ids(of: chunks[0]), chunks[0], columns[0].count, matchesNulls)
+        for at in 1..<larger(columns.count, 1) {
+            let size = columns[at].count
+            let next = withNulls(columns[at].ids(of: chunks[at]), chunks[at], size, matchesNulls)
+            let known = pairs[at - 1]
+            for row in 0..<ids.count {
+                ids[row] = ids[row] < 0 || next[row] < 0 ? -1 : known[ids[row] * (size + 1) + next[row]] ?? -1
+            }
+        }
+
+        return ids
+    }
+}
+
+/// The ids, with one past the last of the values' for nulls if they match.
+private fn withNulls(_ ids: Int[>..], _ chunk: ColumnChunk, _ count: Int, _ matchesNulls: Bool) -> Int[>..] {
+    if !matchesNulls || chunk.validity == none {
+        return ids
+    }
+
+    var all = ids
+    for row in 0..<all.count {
+        if chunk.isNull(at: row) {
+            all[row] = count
+        }
+    }
+
+    return all
+}

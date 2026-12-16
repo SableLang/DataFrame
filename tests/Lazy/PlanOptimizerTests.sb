@@ -522,9 +522,9 @@ struct QueryMaker {
     }
 }
 
-fn outcome(_ query: LazyFrame, optimized: Bool) -> String {
+fn outcome(_ query: LazyFrame, optimized: Bool, _ options: QueryOptions = QueryOptions()) -> String {
     do {
-        let frame = try query.collect(optimized: optimized)
+        let frame = try query.collect(options, optimized: optimized)
         var text = "\(frame.rowCount) \(frame.schema)\n"
         for column in frame.columns where column.type == .F64 {
             text += "\(column.toArray(of: F64.self))\n"
@@ -532,7 +532,7 @@ fn outcome(_ query: LazyFrame, optimized: Bool) -> String {
 
         return text + frame.table(TableFormat { width: none, rows: 1000 })
     } catch {
-        return "error"
+        return "error: \(error.description())"
     }
 }
 
@@ -542,7 +542,17 @@ fn queriesMakeTheSameFrame() {
         var maker = QueryMaker { random: SeededRandomNumberGenerator(seed: U64(seed)) }
         for _ in 0..<5 {
             let query = maker.query(0, steps: 6)
-            expect(outcome(query, optimized: true) == outcome(query, optimized: false), "\(try! query.explain(optimized: false))\n\(try! query.explain())")
+            let (made, written) = (outcome(query, optimized: true), outcome(query, optimized: false))
+            let isFailed = made.hasPrefix("error") && written.hasPrefix("error")
+            expect(made == written || isFailed, "\(try! query.explain(optimized: false))\n\(try! query.explain())")
+            // An error is the same one too, however the rows are divided.
+            for (size, degree) in [(1, 1), (2, 3), (5, 0)] {
+                var options = QueryOptions()
+                options.morselSize = size
+                options.degree = degree
+                expect(outcome(query, optimized: true, options) == made, "\(size) rows, \(degree) threads:\n\(try! query.explain())")
+                expect(outcome(query, optimized: false, options) == written, "\(size) rows, \(degree) threads:\n\(try! query.explain(optimized: false))")
+            }
         }
     }
 }

@@ -48,11 +48,24 @@ union PlanOperation {
         }
     }
 
+    /// Whether it makes a frame of its inputs' columns as they are, so that it costs
+    /// nothing.
+    var isLight: Bool {
+        get {
+            return match self {
+                case .Select(let expressions)            => !expressions.isEmpty && expressions.allSatisfy { $0.node.column != none }
+                case .Rename(_)                          => true
+                case .Concatenate(.Vertical, let isWide) => !isWide
+                default                                  => false
+            }
+        }
+    }
+
     /// The frame that the eager operation makes of the inputs', where the
     /// expressions given are worked out once.
     fn run(_ frames: DataFrame[>..], sharing shared: BoundExpr[>..] = []) throws(FrameError) -> DataFrame {
         return match self {
-            case .Scan(let step)                       => try step.run()
+            case .Scan(_)                              => preconditionFailure("a scan is read by PlanRunner")
             case .Select(let expressions)              => try frames[0].evaluated(expressions, rowCount: none, sharing: shared)
             case .WithColumns(let expressions)         => try frames[0].withColumns(expressions, sharing: shared)
             case .Rename(let names)                    => try frames[0].renamed(names)

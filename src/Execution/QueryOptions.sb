@@ -1,0 +1,43 @@
+module DataFrame
+
+/// How a lazy query is run, by `LazyFrame.collect`. None of it changes the frame
+/// that comes out.
+///
+/// ```sable
+/// var options = QueryOptions()
+/// options.degree = 2
+/// options.memoryLimit = 64 << 20
+/// let frame = try! DataFrame([Series("a", [1, 2, 3])])
+/// assert(try! frame.lazy().select([col("a").sum()]).collect(options).columns[0].toArray(of: Int.self) == [6])
+/// ```
+public struct QueryOptions {
+    /// How many threads run the query at most; 0 for as many as there are workers.
+    public var degree: Int = 0
+
+    /// How many rows of a frame a thread takes at a time, at most. Those of a file
+    /// go by bytes instead: `CsvOptions.pieceSize`.
+    public var morselSize: Int = 1 << 16
+
+    /// How many bytes the values that the query holds may take; none for no limit.
+    /// What is in memory before it, a frame that it starts from, does not count.
+    ///
+    /// With one, less is read at a time, and a query that must hold more throws
+    /// `FrameError.MemoryLimitExceeded`: nothing is written to disk to make room.
+    /// The result must fit too, as must all rows of a step that is not done some
+    /// rows at a time (`LazyFrame.collect` says which are).
+    ///
+    /// It is of the columns, not of the whole process: what a step needs while
+    /// it runs, and what the program itself holds, comes on top. Whether a limit
+    /// near what a query needs is enough may depend on `degree` and `morselSize`.
+    public var memoryLimit: Int? = none
+
+    /// The defaults: every worker, and no limit.
+    public init() { }
+
+    /// How many threads there are to run it.
+    var threads: Int => degree == 0 ? Platform.processorCount : degree
+
+    /// How many bytes each thread may make at a time, so that what they all do stays
+    /// within half the limit; none for no limit.
+    var bytesAtOnce: Int? => memoryLimit.map { larger($0 / (4 * threads), 1) }
+}

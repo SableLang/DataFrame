@@ -7,6 +7,9 @@ extension LazyFrame {
     /// that it uses are made, and only the rows where the conditions on them hold
     /// are kept. As `DataFrame.readCsv` otherwise.
     ///
+    /// The file is read in pieces, so it may be larger than memory where the query
+    /// does not need all of its rows at once: `collect` says which steps do.
+    ///
     /// The header, and the rows that types are inferred from, are read at once, so
     /// that this throws what reading them does. The file must not change until
     /// the query has run.

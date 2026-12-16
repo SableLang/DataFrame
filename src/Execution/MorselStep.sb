@@ -1,0 +1,68 @@
+module DataFrame
+
+import Sable.Concurrency
+
+/// What is done to each morsel by itself: a step of a query that gives the same for
+/// some of the rows as it does for them among all.
+union MorselStep {
+    /// The columns, or all, of the rows where the condition holds, which may be of
+    /// others.
+    Keep(String[>..]?, where: Expr)
+    Select(Expr[>..], sharing: BoundExpr[>..])
+    WithColumns(Expr[>..], sharing: BoundExpr[>..])
+    Rename(Dictionary<String, String>)
+    DropNulls(in: Expr[>..]?)
+    Explode(String[>..])
+    Join(JoinTable)
+    CrossJoin(DataFrame, suffix: String)
+
+    /// The columns in this order.
+    Arrange(String[>..])
+
+    fn run(_ frame: DataFrame) throws(FrameError) -> DataFrame {
+        return match self {
+            case .Keep(let names, let condition) => {
+                let rows = try frame.rows(where: condition)
+                return try frame.only(names ?? frame.schema.names).taking(ascending: rows)
+            }
+            case .Select(let expressions, let shared)      => try frame.evaluated(expressions, rowCount: none, sharing: shared)
+            case .WithColumns(let expressions, let shared) => try frame.withColumns(expressions, sharing: shared)
+            case .Rename(let names)                        => try frame.renamed(names)
+            case .DropNulls(let expressions)               => try frame.droppingNulls(in: expressions.map { $0 as Expr[:] })
+            case .Explode(let names)                       => try frame.exploded(names)
+            case .Join(let table)                          => try table.joined(with: frame)
+            case .CrossJoin(let other, let suffix)         => try frame.crossJoined(with: other, suffix: suffix)
+            case .Arrange(let names)                       => try frame.only(names)
+        }
+    }
+}
+
+extension DataFrame {
+    /// The columns of the names, in their order.
+    fn only(_ names: String[>..]) throws(FrameError) -> DataFrame {
+        return names == schema.names ? self : try DataFrame(try names.map { name throws(FrameError) in try self.column(name) })
+    }
+
+    /// The frames, of the same columns, one after another. Chunks of few rows are
+    /// made one.
+    static fn stacked(_ frames: DataFrame[>..], _ degree: Int) -> DataFrame {
+        if frames.count == 1 {
+            return frames[0]
+        }
+
+        let made = (0..<frames[0].columnCount).toArray().parallel.withDegree(degree).withGrain(1).map { at in
+            var chunks: ColumnChunk[>..] = []
+            for index in 0..<frames.count {
+                chunks.append(contentsOf: frames[index].columns[at].column.chunks)
+            }
+
+            let column = Column(frames[0].columns[at].type, ofChecked: chunks)
+            let isSplintered = column.chunks.count > 1 && column.count / column.chunks.count < splinter
+            return Series(frames[0].columns[at].name, isSplintered ? column.rechunked() : column)
+        }
+
+        return DataFrame(made, schema: frames[0].schema, rowCount: frames.reduce(0) { $0 + $1.rowCount })
+    }
+}
+
+private let splinter: Int = 1 << 13

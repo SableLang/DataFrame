@@ -1,0 +1,134 @@
+module DataFrame
+
+import Sable.Concurrency
+
+/// Steps of a query that are run together, a morsel of rows at a time, so that no
+/// more than a few are there at once: several threads take a morsel each through all
+/// of the steps, and what comes out is taken in the order of the rows.
+struct Pipeline {
+    private var segments: PipelineSegment[>..]
+    private var steps: MorselStep[>..] = []
+
+    /// How many bytes it holds of the budget until it has run.
+    var held: Int = 0
+
+    init(_ reader: any MorselReader) {
+        segments = [PipelineSegment { reader: reader }]
+    }
+
+    /// The rows of one after those of another.
+    init(_ pipelines: Pipeline[>..]) {
+        segments = []
+        for pipeline in pipelines {
+            for segment in pipeline.segments {
+                segments.append(PipelineSegment { reader: segment.reader, steps: segment.steps.map { $0 + steps.count } })
+            }
+
+            steps.append(contentsOf: pipeline.steps)
+            held += pipeline.held
+        }
+    }
+
+    /// With a step more.
+    fn then(_ step: MorselStep) -> Pipeline {
+        var made = self
+        made.steps.append(step)
+        for at in 0..<made.segments.count {
+            made.segments[at].steps.append(steps.count)
+        }
+
+        return made
+    }
+
+    /// Has threads make something of each morsel's rows after the steps, and `take`
+    /// have it, some morsels at a time, until it says that it has enough.
+    ///
+    /// What fails past what is enough does not matter. A row in an error is counted
+    /// among all that the stage was given.
+    mutating fn run<T: Sendable>(
+        _ options: QueryOptions,
+        _ budget: MemoryBudget,
+        mayStopEarly: Bool = false,
+        bytes: (T) -> Int,
+        _ finish: @Sendable (DataFrame) throws(FrameError) -> T,
+        _ take: (T[>..]) throws(FrameError) -> Bool
+    ) throws(FrameError) {
+        // The rows that each step, and then the last stage, was given.
+        var given = Int[>..](repeating: 0, count: steps.count + 1)
+        let most = options.threads * morselsPerThread
+        var wanted = mayStopEarly ? 1 : most
+        while true {
+            let batch = self.next(wanted, budget)
+            if batch.isEmpty {
+                return
+            }
+
+            wanted = smaller(wanted * 2, most)
+            let outcomes = batch.parallel.withDegree(options.degree).withGrain(1).map { $0.run(limit: none, finish) }
+            var values: T[>..] = []
+            for (at, outcome) in outcomes.enumerated() {
+                if let value = outcome.value {
+                    values.append(value)
+                    self.count(outcome.rows, batch[at].segment, &given)
+                    continue
+                }
+
+                let (before, failed) = batch[at].failure(finish)
+                if let value = before?.value {
+                    values.append(value)
+                }
+
+                if !values.isEmpty && !(try take(values)) {
+                    return
+                }
+
+                let stage = failed.rows.count - 2
+                let segment = segments[batch[at].segment]
+                throw failed.error!.moved(by: stage < 0 ? segment.row : stage == segment.steps.count ? given[steps.count] : given[segment.steps[stage]])
+            }
+
+            try budget.check(values.reduce(0) { $0 + bytes($1) })
+            if !(try take(values)) {
+                return
+            }
+        }
+    }
+
+    /// As many morsels as there is room for, but one at least; none at the end.
+    private mutating fn next(_ count: Int, _ budget: MemoryBudget) -> PipelineMorsel[>..] {
+        var batch: PipelineMorsel[>..] = []
+        var room = budget.left.map { $0 / 2 } ?? .max
+        for at in 0..<segments.count {
+            let size = larger(segments[at].reader.morselBytes, 1)
+            let share = smaller(count - batch.count, batch.isEmpty ? larger(room / size, 1) : room / size)
+            if share <= 0 {
+                break
+            }
+
+            let steps = segments[at].steps.map { self.steps[$0] }
+            let morsels = segments[at].reader.next(share)
+            for morsel in morsels {
+                batch.append(PipelineMorsel { segment: at, morsel: morsel, steps: steps })
+            }
+
+            room -= morsels.count * size
+            if morsels.count == share {
+                break
+            }
+        }
+
+        return batch
+    }
+
+    private mutating fn count(_ rows: Int[>..], _ segment: Int, _ given: inout Int[>..]) {
+        segments[segment].row += rows[0]
+        for (at, step) in segments[segment].steps.enumerated() {
+            given[step] += rows[at + 1]
+        }
+
+        given[steps.count] += rows[rows.count - 1]
+    }
+}
+
+/// A few, so that one that takes longer does not keep the others waiting.
+private let morselsPerThread: Int = 4

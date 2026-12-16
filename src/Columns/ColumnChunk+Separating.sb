@@ -1,0 +1,34 @@
+module DataFrame
+
+// Values that a thread has to itself.
+
+extension ColumnChunk {
+    /// The same with its texts and bytes copied, at any depth. Each that is read is
+    /// counted as another that holds the buffer, and threads that share one wait for
+    /// each other to count: that costs far more than the copy.
+    var separated: ColumnChunk {
+        get {
+            if type == .Categorical {
+                // Where there are more than values, few are read.
+                return children[0].count > count ? self : self.with(data, offsets, [children[0].separated])
+            }
+
+            match type.physical {
+                case .Binary => {
+                    let (start, end) = (offsets[0], offsets[count])
+                    return self.with(data[Int(start)..<Int(end)].toArray(), offsets.map { $0 - start }, children)
+                }
+                case .List => {
+                    let (start, end) = (offsets[0], offsets[count])
+                    return self.with(data, offsets.map { $0 - start }, [children[0].sliced(Int(start)..<Int(end)).separated])
+                }
+                case .Struct => return self.with(data, offsets, children.map { $0.separated })
+                default      => return self
+            }
+        }
+    }
+
+    private fn with(_ data: U8[:], _ offsets: I64[:], _ children: ColumnChunk[:]) -> ColumnChunk {
+        return ColumnChunk(type: type, count: count, validity: validity, data: data, bits: bits, offsets: offsets, children: children)
+    }
+}

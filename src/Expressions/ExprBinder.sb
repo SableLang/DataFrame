@@ -98,7 +98,7 @@ struct ExprBinder {
                     throw .UnsupportedOperation(expression: node.text, types: [operand.type])
                 }
 
-                return BoundExpr { node: .Text(operation, operand), type: operation.function.type, source: node, shape: operand.shape }
+                return BoundExpr { node: .Text(operation, operand), type: operation.type, source: node, shape: operand.shape }
             }
             case .Structure(let nodes) => {
                 var operands: BoundExpr[>..] = []

@@ -219,14 +219,40 @@ fn order(_ a: I128, _ b: I128, _ factors: (I128, I128)) -> Int {
 }
 
 fn comparedBytes(_ operation: BinaryOperation, _ group: ChunkGroup) -> ColumnChunk {
-    let (left, right) = (group.chunks[0], group.chunks[1])
+    // The bytes where they lie, not a slice for each row: to make one is to count who
+    // holds them, which threads whose counts are near each other in memory wait for.
+    let (left, starts) = (group.chunks[0].data, group.chunks[0].offsets)
+    let (right, others) = (group.chunks[1].data, group.chunks[1].offsets)
     let (first, second) = (group.steps[0], group.steps[1])
-    let bits = compared(operation, group.count, { U8[:].load(from: left, at: $0 * first) == U8[:].load(from: right, at: $0 * second) }) {
-        let a = U8[:].load(from: left, at: $0 * first)
-        let b = U8[:].load(from: right, at: $0 * second)
-        return $1 ? precedes(b, a) : precedes(a, b)
+    fn isEqual(_ row: Int) -> Bool {
+        let (a, b) = (Int(starts[row * first]), Int(others[row * second]))
+        let count = Int(starts[row * first + 1]) - a
+        if count != Int(others[row * second + 1]) - b {
+            return false
+        }
+
+        for at in 0..<count {
+            if left[a + at] != right[b + at] {
+                return false
+            }
+        }
+
+        return true
     }
 
+    fn isLess(_ row: Int, _ isTurned: Bool) -> Bool {
+        let (a, b) = (Int(starts[row * first]), Int(others[row * second]))
+        let (countA, countB) = (Int(starts[row * first + 1]) - a, Int(others[row * second + 1]) - b)
+        for at in 0..<smaller(countA, countB) {
+            if left[a + at] != right[b + at] {
+                return (left[a + at] < right[b + at]) != isTurned
+            }
+        }
+
+        return isTurned ? countB < countA : countA < countB
+    }
+
+    let bits = compared(operation, group.count, { isEqual($0) }) { isLess($0, $1) }
     return bools(bits, group.validity())
 }
 

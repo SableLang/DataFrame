@@ -1,0 +1,28 @@
+module DataFrame
+
+/// What an aggregate comes to for the groups of one morsel: as much of it as can be
+/// worked out without what is before.
+union AggregatePart {
+    /// How many rows, or values, each group has.
+    Counts(I64[>..])
+
+    /// The exact sums, and how many values they are of.
+    Integers(WideSums, I64[>..])
+
+    /// A value of each group's.
+    Picked(ColumnChunk)
+
+    /// The values of all rows: the result goes by their order, or needs them all.
+    Rows(ColumnChunk)
+
+    var byteCount: Int {
+        get {
+            return match self {
+                case .Counts(let counts)      => counts.count * 8
+                case .Integers(_, let counts) => counts.count * 32
+                case .Picked(let chunk)       => chunk.byteCount
+                case .Rows(let chunk)         => chunk.byteCount
+            }
+        }
+    }
+}

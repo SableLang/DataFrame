@@ -1,0 +1,199 @@
+module DataFrame
+
+import Sable.Math
+
+/// An aggregate of the rows so far, which more are added to in their order.
+struct FoldedAggregate {
+    private let step: AggregateStep
+    private var state: AggregateState
+
+    init(_ step: AggregateStep) {
+        self.step = step
+        state = match step.aggregation {
+            case none | .Some(.Count) => .Counts([])
+            case .Some(.Sum) | .Some(.Mean) =>
+                step.needsRows ? .Floats(FloatSums(count: 0), []) : .Integers(WideSums(count: 0), [])
+            case .Some(.Variance(_)) | .Some(.StandardDeviation(_))       => .Spreads([])
+            case .Some(.Covariance(_)) | .Some(.Correlation)              => .Pairs([])
+            case .Some(.List) | .Some(.Quantile(_)) | .Some(.UniqueCount) => .Rows([], [], compacted: 0)
+            default                                                       => .Picked(none)
+        }
+    }
+
+    /// Adds what the aggregate at the place came to in each morsel, whose groups are
+    /// those given of all.
+    fn adding(_ morsels: GroupedMorsel[>..], at place: Int, _ groups: Int[>..][>..], count: Int) -> FoldedAggregate {
+        var made = self
+        match state {
+            case .Counts(var counts) => {
+                counts.append(contentsOf: I64[>..](repeating: 0, count: count - counts.count))
+                for at in 0..<morsels.count {
+                    if case .Counts(let own) = morsels[at].parts[place] {
+                        addCounts(&counts, own, groups[at])
+                    }
+                }
+
+                made.state = .Counts(counts)
+            }
+            case .Integers(var sums, var counts) => {
+                sums.grow(to: count)
+                counts.append(contentsOf: I64[>..](repeating: 0, count: count - counts.count))
+                for at in 0..<morsels.count {
+                    if case .Integers(let own, let ownCounts) = morsels[at].parts[place] {
+                        sums.add(own, to: groups[at])
+                        addCounts(&counts, ownCounts, groups[at])
+                    }
+                }
+
+                made.state = .Integers(sums, counts)
+            }
+            case .Floats(var sums, var counts) => {
+                sums.grow(to: count)
+                counts.append(contentsOf: I64[>..](repeating: 0, count: count - counts.count))
+                eachRows(morsels, place, groups, count) { chunk, rows in
+                    sums.add(chunk, rows)
+                    forEachValid(chunk) { counts[rows.group(of: $0)] += 1 }
+                }
+
+                made.state = .Floats(sums, counts)
+            }
+            case .Spreads(var statistics) => {
+                statistics.append(contentsOf: RunningStatistics[>..](repeating: RunningStatistics(), count: count - statistics.count))
+                eachRows(morsels, place, groups, count) { addValues(&statistics, $0, $1) }
+                made.state = .Spreads(statistics)
+            }
+            case .Pairs(var statistics) => {
+                statistics.append(contentsOf: PairStatistics[>..](repeating: PairStatistics(), count: count - statistics.count))
+                eachRows(morsels, place, groups, count) { addPairs(&statistics, $0, $1) }
+                made.state = .Pairs(statistics)
+            }
+            case .Picked(let before) => {
+                // Those so far are the first of each group.
+                var chunks: ColumnChunk[>..] = before == none ? [] : [before!]
+                var ids = (0..<(before?.count ?? 0)).map { $0 }
+                for at in 0..<morsels.count {
+                    if case .Picked(let own) = morsels[at].parts[place] {
+                        chunks.append(own)
+                        ids.append(contentsOf: groups[at])
+                    }
+                }
+
+                let all = Column(step.type, ofChecked: chunks).whole
+                made.state = .Picked(pickedValues(step.aggregation!, all, Grouping { ids: ids, step: 1, count: count, firsts: [] }))
+            }
+            case .Rows(var chunks, var ids, let compacted) => {
+                eachRows(morsels, place, groups, count) { chunk, rows in
+                    chunks.append(chunk)
+                    for row in 0..<chunk.count {
+                        ids.append(rows.group(of: row))
+                    }
+                }
+
+                made.state = .Rows(chunks, ids, compacted: compacted)
+                if step.aggregation == .UniqueCount && ids.count > 2 * compacted + fewRows {
+                    made.compact()
+                }
+            }
+        }
+
+        return made
+    }
+
+    /// Leaves one row of those that have the same value in the same group.
+    private mutating fn compact() {
+        if case .Rows(let chunks, let ids, _) = state {
+            let chunk = Column(step.operand!.type, ofChecked: chunks).whole
+            let values = byValue(chunk)
+            let rows = distinct(chunk.count) { ids[$0] * values.count + values.ids[$0] }.firsts
+            state = .Rows([chunk.taking(rows)], rows.map { ids[$0] }, compacted: rows.count)
+        }
+    }
+
+    /// Each group's result. Every group is among those added, unless there is one
+    /// for no rows at all.
+    fn finish(count: Int) throws(RowFailure) -> ColumnChunk {
+        let type = step.type
+        let made = count == 0 || hasGroups ? self : self.adding([], at: 0, [], count: count)
+        return match made.state {
+            case .Counts(let counts) => numbers(type, counts, none)
+            case .Integers(let sums, let counts) =>
+                step.aggregation == .Sum ? try fittedSums(sums.totals, type) : try integerMeans(sums.totals, counts, step.operand!.type, type)
+            case .Floats(let sums, let counts) =>
+                step.aggregation == .Sum ? numbers(type, sums.totals, none) : floatMeans(sums.totals, counts)
+            case .Spreads(let statistics) => spreads(step.aggregation!, statistics)
+            case .Pairs(let statistics)   => pairResults(step.aggregation!, statistics)
+            case .Picked(let values)      => values ?? nulls(of: type, 0)
+            case .Rows(let chunks, let ids, _) => {
+                let chunk = Column(step.operand!.type, ofChecked: chunks).whole
+                return try aggregated(step.aggregation!, chunk, Grouping { ids: ids, step: 1, count: count, firsts: [] }, type)
+            }
+        }
+    }
+
+    private var hasGroups: Bool {
+        get {
+            return match state {
+                case .Counts(let counts)      => !counts.isEmpty
+                case .Integers(_, let counts) => !counts.isEmpty
+                case .Floats(_, let counts)   => !counts.isEmpty
+                case .Spreads(let statistics) => !statistics.isEmpty
+                case .Pairs(let statistics)   => !statistics.isEmpty
+                case .Picked(let values)      => values != none
+                case .Rows(_, _, _)           => true
+            }
+        }
+    }
+
+    var byteCount: Int {
+        get {
+            return match state {
+                case .Counts(let counts)           => counts.count * 8
+                case .Integers(_, let counts)      => counts.count * 32
+                case .Floats(_, let counts)        => counts.count * 24
+                case .Spreads(let statistics)      => statistics.count * MemoryLayout<RunningStatistics>.size
+                case .Pairs(let statistics)        => statistics.count * MemoryLayout<PairStatistics>.size
+                case .Picked(let values)           => values?.byteCount ?? 0
+                case .Rows(let chunks, let ids, _) => chunks.reduce(ids.count * 8) { $0 + $1.byteCount }
+            }
+        }
+    }
+}
+
+/// What is kept of the rows so far. Each array has a place for each group.
+private union AggregateState {
+    Counts(I64[>..])
+    Integers(WideSums, I64[>..])
+    Floats(FloatSums, I64[>..])
+    Spreads(RunningStatistics[>..])
+    Pairs(PairStatistics[>..])
+    Picked(ColumnChunk?)
+
+    /// All of them, with each one's group; how many there were once it had none
+    /// twice.
+    Rows(ColumnChunk[>..], Int[>..], compacted: Int)
+}
+
+private fn addCounts(_ counts: inout I64[>..], _ other: I64[>..], _ groups: Int[>..]) {
+    for group in 0..<other.count {
+        counts[groups[group]] += other[group]
+    }
+}
+
+/// The rows of each morsel, with the group of each among all.
+private fn eachRows(_ morsels: GroupedMorsel[>..], _ place: Int, _ groups: Int[>..][>..], _ count: Int, _ body: (ColumnChunk, Grouping) -> Void) {
+    for at in 0..<morsels.count {
+        guard case .Rows(let chunk) = morsels[at].parts[place] else {
+            continue
+        }
+
+        let own = morsels[at].groups
+        if own.step == 0 {
+            body(chunk, .whole)
+        } else {
+            let map = groups[at]
+            body(chunk, Grouping { ids: own.ids.map { map[$0] }, step: 1, count: count, firsts: [] })
+        }
+    }
+}
+
+private let fewRows: Int = 1 << 16

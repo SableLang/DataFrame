@@ -1,0 +1,39 @@
+module DataFrame
+
+/// The exact sum of each group's integers, whatever their order: what is past an
+/// I128 on the way may come back.
+struct WideSums {
+    // Without the times that they went past an I128, which are how often up less
+    // how often down.
+    private var sums: I128[>..]
+    private var passes: I32[>..]
+
+    init(count: Int) {
+        sums = I128[>..](repeating: 0, count: count)
+        passes = I32[>..](repeating: 0, count: count)
+    }
+
+    mutating fn add(_ value: I128, to group: Int) {
+        let (sum, isPast) = sums[group].overflowingAdd(value)
+        sums[group] = sum
+        if isPast {
+            passes[group] += sum < 0 ? 1 : -1
+        }
+    }
+
+    /// Adds another's, each to the group given for it.
+    mutating fn add(_ other: WideSums, to groups: Int[:]) {
+        for group in 0..<other.sums.count {
+            self.add(other.sums[group], to: groups[group])
+            passes[groups[group]] += other.passes[group]
+        }
+    }
+
+    mutating fn grow(to count: Int) {
+        sums.append(contentsOf: I128[>..](repeating: 0, count: count - sums.count))
+        passes.append(contentsOf: I32[>..](repeating: 0, count: count - passes.count))
+    }
+
+    /// Each group's; none past an I128, which only Decimals can be.
+    var totals: I128?[>..] => (0..<sums.count).map { passes[$0] == 0 ? sums[$0] : none }
+}

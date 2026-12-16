@@ -1,0 +1,14 @@
+module DataFrame
+
+/// What makes the function of a text operation, given the pattern it searches for.
+///
+/// A class only because a property cannot say that its closure is '@Sendable',
+/// as this one's is by the initialiser.
+@immutable
+final class TextFunctionMaker {
+    let make: ((any Pattern)?) -> TextFunction
+
+    init(_ make: @escaping @Sendable ((any Pattern)?) -> TextFunction) {
+        self.make = make
+    }
+}

@@ -66,6 +66,16 @@ extension BoundExpr {
         }
     }
 
+    /// Whether each row's value is of that row alone, whatever others there are.
+    var isRowwise: Bool {
+        get {
+            return match node {
+                case .RowCount | .Aggregate(_, _) | .Moving(_, _, _) | .Windowed(_, _) | .Over(_, _, _, _) => false
+                default                                                                                    => parts.allSatisfy { $0.isRowwise }
+            }
+        }
+    }
+
     /// Whether it has a value for any row there may be, so that it may be worked
     /// out for more rows than it was asked of.
     var cannotFail: Bool {
@@ -74,7 +84,7 @@ extension BoundExpr {
                 case .Unary(let operation, _)                                                  => operation != .Negate || isFloat(type)
                 case .Binary(let operation, _, _)                                              => operation.isLogic || operation.isComparison || operation == .Fill || isFloat(type) || type == .String
                 case .Cast(let x, let orNull)                                                  => orNull || ((isNumeric(type) || isText(type)) && commonType(x.type, type) == type)
-                case .Text(let operation, _)                                                   => operation.regex?.stepLimit == none
+                case .Text(let operation, _)                                                   => operation.stepLimit == none
                 case .Temporal(_, _, _) | .RowCount                                            => false
                 case .Aggregate(_, _) | .Moving(_, _, _) | .Windowed(_, _) | .Over(_, _, _, _) => false
                 default                                                                        => true

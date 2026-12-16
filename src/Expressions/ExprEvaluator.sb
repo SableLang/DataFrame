@@ -41,7 +41,8 @@ struct ExprEvaluator {
                 return columns[index].column
             }
             case .Value(let value) => {
-                return value
+                // Not the one that every other thread reads too.
+                return Column(value.type, ofChecked: value.chunks.map { $0.separated })
             }
             case .RowCount => {
                 return Column(rowCounts(rowCount, groups))

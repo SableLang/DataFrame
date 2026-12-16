@@ -30,6 +30,7 @@ the module `DataFrame`.
 | `Windows` | partitions, rolling and cumulative windows, rank |
 | `Statistics` | summaries of frames, correlation, covariance, histograms |
 | `Lazy` | `LazyFrame`, its plan, the optimizer's passes, `explain` |
+| `Execution` | how a plan is run: morsels of rows, pipelines of steps, partial aggregates, the limit on memory |
 | `Csv` | CSV read, scanned and written, its types inferred |
 | `Json` | JSON and JSON Lines read and written, their columns and types inferred |
 | `Files` | what the formats share: where bytes come from, and how a frame is written a part at a time |

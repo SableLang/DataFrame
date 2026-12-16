@@ -10,10 +10,15 @@ fn texted(_ operation: TextOperation, _ chunk: ColumnChunk, _ type: DataType) th
         return try textedCategories(operation, chunk, type)
     }
 
+    return try operation.pattern.with { (pattern) throws(RowFailure) in try texted(operation.maker.make(pattern), pattern as? Regex, chunk, type) }
+}
+
+/// With the function, and the regex it searches with, if any.
+private fn texted(_ function: TextFunction, _ regex: Regex?, _ chunk: ColumnChunk, _ type: DataType) throws(RowFailure) -> ColumnChunk {
     fn forEach(_ body: (Int, String) -> Void) throws(RowFailure) {
         for at in 0..<chunk.count where !chunk.isNull(at: at) {
             body(at, .load(from: chunk, at: at))
-            if let regex = operation.regex, regex.exceededStepLimit {
+            if let regex, regex.exceededStepLimit {
                 throw RowFailure { row: at, reason: "the search took more than the \(regex.stepLimit!) steps that the regex allows" }
             }
         }
@@ -37,7 +42,7 @@ fn texted(_ operation: TextOperation, _ chunk: ColumnChunk, _ type: DataType) th
         return builder.finish()
     }
 
-    match operation.function {
+    match function {
         case .Test(let test) => {
             var bytes = U8[>..](repeating: 0, count: (chunk.count + 7) / 8)
             try forEach { at, text in

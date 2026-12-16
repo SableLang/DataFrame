@@ -95,6 +95,7 @@ extension DataFrame {
 }
 
 private fn whole(_ input: ByteSource, _ options: CsvOptions) throws(FrameError) -> DataFrame {
-    let source = try CsvSource(input, options)
-    return try source.read(source.schema.names, where: none)
+    var query = QueryOptions()
+    query.degree = options.degree
+    return try LazyFrame(PlanNode(.Scan(ScanStep { source: try CsvSource(input, options) }), [])).collect(query)
 }

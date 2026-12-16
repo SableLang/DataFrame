@@ -1,0 +1,11 @@
+module DataFrame
+
+/// What working on a morsel came to.
+struct MorselOutcome<T> {
+    var value: T? = none
+    var error: FrameError? = none
+
+    /// How many rows there were to read, and then how many each stage was given, up
+    /// to the one that failed.
+    var rows: Int[>..] = []
+}

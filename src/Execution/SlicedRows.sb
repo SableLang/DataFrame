@@ -1,0 +1,66 @@
+module DataFrame
+
+/// The rows of some places among those that come, of which no more are kept than may
+/// be needed.
+struct SlicedRows {
+    private let step: SliceStep
+    private var frames: DataFrame[>..] = []
+
+    /// How many rows there are in the frames, and how many have come.
+    private var kept: Int = 0
+    private var count: Int = 0
+
+    init(_ step: SliceStep) {
+        self.step = step
+    }
+
+    /// Whether what comes after makes no difference.
+    var isDone: Bool {
+        get {
+            return match step {
+                case .Head(let most)  => count >= most
+                case .Rows(let range) => count >= range.upperBound
+                case .Tail(_)         => false
+            }
+        }
+    }
+
+    mutating fn add(_ frame: DataFrame) {
+        let rows = match step {
+            case .Head(let most)  => 0..<most
+            case .Rows(let range) => range
+            case .Tail(_)         => 0..<Int.max
+        }
+
+        let start = larger(smaller(rows.lowerBound - count, frame.rowCount), 0)
+        let end = larger(smaller(rows.upperBound - count, frame.rowCount), start)
+        count += frame.rowCount
+        // The first says what columns there are.
+        if end > start || frames.isEmpty {
+            frames.append(frame.sliced(start..<end))
+            kept += end - start
+        }
+
+        if case .Tail(let most) = step {
+            while frames.count > 1 && kept - frames[0].rowCount >= most {
+                kept -= frames[0].rowCount
+                frames.remove(at: 0)
+            }
+        }
+    }
+
+    /// The rows. Traps for a range past those that came.
+    fn finish(_ degree: Int) -> DataFrame {
+        let frame = DataFrame.stacked(frames, degree)
+        return match step {
+            case .Tail(let most) => frame.tail(most)
+            case .Head(_)        => frame
+            case .Rows(let range) => {
+                precondition(range.upperBound <= count, "rows \(range.lowerBound) to \(range.upperBound) of \(count)")
+                return frame
+            }
+        }
+    }
+
+    var byteCount: Int => frames.reduce(0) { $0 + $1.byteCount }
+}

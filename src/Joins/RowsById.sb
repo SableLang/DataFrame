@@ -1,0 +1,71 @@
+module DataFrame
+
+/// The rows that have each id, in their order.
+struct RowsById {
+    // Each id's rows are from where the last one's end.
+    private let starts: Int[>..]
+    private let rows: Int[>..]
+
+    /// Of the rows' ids, each below the count; -1 for a row that is in none.
+    init(_ ids: Int[:], count: Int) {
+        var starts = Int[>..](repeating: 0, count: count + 1)
+        for id in ids {
+            if id >= 0 {
+                starts[id + 1] += 1
+            }
+        }
+
+        for id in 0..<count {
+            starts[id + 1] += starts[id]
+        }
+
+        var ends = starts
+        var rows = Int[>..](repeating: 0, count: starts[count])
+        for row in 0..<ids.count {
+            let id = ids[row]
+            if id >= 0 {
+                rows[ends[id]] = row
+                ends[id] += 1
+            }
+        }
+
+        self.starts = starts
+        self.rows = rows
+    }
+
+    /// The rows of the pairs with equal ids, in the order of those given, which are
+    /// the first side, and then of these; with `keepsUnmatched`, each of the first
+    /// that matches none too, with a -1.
+    fn matched(_ ids: Int[:], keepsUnmatched: Bool) -> (Int[>..], Int[>..]) {
+        var a: Int[>..] = []
+        var b: Int[>..] = []
+        a.reserveCapacity(ids.count)
+        b.reserveCapacity(ids.count)
+        for row in 0..<ids.count {
+            let id = ids[row]
+            let (start, end) = id < 0 ? (0, 0) : (starts[id], starts[id + 1])
+            if start == end && keepsUnmatched {
+                a.append(row)
+                b.append(-1)
+            }
+
+            for at in start..<end {
+                a.append(row)
+                b.append(rows[at])
+            }
+        }
+
+        return (a, b)
+    }
+
+    /// The places of the ids that a row has, or of those that none has.
+    fn present(_ ids: Int[:], _ isPresent: Bool) -> Int[>..] {
+        return (0..<ids.count).filter { at in
+            let id = ids[at]
+            return (id >= 0 && starts[id] < starts[id + 1]) == isPresent
+        }
+    }
+
+    /// About how many bytes it takes.
+    var byteCount: Int => (starts.count + rows.count) * 8
+}

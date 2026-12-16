@@ -13,7 +13,7 @@ protocol ScanSource {
     /// Whether the other has the same rows, for sure.
     fn isSame(as other: any ScanSource) -> Bool
 
-    /// The columns of the names, in their order, of the rows where the condition
-    /// holds. The condition goes by each row alone, and may use other columns.
-    fn read(_ names: String[>..], where condition: Expr?) throws(FrameError) -> DataFrame
+    /// What reads the columns of the names, in their order. The rows are divided as
+    /// the options say, and are the same for any.
+    fn reader(_ names: String[>..], _ options: QueryOptions) throws(FrameError) -> any MorselReader
 }

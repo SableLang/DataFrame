@@ -1,0 +1,27 @@
+module DataFrame
+
+// How much memory values take.
+
+extension ColumnChunk {
+    /// The bytes of its own values, as if it shared them with no other: what it
+    /// would take by itself.
+    var byteCount: Int {
+        get {
+            let own = (validity == none ? 0 : count / 8) + (type == .Bool ? count / 8 : 0)
+            return match type.physical {
+                case .Binary => own + count * 8 + Int(offsets[count] - offsets[0])
+                case .List   => own + count * 8 + children[0].sliced(Int(offsets[0])..<Int(offsets[count])).byteCount
+                default      => children.reduce(own + count * (type.physical.byteWidth ?? 0)) { $0 + $1.byteCount }
+            }
+        }
+    }
+}
+
+extension Column {
+    var byteCount: Int => chunks.reduce(0) { $0 + $1.byteCount }
+}
+
+extension DataFrame {
+    /// What its columns would take by themselves.
+    var byteCount: Int => columns.reduce(0) { $0 + $1.column.byteCount }
+}

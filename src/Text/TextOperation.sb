@@ -6,15 +6,31 @@ import Sable.Text
 struct TextOperation {
     /// The call as it is written.
     let text: String
-    let function: TextFunction
 
-    /// The regex it searches with, which may have a limit to its steps.
-    let regex: Regex?
+    /// What it gives.
+    let type: DataType
 
-    init(_ text: String, _ function: TextFunction, searching pattern: (any Pattern)? = none) {
+    /// What it searches for, if anything, and what it does, made for one thread
+    /// of that.
+    let pattern: SearchedPattern
+    let maker: TextFunctionMaker
+
+    init(_ text: String, searching pattern: (any Pattern)?, _ function: @escaping @Sendable ((any Pattern)?) -> TextFunction) {
         self.text = text
-        self.function = function
-        regex = pattern as? Regex
+        self.pattern = SearchedPattern(pattern)
+        maker = TextFunctionMaker(function)
+        type = function(pattern).type
+    }
+
+    /// After how many steps a search fails, if it is by a regex that has a limit.
+    var stepLimit: Int? {
+        get {
+            if case .Expression(_, _, let limit) = pattern {
+                return limit
+            }
+
+            return none
+        }
     }
 }
 
@@ -26,10 +42,11 @@ extension TextOperation {
             return false
         }
 
-        return match function {
+        return match (pattern, other.pattern) {
+            case (.Expression(let a, let x, let v), .Expression(let b, let y, let w)) => a == b && x == y && v == w
+            case (.Expression(_, _, _), _) | (_, .Expression(_, _, _))                => false
             // Of a collator only the locale is written.
-            case .Bytes(_) => false
-            default        => regex == none ? other.regex == none : other.regex != none && regex! === other.regex!
+            default => type != .Binary
         }
     }
 }

@@ -1,0 +1,157 @@
+module DataFrame
+
+/// The values of a chunk, numbered, to find those of others among them. Values are
+/// equal as `Grouping.by` has them: every NaN is the same, and 0 is -0.
+protocol ValueIndex: Sendable {
+    /// How many there are.
+    var count: Int { get }
+
+    /// The number of each value of a chunk of the type; -1 where there is none, and
+    /// for a null.
+    fn ids(of chunk: ColumnChunk) -> Int[>..]
+}
+
+/// The index of the chunk's values, and their numbers; -1 for a null.
+fn valueIndex(of chunk: ColumnChunk) -> (any ValueIndex, Int[>..]) {
+    fn integers<T: FixedWidthElement & Hashable & Sendable>(_ type: T.Type) -> (any ValueIndex, Int[>..]) {
+        let values = chunk.values(as: T.self)
+        let (known, ids) = numbered(chunk) { values[$0] }
+        return (NumberIndex<T> { known: known }, ids)
+    }
+
+    if chunk.type == .Categorical {
+        let (texts, ids) = valueIndex(of: chunk.children[0])
+        return (CategoryIndex { texts: texts }, picked(ids, by: chunk))
+    }
+
+    match chunk.type.physical {
+        case .I8   => return integers(I8.self)
+        case .I16  => return integers(I16.self)
+        case .I32  => return integers(I32.self)
+        case .I64  => return integers(I64.self)
+        case .I128 => return integers(I128.self)
+        case .U8   => return integers(U8.self)
+        case .U16  => return integers(U16.self)
+        case .U32  => return integers(U32.self)
+        case .U64  => return integers(U64.self)
+        case .F32 | .F64 | .Bool => {
+            let (index, ids) = valueIndex(of: asNumbers(chunk))
+            return (OtherIndex { numbers: index }, ids)
+        }
+        case .Binary => {
+            let (known, ids) = numbered(chunk) { U8[:].load(from: chunk, at: $0) }
+            return (BytesIndex { known: known }, ids)
+        }
+        case .Struct => {
+            let fields = KeyIndex(chunk.children, matchesNulls: true)
+            return (StructIndex { fields: fields }, withoutNulls(fields.own, chunk))
+        }
+        case .List => {
+            let elements = KeyIndex(chunk.children, matchesNulls: true)
+            let (known, ids) = numbered(chunk) { elements.own[chunk.run(at: $0)].toArray() }
+            return (ListIndex { elements: elements, known: known }, ids)
+        }
+    }
+}
+
+private struct NumberIndex<T: FixedWidthElement & Hashable & Sendable>: ValueIndex {
+    let known: Dictionary<T, Int>
+
+    var count: Int => known.count
+
+    fn ids(of chunk: ColumnChunk) -> Int[>..] {
+        let values = chunk.values(as: T.self)
+        return found(chunk, known) { values[$0] }
+    }
+}
+
+/// Floats by their bits, and Bools.
+private struct OtherIndex: ValueIndex {
+    let numbers: any ValueIndex
+
+    var count: Int => numbers.count
+
+    fn ids(of chunk: ColumnChunk) -> Int[>..] => numbers.ids(of: asNumbers(chunk))
+}
+
+private struct BytesIndex: ValueIndex {
+    let known: Dictionary<U8[:], Int>
+
+    var count: Int => known.count
+
+    fn ids(of chunk: ColumnChunk) -> Int[>..] => found(chunk, known) { U8[:].load(from: chunk, at: $0) }
+}
+
+/// Each chunk has categories of its own, so it goes by their texts.
+private struct CategoryIndex: ValueIndex {
+    let texts: any ValueIndex
+
+    var count: Int => texts.count
+
+    fn ids(of chunk: ColumnChunk) -> Int[>..] => picked(texts.ids(of: chunk.children[0]), by: chunk)
+}
+
+private struct StructIndex: ValueIndex {
+    let fields: KeyIndex
+
+    var count: Int => fields.count
+
+    fn ids(of chunk: ColumnChunk) -> Int[>..] => withoutNulls(fields.ids(of: chunk.children), chunk)
+}
+
+private struct ListIndex: ValueIndex {
+    let elements: KeyIndex
+    let known: Dictionary<Int[>..], Int>
+
+    var count: Int => known.count
+
+    fn ids(of chunk: ColumnChunk) -> Int[>..] {
+        let ids = elements.ids(of: chunk.children)
+        return found(chunk, known) { ids[chunk.run(at: $0)].toArray() }
+    }
+}
+
+/// The different keys, each with its number, and the number of each row's.
+private fn numbered<K: Hashable>(_ chunk: ColumnChunk, _ key: (Int) -> K) -> (Dictionary<K, Int>, Int[>..]) {
+    var known: Dictionary<K, Int> = [:]
+    let ids = eachValid(chunk) { known.orInsert(key($0), known.count) }
+    return (known, ids)
+}
+
+private fn found<K: Hashable>(_ chunk: ColumnChunk, _ known: Dictionary<K, Int>, _ key: (Int) -> K) -> Int[>..] {
+    return eachValid(chunk) { known[key($0)] ?? -1 }
+}
+
+/// What the body gives for each row; -1 for a null.
+private fn eachValid(_ chunk: ColumnChunk, _ id: (Int) -> Int) -> Int[>..] {
+    var ids = Int[>..](repeating: -1, count: chunk.count)
+    forEachValid(chunk) { ids[$0] = id($0) }
+    return ids
+}
+
+private fn withoutNulls(_ ids: Int[>..], _ chunk: ColumnChunk) -> Int[>..] {
+    return chunk.validity == none ? ids : eachValid(chunk) { ids[$0] }
+}
+
+/// The ids of a Categorical chunk's values, by those of its categories.
+private fn picked(_ ids: Int[>..], by chunk: ColumnChunk) -> Int[>..] {
+    let codes = chunk.values(as: I32.self)
+    return eachValid(chunk) { ids[Int(codes[$0])] }
+}
+
+/// Floats as bits that are the same for equal ones, and Bools as 0 and 1.
+private fn asNumbers(_ chunk: ColumnChunk) -> ColumnChunk {
+    fn bits(_ value: F64) -> U64 => value != value ? F64.nan.bits : value == 0 ? 0 : value.bits
+
+    if chunk.type == .Bool {
+        return numbers(.U8, (0..<chunk.count).map { chunk.bits[$0] ? 1 as U8 : 0 }, chunk.validity)
+    }
+
+    if chunk.type == .F32 {
+        let values = chunk.values(as: F32.self)
+        return numbers(.U64, (0..<chunk.count).map { bits(F64(values[$0])) }, chunk.validity)
+    }
+
+    let values = chunk.values(as: F64.self)
+    return numbers(.U64, (0..<chunk.count).map { bits(values[$0]) }, chunk.validity)
+}

@@ -1,0 +1,50 @@
+module DataFrame
+
+/// One side of a join made ready, to put the rows of the other with, all at once or
+/// some at a time.
+struct JoinTable {
+    let keys: JoinKeys
+    private let kind: JoinKind
+    private let suffix: String
+
+    /// The side that is ready, each column in one chunk: the left for `.Right`, and
+    /// the right for any other.
+    let side: DataFrame
+    let isLeft: Bool
+
+    /// Its keys, and the rows that have each.
+    let values: ColumnChunk[>..]
+    let index: KeyIndex
+    let rows: RowsById
+
+    init(_ side: DataFrame, _ keys: JoinKeys, _ kind: JoinKind, matchesNulls: Bool, suffix: String) throws(FrameError) {
+        self.keys = keys
+        self.kind = kind
+        self.suffix = suffix
+        isLeft = kind == .Right
+        self.side = DataFrame(side.columns.map { Series($0.name, $0.column.rechunked()) }, schema: side.schema, rowCount: side.rowCount)
+        values = try keys.values(of: side, isLeft: kind == .Right)
+        index = KeyIndex(values, matchesNulls: matchesNulls)
+        rows = RowsById(index.own, count: index.count)
+    }
+
+    /// The rows of the join that those of the other side make, in their order.
+    /// Not for `.Full`, which has rows of neither side's order.
+    fn joined(with other: DataFrame) throws(FrameError) -> DataFrame {
+        let ids = index.ids(of: try keys.values(of: other, isLeft: !isLeft))
+        if kind == .Semi || kind == .Anti {
+            return other.taking(ascending: rows.present(ids, kind == .Semi))
+        }
+
+        let shared = keys.columns.compactMap { $0 }
+        let (own, others) = rows.matched(ids, keepsUnmatched: kind != .Inner)
+        if isLeft {
+            return try besides(side, other, others, own, dropping: shared.map { $0.0 }, [], suffix: suffix)
+        }
+
+        return try besides(other, side, own, others, dropping: [], shared.map { $0.1 }, suffix: suffix)
+    }
+
+    /// About how many bytes it takes beside the side itself.
+    var byteCount: Int => side.byteCount + rows.byteCount + index.own.count * 8 + values.reduce(0) { $0 + $1.byteCount }
+}

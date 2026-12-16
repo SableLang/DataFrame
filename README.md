@@ -18,9 +18,9 @@ aggregates, pivot, unpivot, concat, explode, window functions, the parts, zones
 and windows of time, text, what cleans data of nulls and duplicates, and
 statistics. Columns may hold Lists and Structs, one in the other too. All of it
 runs lazily as well: a `LazyFrame` makes the whole query one with less work
-before it runs. CSV, JSON and JSON Lines are read and written, and CSV is read
-lazily too. Running whole queries in parallel or in pieces, files of other kinds,
-and what comes after are not there yet.
+before it runs, and runs it in parallel, some rows at a time. CSV, JSON and JSON
+Lines are read and written, and CSV is read lazily too, where a file may be larger
+than memory. Files of other kinds, and what comes after, are not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -368,6 +368,30 @@ what needs no column is folded, what is there twice is worked out once, and a
 join that can only take rows away goes before one that may add some. The result
 is that of the eager operations, its rows in the same order. Only errors may
 differ: a value that nothing needs does not fail a query.
+
+`collect` runs on every core, each thread taking some rows at a time through the
+steps. So a file can be larger than memory, and `QueryOptions` can say how much of
+it a query may hold:
+
+```sable
+import DataFrame
+import Sable.IO
+
+try! File.write("shops.csv", "shop,price\na,2\nb,5\na,4\n")
+var options = QueryOptions()
+options.memoryLimit = 256 << 20
+let totals = try! LazyFrame.scanCsv("shops.csv")
+    .grouped(by: [col("shop")])
+    .aggregated([col("price").sum()])
+    .collect(options)
+assert(totals.columns[1].toArray(of: Int.self) == [6, 5])
+```
+
+The result is the same for any number of threads or rows at a time, to the last
+digit of a float sum. What must be held, such as the rows of a sort, one side of a
+join, or the result, has to fit: a query that needs more than its limit throws
+`FrameError.MemoryLimitExceeded`, as nothing is written to disk yet. The limit is
+on the query's columns; the process needs some more.
 
 ## CSV
 

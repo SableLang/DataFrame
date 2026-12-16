@@ -45,12 +45,13 @@ public struct CsvOptions {
     /// Datetimes, in microseconds.
     public var infersTimes: Bool = false
 
-    /// How many threads read at most; 0 for as many as there are workers. The
-    /// frame is the same for any.
+    /// How many threads `readCsv` and `parseCsv` read with at most; 0 for as many as
+    /// there are workers. The frame is the same for any. A query has its own:
+    /// `QueryOptions.degree`.
     public var degree: Int = 0
 
     /// How many bytes a thread reads at a time, about. Each such piece makes a
-    /// chunk of every column.
+    /// chunk of every column. A query with a `QueryOptions.memoryLimit` may read less.
     public var pieceSize: Int = 1 << 20
 
     /// The defaults: RFC 4180's CSV with a header, its types inferred.

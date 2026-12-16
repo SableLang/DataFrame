@@ -7,18 +7,21 @@ import Sable.Math
 
 fn aggregated(_ aggregation: Aggregation, _ chunk: ColumnChunk, _ groups: Grouping, _ type: DataType) throws(RowFailure) -> ColumnChunk {
     return match aggregation {
-        case .Sum                          => try sums(chunk, groups, type)
-        case .Mean                         => try means(chunk, groups, type)
-        case .Minimum                      => picked(chunk, bestRows(chunk, groups, isLeast: true))
-        case .Maximum                      => picked(chunk, bestRows(chunk, groups, isLeast: false))
-        case .Count                        => numbers(type, validCounts(chunk, groups), none)
-        case .UniqueCount                  => numbers(type, uniqueCounts(chunk, groups), none)
-        case .First                        => picked(chunk, endRows(chunk, groups, isFirst: true))
-        case .Last                         => picked(chunk, endRows(chunk, groups, isFirst: false))
-        case .List                         => lists(chunk, groups, type)
-        case .Quantile(let share)          => quantiles(chunk, groups, share)
-        case .Variance(let kind)           => spreads(chunk, groups, kind) { $0.variance(kind) }
-        case .StandardDeviation(let kind)  => spreads(chunk, groups, kind) { $0.standardDeviation(kind) }
+        case .Sum                 => try sums(chunk, groups, type)
+        case .Mean                => try means(chunk, groups, type)
+        case .Minimum             => picked(chunk, bestRows(chunk, groups, isLeast: true))
+        case .Maximum             => picked(chunk, bestRows(chunk, groups, isLeast: false))
+        case .Count               => numbers(type, validCounts(chunk, groups), none)
+        case .UniqueCount         => numbers(type, uniqueCounts(chunk, groups), none)
+        case .First               => picked(chunk, endRows(chunk, groups, isFirst: true))
+        case .Last                => picked(chunk, endRows(chunk, groups, isFirst: false))
+        case .List                => lists(chunk, groups, type)
+        case .Quantile(let share) => quantiles(chunk, groups, share)
+        case .Variance(_) | .StandardDeviation(_) => {
+            var statistics = RunningStatistics[>..](repeating: RunningStatistics(), count: groups.count)
+            addValues(&statistics, chunk, groups)
+            return spreads(aggregation, statistics)
+        }
         case .Covariance(_) | .Correlation => paired(aggregation, chunk, groups)
     }
 }
@@ -69,23 +72,13 @@ fn uniqueCounts(_ chunk: ColumnChunk, _ groups: Grouping) -> I64[>..] {
     return counts
 }
 
-/// The exact sum of each group's integers, coefficients or counts; none past
-/// an I128, which only Decimals can be.
-fn integerSums(_ chunk: ColumnChunk, _ groups: Grouping) -> I128?[>..] {
-    fn added<T: FixedWidthElement & FixedWidthInteger>(_ type: T.Type) -> I128?[>..] {
+/// The sum of each group's integers, coefficients or counts.
+fn integerSums(_ chunk: ColumnChunk, _ groups: Grouping) -> WideSums {
+    fn added<T: FixedWidthElement & FixedWidthInteger>(_ type: T.Type) -> WideSums {
         let values = chunk.values(as: T.self)
-        var sums = I128[>..](repeating: 0, count: groups.count)
-        var isPast = Bool[>..](repeating: false, count: groups.count)
-        forEachValid(chunk) {
-            let group = groups.group(of: $0)
-            let (sum, overflows) = sums[group].overflowingAdd(.truncating(values[$0]))
-            sums[group] = sum
-            if overflows {
-                isPast[group] = true
-            }
-        }
-
-        return (0..<groups.count).map { isPast[$0] ? none : sums[$0] }
+        var sums = WideSums(count: groups.count)
+        forEachValid(chunk) { sums.add(.truncating(values[$0]), to: groups.group(of: $0)) }
+        return sums
     }
 
     return match chunk.type.physical {
@@ -101,22 +94,10 @@ fn integerSums(_ chunk: ColumnChunk, _ groups: Grouping) -> I128?[>..] {
     }
 }
 
-/// The sum of each group's floats, with what each addition rounds off added
-/// at the end (Neumaier's), so that small ones are not lost among large.
 fn floatSums(_ chunk: ColumnChunk, _ groups: Grouping) -> F64[>..] {
-    let values = chunk.values(as: F64.self)
-    var sums = F64[>..](repeating: 0, count: groups.count)
-    var lost = F64[>..](repeating: 0, count: groups.count)
-    forEachValid(chunk) {
-        let group = groups.group(of: $0)
-        let (value, sum) = (values[$0], sums[group])
-        let next = sum + value
-        lost[group] += sum.abs() >= value.abs() ? (sum - next) + value : (value - next) + sum
-        sums[group] = next
-    }
-
-    // An infinite sum loses no digits, only makes NaN of them.
-    return (0..<groups.count).map { sums[$0].isFinite ? sums[$0] + lost[$0] : sums[$0] }
+    var sums = FloatSums(count: groups.count)
+    sums.add(chunk, groups)
+    return sums.totals
 }
 
 fn sums(_ chunk: ColumnChunk, _ groups: Grouping, _ type: DataType) throws(RowFailure) -> ColumnChunk {
@@ -124,7 +105,7 @@ fn sums(_ chunk: ColumnChunk, _ groups: Grouping, _ type: DataType) throws(RowFa
         return numbers(type, floatSums(chunk, groups), none)
     }
 
-    return try fittedSums(integerSums(chunk, groups), type)
+    return try fittedSums(integerSums(chunk, groups).totals, type)
 }
 
 /// The sums as the type, where each must fit; a none is past an I128.
@@ -155,7 +136,7 @@ fn means(_ chunk: ColumnChunk, _ groups: Grouping, _ type: DataType) throws(RowF
         return floatMeans(floatSums(chunk, groups), counts)
     }
 
-    return try integerMeans(integerSums(chunk, groups), counts, chunk.type, type)
+    return try integerMeans(integerSums(chunk, groups).totals, counts, chunk.type, type)
 }
 
 /// The sums divided by the counts, null where there is nothing.
@@ -349,12 +330,26 @@ fn quantiles(_ chunk: ColumnChunk, _ groups: Grouping, _ share: F64) -> ColumnCh
     return numbers(.F64, made, packed(groups.count) { counts[$0] > 0 })
 }
 
-fn spreads(_ chunk: ColumnChunk, _ groups: Grouping, _ kind: VarianceKind, _ spread: (RunningStatistics) -> F64) -> ColumnChunk {
+/// Each group's values to what there is of them.
+fn addValues(_ statistics: inout RunningStatistics[>..], _ chunk: ColumnChunk, _ groups: Grouping) {
     let values = chunk.values(as: F64.self)
-    var statistics = RunningStatistics[>..](repeating: RunningStatistics(), count: groups.count)
     forEachValid(chunk) { statistics[groups.group(of: $0)].add(values[$0]) }
+}
 
-    let least = kind == .Sample ? 2 : 1
-    let made = statistics.map { $0.count < least ? 0 : spread($0) }
-    return numbers(.F64, made, packed(groups.count) { statistics[$0].count >= least })
+/// Each group's variance or standard deviation, null where there are too few values.
+fn spreads(_ aggregation: Aggregation, _ statistics: RunningStatistics[>..]) -> ColumnChunk {
+    let least = aggregation == .Variance(.Population) || aggregation == .StandardDeviation(.Population) ? 1 : 2
+    let made = statistics.map { one in
+        if one.count < least {
+            return 0.0
+        }
+
+        return match aggregation {
+            case .Variance(let kind)          => one.variance(kind)
+            case .StandardDeviation(let kind) => one.standardDeviation(kind)
+            default                           => preconditionFailure("\(aggregation.text) is no spread")
+        }
+    }
+
+    return numbers(.F64, made, packed(statistics.count) { statistics[$0].count >= least })
 }

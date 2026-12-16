@@ -14,6 +14,11 @@ fn eachSaysWhatWentWrong() {
 }
 
 @test
+fn aLimitIsNamedWithWhatItTook() {
+    expect(FrameError.MemoryLimitExceeded(limit: 10, needed: 12).description() == "the query needs to hold 12 bytes at least, past its limit of 10")
+}
+
+@test
 fn manyColumnsAreNotAllNamed() {
     var known: String[>..] = []
     for at in 0..<10 {

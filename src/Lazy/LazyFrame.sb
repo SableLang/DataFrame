@@ -46,19 +46,40 @@ public struct LazyFrame {
     /// The frame that the query makes. Without `optimized` each step runs as it
     /// is written, which is to find out whether the optimizer is to blame.
     ///
-    /// Throws as the eager operations do; those that do not suit the columns
-    /// before a row is read, where it is optimized.
+    /// Several threads run it, each taking some rows through one step after another,
+    /// so that a file need not fit in memory. `options` has how many threads, how
+    /// many rows, and a limit on memory. None of it changes the values, their order,
+    /// or the digits of a float sum; only how a column is divided into chunks.
+    ///
+    /// Some steps need all rows before them at once: `sorted`, full joins, pivots,
+    /// `unique` that keeps none of those that are equal, and expressions that go
+    /// by other rows, as `over`, `rolling` and `shifted` do. Of groups only what is
+    /// worked out so far is held, but every value for `quantile` and `list`, and
+    /// all rows where an aggregate is over another. A join holds one side, the right
+    /// one unless it is `.Right`. A file that several steps read is held for
+    /// them, and with a limit read again for each.
+    ///
+    /// Throws as the eager operations do, for steps that do not suit the columns
+    /// before a row is read. Of several rows that a step fails for, the error is of
+    /// the first.
     ///
     /// ```sable
     /// let frame = try! DataFrame([Series("a", [3, 1, 2])])
     /// let query = frame.lazy().sorted(by: [col("a").ascending()]).head(2)
     /// assert(try! query.collect().columns[0].toArray(of: Int.self) == [1, 2])
     /// assert(try! query.collect(optimized: false).columns[0].toArray(of: Int.self) == [1, 2])
+    ///
+    /// var options = QueryOptions()
+    /// options.degree = 1
+    /// assert(try! query.collect(options).rowCount == 2)
     /// ```
-    public fn collect(optimized: Bool = true) throws(FrameError) -> DataFrame {
+    public fn collect(_ options: QueryOptions = QueryOptions(), optimized: Bool = true) throws(FrameError) -> DataFrame {
+        precondition(options.degree >= 0 && options.morselSize > 0, "\(options.degree) threads, and \(options.morselSize) rows at a time")
+        // What does not suit the columns is found before a row is read.
+        _ = try plan.schema()
         let steps = optimized ? try PlanOptimizer.optimized(plan) : plan
-        var runner = PlanRunner(steps)
-        return try runner.run(steps)
+        var runner = PlanRunner(steps, options)
+        return try runner.run(steps).0
     }
 
     /// The steps that `collect` runs, one on each line: the last first, and

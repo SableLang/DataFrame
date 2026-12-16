@@ -1,0 +1,18 @@
+module DataFrame
+
+/// The rows of a morsel in groups, and what each aggregate comes to for them.
+struct GroupedMorsel {
+    let rowCount: Int
+
+    /// The groups' keys, and the group of each row.
+    let keys: ColumnChunk[>..]
+    let groups: Grouping
+    let parts: AggregatePart[>..]
+
+    var byteCount: Int {
+        get {
+            let own = keys.reduce(groups.ids.count * 8) { $0 + $1.byteCount }
+            return parts.reduce(own) { $0 + $1.byteCount }
+        }
+    }
+}

@@ -1,0 +1,40 @@
+module DataFrame
+
+/// The sum of each group's floats, with what each addition rounds off added at the
+/// end (Neumaier's), so that small ones are not lost among large. It goes by the
+/// order of the rows.
+struct FloatSums {
+    private var sums: F64[>..]
+    private var lost: F64[>..]
+
+    init(count: Int) {
+        sums = F64[>..](repeating: 0, count: count)
+        lost = F64[>..](repeating: 0, count: count)
+    }
+
+    mutating fn add(_ chunk: ColumnChunk, _ groups: Grouping) {
+        let values = chunk.values(as: F64.self)
+        // Not the properties: what a closure changes of itself is checked each time.
+        var (sums, lost) = (sums, lost)
+        self.sums = []
+        self.lost = []
+        forEachValid(chunk) {
+            let group = groups.group(of: $0)
+            let (value, sum) = (values[$0], sums[group])
+            let next = sum + value
+            lost[group] += sum.abs() >= value.abs() ? (sum - next) + value : (value - next) + sum
+            sums[group] = next
+        }
+
+        self.sums = sums
+        self.lost = lost
+    }
+
+    mutating fn grow(to count: Int) {
+        sums.append(contentsOf: F64[>..](repeating: 0, count: count - sums.count))
+        lost.append(contentsOf: F64[>..](repeating: 0, count: count - lost.count))
+    }
+
+    /// Each group's. An infinite sum loses no digits, only makes NaN of them.
+    var totals: F64[>..] => (0..<sums.count).map { sums[$0].isFinite ? sums[$0] + lost[$0] : sums[$0] }
+}

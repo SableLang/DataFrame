@@ -1,0 +1,36 @@
+module DataFrame
+
+/// What every thread that reads a piece of some CSV knows.
+struct CsvReading {
+    let bytes: U8[:]
+
+    /// What it is, for people.
+    let source: String
+    let options: CsvOptions
+    let layout: CsvLayout
+
+    /// The columns read: their places among the fields, and their types.
+    let columns: (Int, DataType)[>..]
+    let schema: Schema
+
+    /// The rows of a piece, or the first so many, where errors count from its first.
+    fn read(_ piece: Range<Int>, limit: Int?) throws(FrameError) -> DataFrame {
+        match layout.read(bytes[piece], columns, limit: limit ?? .max) {
+            case .Failed(let failure) => throw self.error(failure, piece.lowerBound)
+            case .Rows(let chunks, let count) => {
+                return DataFrame((0..<columns.count).map { Series(schema.fields[$0].name, Column(chunks[$0])) }, schema: schema, rowCount: count)
+            }
+        }
+    }
+
+    private fn error(_ failure: CsvFailure, _ start: Int) -> FrameError {
+        guard case .Value(let column, let row, let line, let reason) = failure else {
+            return unreadable(failure, bytes, start, source, width: layout.width)
+        }
+
+        let name = schema.fields[column].name
+        let isGiven = options.schema != none || options.types[name] != none
+        let hint = isGiven || options.inferredRows == none ? "" : "; the type is inferred from the first \(options.inferredRows!) rows, and may be given"
+        return .InvalidValue(name: name, row: row, reason: "\(reason), on line \(line + lines(bytes[0..<start])) of \(source)\(hint)")
+    }
+}

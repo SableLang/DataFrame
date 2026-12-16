@@ -1,0 +1,62 @@
+module DataFrame
+
+/// An aggregate of a query that is worked out some rows at a time.
+struct AggregateStep {
+    /// None for the number of rows.
+    let aggregation: Aggregation?
+    let operand: BoundExpr?
+
+    /// The type of the result.
+    let type: DataType
+
+    /// What it was made of, for errors.
+    let source: ExprNode
+
+    fn isSame(as other: AggregateStep) -> Bool {
+        guard let own = operand, let second = other.operand else {
+            return operand == none && other.operand == none
+        }
+
+        return aggregation == other.aggregation && own.isSame(as: second)
+    }
+
+    /// Whether its result goes by the order of the rows, or needs all of them.
+    var needsRows: Bool {
+        get {
+            return match aggregation {
+                case .Some(.Sum) | .Some(.Mean)                                                              => operand!.type == .F64
+                case none | .Some(.Count) | .Some(.Minimum) | .Some(.Maximum) | .Some(.First) | .Some(.Last) => false
+                default                                                                                      => true
+            }
+        }
+    }
+
+    /// What it comes to for the groups of the evaluator's rows.
+    fn part(_ evaluator: ExprEvaluator, _ groups: Grouping) throws(FrameError) -> AggregatePart {
+        guard let operand, let aggregation else {
+            return .Counts(rowCounts(evaluator.rowCount, groups).values(as: I64.self).toArray())
+        }
+
+        let chunk = try evaluator.evaluate(operand).whole
+        if needsRows {
+            return .Rows(chunk)
+        }
+
+        return match aggregation {
+            case .Count       => .Counts(validCounts(chunk, groups))
+            case .Sum | .Mean => .Integers(integerSums(chunk, groups), validCounts(chunk, groups))
+            default           => .Picked(pickedValues(aggregation, chunk, groups))
+        }
+    }
+}
+
+/// Each group's least, greatest, first or last value.
+fn pickedValues(_ aggregation: Aggregation, _ chunk: ColumnChunk, _ groups: Grouping) -> ColumnChunk {
+    return match aggregation {
+        case .Minimum => picked(chunk, bestRows(chunk, groups, isLeast: true))
+        case .Maximum => picked(chunk, bestRows(chunk, groups, isLeast: false))
+        case .First   => picked(chunk, endRows(chunk, groups, isFirst: true))
+        case .Last    => picked(chunk, endRows(chunk, groups, isFirst: false))
+        default       => preconditionFailure("\(aggregation.text) is none of the values")
+    }
+}

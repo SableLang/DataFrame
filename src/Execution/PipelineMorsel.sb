@@ -1,0 +1,63 @@
+module DataFrame
+
+/// A morsel on its way through a pipeline, on whatever thread takes it.
+struct PipelineMorsel {
+    let segment: Int
+    let morsel: any Morsel
+    let steps: MorselStep[>..]
+
+    /// Takes the rows, or the first so many, through the steps and the last stage.
+    fn run<T>(limit: Int?, _ finish: (DataFrame) throws(FrameError) -> T) -> MorselOutcome<T> {
+        var outcome = MorselOutcome<T>()
+        do {
+            var frame = try morsel.read(limit: limit)
+            outcome.rows.append(frame.rowCount)
+            for step in steps {
+                outcome.rows.append(frame.rowCount)
+                frame = try step.run(frame)
+            }
+
+            outcome.rows.append(frame.rowCount)
+            outcome.value = try finish(frame)
+        } catch {
+            outcome.error = error
+        }
+
+        return outcome
+    }
+
+    /// Where a run of all the rows failed: the outcome for those before the first
+    /// that fails, and the one for those and it. The second is for no rows at all
+    /// where the first is none.
+    ///
+    /// So what is wrong is the same however the rows are divided: of the first row
+    /// that has something wrong, whatever is of another.
+    fn failure<T>(_ finish: (DataFrame) throws(FrameError) -> T) -> (MorselOutcome<T>?, MorselOutcome<T>) {
+        var before = self.run(limit: 0, finish)
+        if before.error != none {
+            return (none, before)
+        }
+
+        var (good, bad) = (0, 1)
+        var failed = self.run(limit: bad, finish)
+        while failed.error == none {
+            (good, bad) = (bad, bad * 2)
+            before = failed
+            failed = self.run(limit: bad, finish)
+        }
+
+        while good + 1 < bad {
+            let middle = (good + bad) / 2
+            let made = self.run(limit: middle, finish)
+            if made.error == none {
+                good = middle
+                before = made
+            } else {
+                bad = middle
+                failed = made
+            }
+        }
+
+        return (before, failed)
+    }
+}

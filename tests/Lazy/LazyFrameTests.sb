@@ -23,12 +23,19 @@ fn written(_ frame: DataFrame) -> String {
     return text + frame.table(TableFormat { width: none, rows: 1000, valueWidth: 200 })
 }
 
-/// Expects the query to make the eager frame, with the optimizer and without.
+/// Expects the query to make the eager frame, with the optimizer and without, all
+/// rows at once and some at a time.
 fn same(_ query: LazyFrame, _ eager: () throws(FrameError) -> DataFrame) throws {
     let expected = written(try eager())
     let (plan, steps) = (try query.explain(), try query.explain(optimized: false))
     expect(written(try query.collect(optimized: false)) == expected, "\(steps)")
     expect(written(try query.collect()) == expected, "\(plan)")
+    for size in [1, 4] {
+        var options = QueryOptions()
+        options.morselSize = size
+        expect(written(try query.collect(options, optimized: false)) == expected, "\(size) rows:\n\(steps)")
+        expect(written(try query.collect(options)) == expected, "\(size) rows:\n\(plan)")
+    }
 }
 
 /// In two chunks, with nulls and a NaN.

@@ -1,0 +1,38 @@
+module DataFrame
+
+/// The rows of CSV, some bytes at a time.
+struct CsvMorsels: MorselReader {
+    private let reading: CsvReading
+    private var pieces: CsvPieces
+    private let start: Int
+    private var isBegun: Bool = false
+    let morselBytes: Int
+
+    init(_ reading: CsvReading, _ pieces: CsvPieces, from start: Int, morselBytes: Int) {
+        self.reading = reading
+        self.pieces = pieces
+        self.start = start
+        self.morselBytes = morselBytes
+    }
+
+    mutating fn next(_ count: Int) -> (any Morsel)[>..] {
+        var morsels: (any Morsel)[>..] = []
+        while morsels.count < count, let piece = pieces.next() {
+            morsels.append(CsvMorsel { reading: reading, piece: piece })
+        }
+
+        if morsels.isEmpty && !isBegun {
+            morsels.append(CsvMorsel { reading: reading, piece: start..<start })
+        }
+
+        isBegun = true
+        return morsels
+    }
+}
+
+private struct CsvMorsel: Morsel {
+    let reading: CsvReading
+    let piece: Range<Int>
+
+    fn read(limit: Int?) throws(FrameError) -> DataFrame => try reading.read(piece, limit: limit)
+}

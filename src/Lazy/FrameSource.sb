@@ -16,13 +16,7 @@ final class FrameSource: ScanSource {
 
     fn isSame(as other: any ScanSource) -> Bool => (other as? FrameSource) === self
 
-    fn read(_ names: String[>..], where condition: Expr?) throws(FrameError) -> DataFrame {
-        let picked = names.count == schema.count ? frame : try DataFrame(try names.map { name throws(FrameError) in try frame.column(name) })
-        guard let condition else {
-            return picked
-        }
-
-        let rows = try frame.rows(where: condition)
-        return rows.count == frame.rowCount ? picked : picked.taking(ascending: rows)
+    fn reader(_ names: String[>..], _ options: QueryOptions) throws(FrameError) -> any MorselReader {
+        return FrameMorsels(try frame.only(names), options)
     }
 }

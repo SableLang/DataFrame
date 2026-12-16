@@ -1,0 +1,30 @@
+module DataFrame
+
+/// How many bytes a query holds, of those that it may.
+final class MemoryBudget {
+    private let limit: Int?
+    private var held: Int = 0
+
+    init(limit: Int?) {
+        self.limit = limit
+    }
+
+    /// How many more there may be; none for no limit.
+    var left: Int? => limit.map { larger($0 - held, 0) }
+
+    /// Throws where so many more are past the limit.
+    fn check(_ bytes: Int) throws(FrameError) {
+        if let limit, held + bytes > limit {
+            throw .MemoryLimitExceeded(limit: limit, needed: held + bytes)
+        }
+    }
+
+    fn hold(_ bytes: Int) throws(FrameError) {
+        try self.check(bytes)
+        held += bytes
+    }
+
+    fn release(_ bytes: Int) {
+        held -= bytes
+    }
+}

@@ -1,0 +1,8 @@
+module DataFrame
+
+/// Some rows of a source, which one thread brings in and works on.
+protocol Morsel: Sendable {
+    /// The rows, or the first so many of them: what is wrong past those is not
+    /// found. A row in an error is counted from the first.
+    fn read(limit: Int?) throws(FrameError) -> DataFrame
+}

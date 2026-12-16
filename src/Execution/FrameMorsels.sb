@@ -1,0 +1,52 @@
+module DataFrame
+
+/// The rows of a frame in memory.
+struct FrameMorsels: MorselReader {
+    private let frame: DataFrame
+    private let size: Int
+    let morselBytes: Int
+    private var row: Int = 0
+    private var isBegun: Bool = false
+
+    init(_ frame: DataFrame, _ options: QueryOptions) {
+        var size = options.morselSize
+        let rowBytes = frame.byteCount / larger(frame.rowCount, 1) + 1
+        if let bytes = options.bytesAtOnce {
+            size = smaller(size, larger(bytes / rowBytes, leastRows))
+        }
+
+        self.frame = frame
+        self.size = size
+        morselBytes = size * rowBytes
+    }
+
+    mutating fn next(_ count: Int) -> (any Morsel)[>..] {
+        var morsels: (any Morsel)[>..] = []
+        while morsels.count < count && (row < frame.rowCount || !isBegun) {
+            let end = smaller(frame.rowCount, row + size)
+            morsels.append(FrameMorsel { frame: frame, rows: row..<end })
+            row = end
+            isBegun = true
+        }
+
+        return morsels
+    }
+}
+
+private struct FrameMorsel: Morsel {
+    let frame: DataFrame
+    let rows: Range<Int>
+
+    fn read(limit: Int?) throws(FrameError) -> DataFrame {
+        let count = smaller(limit ?? rows.count, rows.count)
+        if count == frame.rowCount {
+            return frame
+        }
+
+        let own = frame.sliced(rows.lowerBound..<(rows.lowerBound + count))
+        return DataFrame(own.columns.map { Series($0.name, Column($0.type, ofChecked: $0.column.chunks.map { $0.separated })) }, schema: own.schema, rowCount: count)
+    }
+}
+
+/// Fewer would cost more to hand out than to work on.
+private let leastRows: Int = 256

@@ -35,9 +35,17 @@ extension ColumnChunk {
             var bytes = ByteBuffer(endian: .Little)
             var ends: I64[>..] = [0]
             ends.reserveCapacity(rows.count + 1)
-            for row in rows {
-                bytes.write(bytes: U8[:].load(from: self, at: row))
-                ends.append(I64(bytes.count))
+            // Not by a slice for each: threads would wait for each other to count who
+            // holds the bytes.
+            let offsets = offsets
+            unsafe {
+                data.withPointer { start in
+                    for row in rows {
+                        let (from, to) = (Int(offsets[row]), Int(offsets[row + 1]))
+                        bytes.write(from: start + from, byteCount: to - from)
+                        ends.append(I64(bytes.count))
+                    }
+                }
             }
 
             return ColumnChunk(type: type, count: rows.count, validity: validity, data: bytes.takeBytes(), bits: bits, offsets: ends, children: [])

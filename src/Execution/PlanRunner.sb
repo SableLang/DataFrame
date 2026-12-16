@@ -1,0 +1,275 @@
+module DataFrame
+
+/// Runs the steps of a lazy query, each once, however many take its result.
+///
+/// Steps that go by each row alone are put together in a `Pipeline`, up to one that
+/// needs what comes of all rows: groups, a range of rows and `unique` take that as it
+/// comes, and any other has it all at once.
+struct PlanRunner {
+    private let uses: PlanUses
+    private let options: QueryOptions
+    private let budget: MemoryBudget
+    private var results: Dictionary<ObjectIdentity, DataFrame> = [:]
+
+    init(_ plan: PlanNode, _ options: QueryOptions) {
+        uses = PlanUses(plan)
+        self.options = options
+        budget = MemoryBudget(limit: options.memoryLimit)
+    }
+
+    /// The step's result, and how many bytes of the budget it holds that whoever
+    /// takes it is to release.
+    mutating fn run(_ node: PlanNode) throws(FrameError) -> (DataFrame, held: Int) {
+        if let result = results[ObjectIdentity(node)] {
+            return (result, held: 0)
+        }
+
+        let (frame, held) = try self.worked(node)
+        if !uses.isShared(node) {
+            return (frame, held: held)
+        }
+
+        results[ObjectIdentity(node)] = frame
+        return (frame, held: 0)
+    }
+
+    private mutating fn worked(_ node: PlanNode) throws(FrameError) -> (DataFrame, held: Int) {
+        if case .Scan(let step) = node.operation, let frame = step.frame {
+            return (try frame.only(step.names ?? frame.schema.names), held: 0)
+        }
+
+        if self.flows(node) {
+            return try self.collected(node)
+        }
+
+        match node.operation {
+            case .Slice(let step) where self.streams(node.inputs[0]) => return try self.sliced(step, node.inputs[0])
+            case .Aggregate(let keys, let expressions) => {
+                if let schema = try node.inputs[0].schema(), let plan = try AggregatePlan.of(keys, expressions, schema, sharing: node.shared) {
+                    return try self.aggregated(plan, node.inputs[0])
+                }
+            }
+            case .Select(let expressions) => {
+                if let schema = try node.inputs[0].schema(), let plan = try AggregatePlan.of(none, expressions, schema, sharing: node.shared) {
+                    return try self.aggregated(plan, node.inputs[0])
+                }
+            }
+            case .Unique(let keys, let kept) where kept != .None && (keys ?? []).allSatisfy({ $0.node.isRowwise }) => {
+                return try self.unique(keys, kept, node.inputs[0])
+            }
+            default => { }
+        }
+
+        var frames: DataFrame[>..] = []
+        var held = 0
+        for input in node.inputs {
+            let (frame, own) = try self.run(input)
+            frames.append(frame)
+            held += own
+        }
+
+        let frame = try node.operation.run(frames, sharing: node.shared)
+        if node.operation.isLight {
+            return (frame, held: held)
+        }
+
+        let bytes = frame.byteCount
+        try budget.hold(bytes)
+        budget.release(held)
+        return (frame, held: bytes)
+    }
+
+    /// Whether the step's rows come some at a time from what makes them, rather
+    /// than from a frame that is there.
+    private fn streams(_ node: PlanNode) -> Bool {
+        // With a limit it is better to read a file once more than to hold it.
+        if case .Scan(_) = node.operation, options.memoryLimit != none {
+            return self.flows(node)
+        }
+
+        return !uses.isShared(node) && self.flows(node)
+    }
+
+    /// Whether the step makes its rows some at a time, if for a frame that several
+    /// others take.
+    private fn flows(_ node: PlanNode) -> Bool {
+        if node.operation.isLight {
+            return node.inputs.contains(where: { self.streams($0) })
+        }
+
+        return match node.operation {
+            case .Scan(let step)          => step.frame == none
+            case .Select(let expressions) => expressions.allSatisfy({ $0.node.isRowwise }) && expressions.contains(where: { !$0.node.references.isEmpty })
+            // A frame without columns has no rows, until it has one.
+            case .WithColumns(let expressions) => expressions.allSatisfy({ $0.node.isRowwise }) && node.inputs[0].hasColumns
+            case .Filter(let condition)        => condition.node.isRowwise
+            case .DropNulls(let expressions)   => (expressions ?? []).allSatisfy { $0.node.isRowwise }
+            case .Explode(_) | .CrossJoin(_)   => true
+            case .Join(let step)               => step.kind != .Full && step.keys.allSatisfy { $0.node.isRowwise } && step.rightKeys.allSatisfy { $0.node.isRowwise } && node.inputs.allSatisfy { $0.hasColumns }
+            default                            => false
+        }
+    }
+
+    /// The rows of a step for the one after it.
+    private mutating fn rows(of node: PlanNode) throws(FrameError) -> Pipeline {
+        if self.streams(node) {
+            return try self.pipeline(node)
+        }
+
+        let (frame, held) = try self.run(node)
+        var made = Pipeline(FrameMorsels(frame, options))
+        made.held = held
+        return made
+    }
+
+    /// The step's rows on their way: through it and those before it that go by each
+    /// row alone.
+    private mutating fn pipeline(_ node: PlanNode) throws(FrameError) -> Pipeline {
+        match node.operation {
+            case .Scan(let step) => {
+                guard let condition = step.condition else {
+                    return Pipeline(try step.source.reader(step.names ?? step.source.schema.names, options))
+                }
+
+                let names = step.names ?? step.source.schema.names
+                var read = names
+                for name in condition.node.references {
+                    if !read.contains(name) {
+                        read.append(name)
+                    }
+                }
+
+                return Pipeline(try step.source.reader(read, options)).then(.Keep(names, where: condition))
+            }
+            case .Select(let expressions)      => return try self.rows(of: node.inputs[0]).then(.Select(expressions, sharing: node.shared))
+            case .WithColumns(let expressions) => return try self.rows(of: node.inputs[0]).then(.WithColumns(expressions, sharing: node.shared))
+            case .Rename(let names)            => return try self.rows(of: node.inputs[0]).then(.Rename(names))
+            case .DropNulls(let expressions)   => return try self.rows(of: node.inputs[0]).then(.DropNulls(in: expressions))
+            case .Explode(let names)           => return try self.rows(of: node.inputs[0]).then(.Explode(names))
+            case .Filter(let condition) => {
+                return try self.rows(of: node.inputs[0]).then(.Keep(none, where: condition))
+            }
+            case .CrossJoin(let suffix) => {
+                let (right, held) = try self.run(node.inputs[1])
+                var made = try self.rows(of: node.inputs[0]).then(.CrossJoin(right, suffix: suffix))
+                made.held += held
+                return made
+            }
+            case .Join(let step) => {
+                // The side that rows are looked up in is there as a whole.
+                let side = step.kind == .Right ? 0 : 1
+                let (frame, held) = try self.run(node.inputs[side])
+                let (left, right) = (try node.inputs[0].schema() ?? frame.schema, try node.inputs[1].schema() ?? frame.schema)
+                let keys = try JoinKeys(left, right, step.keys, step.rightKeys)
+                let table = try JoinTable(frame, keys, step.kind, matchesNulls: step.matchesNulls, suffix: step.suffix)
+                let bytes = table.byteCount
+                try budget.hold(bytes)
+                budget.release(held)
+                var made = try self.rows(of: node.inputs[1 - side]).then(.Join(table))
+                made.held += bytes
+                return made
+            }
+            case .Concatenate(_, _) => {
+                let names = try node.schema()!.names
+                var parts: Pipeline[>..] = []
+                for input in node.inputs {
+                    parts.append(try self.rows(of: input).then(.Arrange(names)))
+                }
+
+                return Pipeline(parts)
+            }
+            default => preconditionFailure("\(node.operation.text) needs all rows")
+        }
+    }
+
+    /// All rows that come.
+    private mutating fn collected(_ node: PlanNode) throws(FrameError) -> (DataFrame, held: Int) {
+        var pipeline = try self.pipeline(node)
+        let budget = budget
+        var frames: DataFrame[>..] = []
+        var held = 0
+        try pipeline.run(options, budget, bytes: { $0.byteCount }, { $0 }) { made throws(FrameError) in
+            for frame in made {
+                if frame.rowCount > 0 || frames.isEmpty {
+                    held += frame.byteCount
+                    try budget.hold(frame.byteCount)
+                    frames.append(frame)
+                }
+            }
+
+            return true
+        }
+
+        budget.release(pipeline.held)
+        return (.stacked(frames, options.degree), held: held)
+    }
+
+    /// The rows of those places, and no more than it takes to find them.
+    private mutating fn sliced(_ step: SliceStep, _ input: PlanNode) throws(FrameError) -> (DataFrame, held: Int) {
+        var pipeline = try self.rows(of: input)
+        let budget = budget
+        var rows = SlicedRows(step)
+        var held = 0
+        try pipeline.run(options, budget, mayStopEarly: true, bytes: { $0.byteCount }, { $0 }) { made throws(FrameError) in
+            for frame in made {
+                rows.add(frame)
+            }
+
+            budget.release(held)
+            held = rows.byteCount
+            try budget.hold(held)
+            return !rows.isDone
+        }
+
+        budget.release(pipeline.held)
+        return (rows.finish(options.degree), held: held)
+    }
+
+    private mutating fn aggregated(_ plan: AggregatePlan, _ input: PlanNode) throws(FrameError) -> (DataFrame, held: Int) {
+        var pipeline = try self.rows(of: input)
+        var rows = GroupedRows(plan, degree: options.degree, budget)
+        try pipeline.run(options, budget, bytes: { $0.byteCount }, { frame throws(FrameError) in try plan.morsel(frame) }) { made throws(FrameError) in
+            try rows.add(made)
+            return true
+        }
+
+        budget.release(pipeline.held)
+        let frame = try rows.finish()
+        let bytes = frame.byteCount
+        try budget.hold(bytes)
+        budget.release(rows.held)
+        return (frame, held: bytes)
+    }
+
+    /// One row of those that are equal, of which no morsel needs to give more.
+    private mutating fn unique(_ keys: Expr[>..]?, _ kept: KeptDuplicate, _ input: PlanNode) throws(FrameError) -> (DataFrame, held: Int) {
+        var pipeline = try self.rows(of: input)
+        let (budget, degree) = (budget, options.degree)
+        var frames: DataFrame[>..] = []
+        var (known, waiting, held) = (0, 0, 0)
+        try pipeline.run(options, budget, bytes: { $0.byteCount }, { frame throws(FrameError) in
+            try frame.unique(by: keys.map { $0 as Expr[:] }, keeping: kept)
+        }) { made throws(FrameError) in
+            for frame in made {
+                if frame.rowCount > 0 || frames.isEmpty {
+                    frames.append(frame)
+                    waiting += frame.rowCount
+                }
+            }
+
+            // It costs as much to go through those known again, so it waits for as many.
+            if waiting >= known {
+                frames = [try DataFrame.stacked(frames, degree).unique(by: keys.map { $0 as Expr[:] }, keeping: kept)]
+                (known, waiting) = (frames[0].rowCount, 0)
+            }
+
+            budget.release(held)
+            held = frames.reduce(0) { $0 + $1.byteCount }
+            try budget.hold(held)
+            return true
+        }
+
+        budget.release(pipeline.held)
+        return (try DataFrame.stacked(frames, degree).unique(by: keys.map { $0 as Expr[:] }, keeping: kept), held: held)
+    }
+}

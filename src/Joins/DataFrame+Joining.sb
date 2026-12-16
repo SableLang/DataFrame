@@ -49,38 +49,30 @@ extension DataFrame {
         suffix: String = "_right"
     ) throws(FrameError) -> DataFrame {
         precondition(!keys.isEmpty, "a join without a key: crossJoined pairs every row with every other")
-        let pairs = try JoinKeys(self, other, keys, rightKeys ?? keys)
-        let (ids, idCount) = pairs.ids(matchesNulls: matchesNulls)
-        let left = ids[0..<rowCount]
-        let right = ids[rowCount..<ids.count]
-        if kind == .Semi || kind == .Anti {
-            let rows = present(left, in: right, idCount: idCount, kind == .Semi)
-            return DataFrame(columns.map { Series($0.name, gathered($0.column, rows)) }, schema: schema, rowCount: rows.count)
+        let pairs = try JoinKeys(schema, other.schema, keys, rightKeys ?? keys)
+        let table = try JoinTable(kind == .Right ? self : other, pairs, kind, matchesNulls: matchesNulls, suffix: suffix)
+        if kind != .Full {
+            return try table.joined(with: kind == .Right ? other : self)
         }
 
-        let shared = pairs.columns.compactMap { $0 }
-        if kind == .Right {
-            let (rightRows, leftRows) = matched(right, left, idCount: idCount, keepsUnmatched: true)
-            return try besides(self, other, leftRows, rightRows, dropping: shared.map { $0.0 }, [], suffix: suffix)
+        // The rows of both, then those of the right that none has matched.
+        let values = try pairs.values(of: self, isLeft: true)
+        let ids = table.index.ids(of: values)
+        var (leftRows, rightRows) = table.rows.matched(ids, keepsUnmatched: true)
+        for row in RowsById(ids, count: table.index.count).present(table.index.own, false) {
+            leftRows.append(-1)
+            rightRows.append(row)
         }
 
-        var (leftRows, rightRows) = matched(left, right, idCount: idCount, keepsUnmatched: kind != .Inner)
+        let either = (0..<leftRows.count).map { leftRows[$0] >= 0 ? leftRows[$0] : rowCount + rightRows[$0] }
         var merged: Dictionary<Int, Column> = [:]
-        if kind == .Full {
-            for row in present(right, in: left, idCount: idCount, false) {
-                leftRows.append(-1)
-                rightRows.append(row)
-            }
-
-            let either = (0..<leftRows.count).map { leftRows[$0] >= 0 ? leftRows[$0] : rowCount + rightRows[$0] }
-            for (at, pair) in pairs.columns.enumerated() {
-                if let pair {
-                    merged[pair.0] = Column(pairs.chunks[at].taking(either))
-                }
+        for (at, pair) in pairs.columns.enumerated() {
+            if let pair {
+                merged[pair.0] = Column(Column(pairs.types[at], ofChecked: [values[at], table.values[at]]).whole.taking(either))
             }
         }
 
-        return try besides(self, other, leftRows, rightRows, dropping: [], shared.map { $0.1 }, merged: merged, suffix: suffix)
+        return try besides(self, other, leftRows, rightRows, dropping: [], pairs.columns.compactMap { $0?.1 }, merged: merged, suffix: suffix)
     }
 
     /// Every row of this frame with every one of another: all of them with the

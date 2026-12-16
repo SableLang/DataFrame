@@ -28,7 +28,9 @@ extension Expr {
     /// assert(has(Collator(.invariant, strength: .Primary).pattern("BRULEE")) == [true, false, none])
     /// ```
     public fn contains(_ pattern: any Pattern) -> Expr {
-        return self.text("contains(\(patternText(pattern)))", .Test({ $0.contains(pattern) }), pattern)
+        return self.text("contains(\(patternText(pattern)))", pattern) { pattern in
+            .Test({ $0.contains(pattern!) })
+        }
     }
 
     /// Whether each text starts with the pattern.
@@ -38,7 +40,9 @@ extension Expr {
     /// assert(try! frame.select([col("a").hasPrefix("ü")]).columns[0].toArray(of: Bool.self) == [true, false, none])
     /// ```
     public fn hasPrefix(_ pattern: any Pattern) -> Expr {
-        return self.text("hasPrefix(\(patternText(pattern)))", .Test({ $0.hasPrefix(pattern) }), pattern)
+        return self.text("hasPrefix(\(patternText(pattern)))", pattern) { pattern in
+            .Test({ $0.hasPrefix(pattern!) })
+        }
     }
 
     /// Whether each text ends with the pattern.
@@ -48,7 +52,9 @@ extension Expr {
     /// assert(try! frame.select([col("a").hasSuffix(".csv")]).columns[0].toArray(of: Bool.self) == [true, false, none])
     /// ```
     public fn hasSuffix(_ pattern: any Pattern) -> Expr {
-        return self.text("hasSuffix(\(patternText(pattern)))", .Test({ $0.hasSuffix(pattern) }), pattern)
+        return self.text("hasSuffix(\(patternText(pattern)))", pattern) { pattern in
+            .Test({ $0.hasSuffix(pattern!) })
+        }
     }
 
     /// How many times each text has the pattern, none over another.
@@ -58,7 +64,9 @@ extension Expr {
     /// assert(try! frame.select([col("a").matchCount(of: "an")]).columns[0].toArray(of: Int.self) == [2, 0, none])
     /// ```
     public fn matchCount(of pattern: any Pattern) -> Expr {
-        return self.text("matchCount(of: \(patternText(pattern)))", .Count({ $0.count(of: pattern) }), pattern)
+        return self.text("matchCount(of: \(patternText(pattern)))", pattern) { pattern in
+            .Count({ $0.count(of: pattern!) })
+        }
     }
 
     /// What the regex, or one of its groups, matches first in each text; null
@@ -77,16 +85,22 @@ extension Expr {
         precondition(group >= 0 && group <= regex.groupCount, "group \(group) of a regex of \(regex.groupCount)")
         let call = "firstMatch(of: \(patternText(regex))\(group == 0 ? "" : ", group: \(group)"))"
         if group == 0 {
-            return self.text(call, .Text({ regex.firstMatch(in: $0)?.text.toString() }), regex)
+            return self.text(call, regex) { pattern in
+                let own = pattern as! Regex
+                return .Text({ own.firstMatch(in: $0)?.text.toString() })
+            }
         }
 
-        return self.text(call, .Text({ text in
-            guard let captures = regex.captures(in: text) else {
-                return none
-            }
+        return self.text(call, regex) { pattern in
+            let own = pattern as! Regex
+            return .Text({ text in
+                guard let captures = own.captures(in: text) else {
+                    return none
+                }
 
-            return captures[group]?.toString()
-        }), regex)
+                return captures[group]?.toString()
+            })
+        }
     }
 
     /// All that the regex matches in each text, as a List, which is empty where
@@ -101,7 +115,10 @@ extension Expr {
     /// assert(try! tags.select([col("a").elementCount()]).columns[0].toArray(of: Int.self) == [2, 0])
     /// ```
     public fn matches(of regex: Regex) -> Expr {
-        return self.text("matches(of: \(patternText(regex)))", .Texts({ regex.matches(in: $0).map { $0.text.toString() } }), regex)
+        return self.text("matches(of: \(patternText(regex)))", regex) { pattern in
+            let own = pattern as! Regex
+            return .Texts({ own.matches(in: $0).map { $0.text.toString() } })
+        }
     }
 
     /// What the regex's groups match first in each text, as a Struct of a field
@@ -119,7 +136,7 @@ extension Expr {
     /// ```
     public fn captures(of regex: Regex) -> Expr {
         precondition(regex.groupCount > 0, "a regex without groups")
-        return self.text("captures(of: \(patternText(regex)))", .Captures(regex), regex)
+        return self.text("captures(of: \(patternText(regex)))", regex) { .Captures($0 as! Regex) }
     }
 
     /// Each text with the pattern's matches replaced, from the left, at most
@@ -136,11 +153,16 @@ extension Expr {
     /// ```
     public fn replacing(_ pattern: any Pattern, with replacement: String, maxCount: Int = .max) -> Expr {
         let call = "replacing(\(patternText(pattern)), with: \(quoted(replacement))\(maxCount == .max ? "" : ", maxCount: \(maxCount)"))"
-        if let regex = pattern as? Regex {
-            return self.text(call, .Text({ $0.replacing(regex, with: replacement, maxCount: maxCount) }), regex)
+        if pattern is Regex {
+            return self.text(call, pattern) { pattern in
+                let own = pattern as! Regex
+                return .Text({ $0.replacing(own, with: replacement, maxCount: maxCount) })
+            }
         }
 
-        return self.text(call, .Text({ $0.replacing(pattern, with: replacement, maxCount: maxCount) }), pattern)
+        return self.text(call, pattern) { pattern in
+            .Text({ $0.replacing(pattern!, with: replacement, maxCount: maxCount) })
+        }
     }
 
     /// The parts of each text between the separators, as a List: one more than
@@ -156,7 +178,9 @@ extension Expr {
     /// ```
     public fn split(by separator: any Pattern) -> Expr {
         precondition((separator as? String)?.isEmpty != true, "a separator without characters")
-        return self.text("split(by: \(patternText(separator)))", .Texts({ $0.split(separator) }), separator)
+        return self.text("split(by: \(patternText(separator)))", separator) { separator in
+            .Texts({ $0.split(separator!) })
+        }
     }
 
     /// Each text without the white space at both ends, or without the characters
@@ -169,10 +193,14 @@ extension Expr {
     /// ```
     public fn trimmed(_ characters: CharSet? = none) -> Expr {
         guard let characters else {
-            return self.text("trimmed()", .Text({ $0.trimmed() }))
+            return self.text("trimmed()") { _ in
+                .Text({ $0.trimmed() })
+            }
         }
 
-        return self.text("trimmed(…)", .Text({ $0.trimmed(where: { characters.contains($0) }) }))
+        return self.text("trimmed(…)") { _ in
+            .Text({ $0.trimmed(where: { characters.contains($0) }) })
+        }
     }
 
     /// Each text without the white space, or the set's characters, that it starts
@@ -184,10 +212,14 @@ extension Expr {
     /// ```
     public fn trimmedStart(_ characters: CharSet? = none) -> Expr {
         guard let characters else {
-            return self.text("trimmedStart()", .Text({ $0.trimmedStart() }))
+            return self.text("trimmedStart()") { _ in
+                .Text({ $0.trimmedStart() })
+            }
         }
 
-        return self.text("trimmedStart(…)", .Text({ $0.trimmedStart(where: { characters.contains($0) }) }))
+        return self.text("trimmedStart(…)") { _ in
+            .Text({ $0.trimmedStart(where: { characters.contains($0) }) })
+        }
     }
 
     /// Each text without the white space, or the set's characters, that it ends
@@ -199,10 +231,14 @@ extension Expr {
     /// ```
     public fn trimmedEnd(_ characters: CharSet? = none) -> Expr {
         guard let characters else {
-            return self.text("trimmedEnd()", .Text({ $0.trimmedEnd() }))
+            return self.text("trimmedEnd()") { _ in
+                .Text({ $0.trimmedEnd() })
+            }
         }
 
-        return self.text("trimmedEnd(…)", .Text({ $0.trimmedEnd(where: { characters.contains($0) }) }))
+        return self.text("trimmedEnd(…)") { _ in
+            .Text({ $0.trimmedEnd(where: { characters.contains($0) }) })
+        }
     }
 
     /// Each text without the pattern that it starts with, once; as it is where it
@@ -213,7 +249,9 @@ extension Expr {
     /// assert(try! frame.select([col("a").trimmingPrefix("www.")]).columns[0].toArray(of: String.self) == ["www.org", "org"])
     /// ```
     public fn trimmingPrefix(_ pattern: any Pattern) -> Expr {
-        return self.text("trimmingPrefix(\(patternText(pattern)))", .Text({ $0.trimmingPrefix(pattern) }), pattern)
+        return self.text("trimmingPrefix(\(patternText(pattern)))", pattern) { pattern in
+            .Text({ $0.trimmingPrefix(pattern!) })
+        }
     }
 
     /// Each text without the pattern that it ends with, once; as it is where it
@@ -224,7 +262,9 @@ extension Expr {
     /// assert(try! frame.select([col("a").trimmingSuffix(" €")]).columns[0].toArray(of: String.self) == ["5", "5"])
     /// ```
     public fn trimmingSuffix(_ pattern: any Pattern) -> Expr {
-        return self.text("trimmingSuffix(\(patternText(pattern)))", .Text({ $0.trimmingSuffix(pattern) }), pattern)
+        return self.text("trimmingSuffix(\(patternText(pattern)))", pattern) { pattern in
+            .Text({ $0.trimmingSuffix(pattern!) })
+        }
     }
 
     /// Each text in upper case, by Unicode's rules or by a language's.
@@ -239,10 +279,14 @@ extension Expr {
     /// ```
     public fn uppercased(locale: Locale? = none) -> Expr {
         guard let locale else {
-            return self.text("uppercased()", .Text({ $0.uppercased() }))
+            return self.text("uppercased()") { _ in
+                .Text({ $0.uppercased() })
+            }
         }
 
-        return self.text("uppercased(locale: \(locale.tag))", .Text({ $0.uppercased(locale: locale) }))
+        return self.text("uppercased(locale: \(locale.tag))") { _ in
+            .Text({ $0.uppercased(locale: locale) })
+        }
     }
 
     /// Each text in lower case, by Unicode's rules or by a language's.
@@ -253,10 +297,14 @@ extension Expr {
     /// ```
     public fn lowercased(locale: Locale? = none) -> Expr {
         guard let locale else {
-            return self.text("lowercased()", .Text({ $0.lowercased() }))
+            return self.text("lowercased()") { _ in
+                .Text({ $0.lowercased() })
+            }
         }
 
-        return self.text("lowercased(locale: \(locale.tag))", .Text({ $0.lowercased(locale: locale) }))
+        return self.text("lowercased(locale: \(locale.tag))") { _ in
+            .Text({ $0.lowercased(locale: locale) })
+        }
     }
 
     /// Each text with every word's first letter in title case and the others in
@@ -268,10 +316,14 @@ extension Expr {
     /// ```
     public fn titlecased(locale: Locale? = none) -> Expr {
         guard let locale else {
-            return self.text("titlecased()", .Text({ $0.titlecased() }))
+            return self.text("titlecased()") { _ in
+                .Text({ $0.titlecased() })
+            }
         }
 
-        return self.text("titlecased(locale: \(locale.tag))", .Text({ $0.titlecased(locale: locale) }))
+        return self.text("titlecased(locale: \(locale.tag))") { _ in
+            .Text({ $0.titlecased(locale: locale) })
+        }
     }
 
     /// Each text so that two which differ only in case are the same: to compare,
@@ -281,7 +333,9 @@ extension Expr {
     /// let frame = try! DataFrame([Series("a", ["Straße", "STRASSE"])])
     /// assert(try! frame.grouped(by: [col("a").caseFolded()]).groupCount == 1)
     /// ```
-    public fn caseFolded() -> Expr => self.text("caseFolded()", .Text({ $0.caseFolded() }))
+    public fn caseFolded() -> Expr => self.text("caseFolded()") { _ in
+        .Text({ $0.caseFolded() })
+    }
 
     /// Each text in a normalization form of Unicode: texts that look the same
     /// but are written with other scalars are equal only in one form.
@@ -292,7 +346,9 @@ extension Expr {
     /// assert(try! frame.select([col("a").normalized(.NFC).uniqueCount()]).columns[0].toArray(of: Int.self) == [1])
     /// ```
     public fn normalized(_ form: NormalizationForm) -> Expr {
-        return self.text("normalized(.\(formName(form)))", .Text({ $0.normalized(form) }))
+        return self.text("normalized(.\(formName(form)))") { _ in
+            .Text({ $0.normalized(form) })
+        }
     }
 
     /// How long each text is, in the unit asked for.
@@ -306,13 +362,15 @@ extension Expr {
     /// assert(length(.Bytes) == [8, none] && length(.Scalars) == [4, none] && length(.Graphemes) == [3, none])
     /// ```
     public fn length(in unit: TextUnit) -> Expr {
-        return self.text("length(in: .\(unit))", .Count({ text in
-            return match unit {
-                case .Bytes     => text.utf8Count
-                case .Scalars   => text.count
-                case .Graphemes => text.graphemeCount
-            }
-        }))
+        return self.text("length(in: .\(unit))") { _ in
+            .Count({ text in
+                return match unit {
+                    case .Bytes     => text.utf8Count
+                    case .Scalars   => text.count
+                    case .Graphemes => text.graphemeCount
+                }
+            })
+        }
     }
 
     /// Bytes for each text that are in the order the collator puts the texts in:
@@ -328,11 +386,14 @@ extension Expr {
     /// assert(sorted.columns[0].toArray(of: String.self) == ["arm", "ärm", "zon"])
     /// ```
     public fn collationKey(_ collator: Collator) -> Expr {
-        return self.text("collationKey(\(collator.locale.tag))", .Bytes({ collator.sortKey($0).bytes }))
+        return self.text("collationKey(\(collator.locale.tag))") { _ in
+            .Bytes({ collator.sortKey($0).bytes })
+        }
     }
 
-    fn text(_ call: String, _ function: TextFunction, _ pattern: (any Pattern)? = none) -> Expr {
-        return Expr(.Text(TextOperation(call, function, searching: pattern), node))
+    /// The function is made of the pattern, which each thread has its own of.
+    fn text(_ call: String, _ pattern: (any Pattern)? = none, _ function: @escaping @Sendable ((any Pattern)?) -> TextFunction) -> Expr {
+        return Expr(.Text(TextOperation(call, searching: pattern, function), node))
     }
 }
 

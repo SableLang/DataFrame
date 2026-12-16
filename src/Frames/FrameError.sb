@@ -84,6 +84,10 @@ public union FrameError: Error {
     /// A file could not be written, and why.
     Unwritable(path: String, reason: String)
 
+    /// A query must hold more bytes than `QueryOptions.memoryLimit` lets it; how
+    /// many it came to.
+    MemoryLimitExceeded(limit: Int, needed: Int)
+
     /// What went wrong, for a person.
     public fn description() -> String {
         return match self {
@@ -110,8 +114,22 @@ public union FrameError: Error {
             case .UnknownTimeZone(let expression, let reason) => "\(expression): \(reason)"
             case .Unreadable(let source, let reason)          => "cannot read \(source): \(reason)"
             case .Unwritable(let path, let reason)            => "cannot write \(path): \(reason)"
+            case .MemoryLimitExceeded(let limit, let needed)  => "the query needs to hold \(needed) bytes at least, past its limit of \(limit)"
             case .EvaluationFailed(let expression, let row, let reason) =>
                 row == none ? "\(expression): \(reason)" : "\(expression), row \(row!): \(reason)"
+        }
+    }
+}
+
+extension FrameError {
+    /// The same with the row it names, if any, so many further.
+    fn moved(by rows: Int) -> FrameError {
+        return match self {
+            case .InvalidValue(let name, let row, let reason)                  => .InvalidValue(name: name, row: row + rows, reason: reason)
+            case .EvaluationFailed(let expression, .Some(let row), let reason) => .EvaluationFailed(expression: expression, row: row + rows, reason: reason)
+            case .UnequalLists(let row, let name, let count, let other, let otherCount) =>
+                .UnequalLists(row: row + rows, name: name, count: count, other: other, otherCount: otherCount)
+            default => self
         }
     }
 }
