@@ -8,6 +8,7 @@ module DataFrame
 union BoundNode {
     Column(index: Int)
     Value(Column)
+    RowCount
 
     @indirect
     Unary(UnaryOperation, BoundExpr)
@@ -20,4 +21,7 @@ union BoundNode {
 
     @indirect
     Cast(BoundExpr, orNull: Bool)
+
+    @indirect
+    Aggregate(Aggregation, BoundExpr)
 }

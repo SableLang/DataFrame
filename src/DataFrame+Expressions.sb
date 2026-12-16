@@ -3,9 +3,9 @@ module DataFrame
 // Frames made of expressions over a frame's columns.
 
 extension DataFrame {
-    /// A frame of the expressions' results, in their order. One of no column,
-    /// as `lit(1)`, has its value in every row; where every one is, there is
-    /// one row.
+    /// A frame of the expressions' results, in their order. One that has a
+    /// single value, as `lit(1)` and the aggregates (`Expr.sum` and the others)
+    /// do, has it in every row; where every one is such, there is one row.
     ///
     /// Every expression's types are checked before a row is read. Throws
     /// `FrameError.UnknownColumn`, `.UnsupportedOperation`, `.NotACondition`

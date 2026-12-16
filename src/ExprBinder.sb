@@ -5,8 +5,12 @@ module DataFrame
 struct ExprBinder {
     let schema: Schema
 
-    init(_ schema: Schema) {
+    /// Whether aggregates are of each group's rows, not of them all.
+    let isGrouped: Bool
+
+    init(_ schema: Schema, isGrouped: Bool = false) {
         self.schema = schema
+        self.isGrouped = isGrouped
     }
 
     fn bind(_ node: ExprNode) throws(FrameError) -> BoundExpr {
@@ -16,10 +20,10 @@ struct ExprBinder {
                     throw .UnknownColumn(name: name, known: schema.names)
                 }
 
-                return BoundExpr { node: .Column(index: index), type: schema.fields[index].type, source: node, isConstant: false }
+                return BoundExpr { node: .Column(index: index), type: schema.fields[index].type, source: node, shape: .Rows }
             }
             case .Value(let value) => {
-                return BoundExpr { node: .Value(value), type: value.type, source: node, isConstant: true }
+                return BoundExpr { node: .Value(value), type: value.type, source: node, shape: .Constant }
             }
             case .Null => {
                 throw .UntypedNull(expression: node.text)
@@ -46,7 +50,7 @@ struct ExprBinder {
                     node: .Conditional(condition: condition, value: cast(value, type), other: cast(other, type)),
                     type: type,
                     source: node,
-                    isConstant: condition.isConstant && value.isConstant && other.isConstant,
+                    shape: condition.shape.with(value.shape).with(other.shape),
                 }
             }
             case .Cast(let inner, let type, let orNull) => {
@@ -59,12 +63,36 @@ struct ExprBinder {
                     throw .UnsupportedOperation(expression: node.text, types: [bound.type])
                 }
 
-                return BoundExpr { node: .Cast(bound, orNull: orNull), type: type, source: node, isConstant: bound.isConstant }
+                return BoundExpr { node: .Cast(bound, orNull: orNull), type: type, source: node, shape: bound.shape }
             }
             case .Renamed(let inner, _) => {
                 return try self.bind(inner)
             }
+            case .RowCount => {
+                return BoundExpr { node: .RowCount, type: .I64, source: node, shape: isGrouped ? .Groups : .Constant }
+            }
+            case .Aggregate(let aggregation, let inner) => {
+                return try self.aggregate(aggregation, try self.bind(inner), node)
+            }
         }
+    }
+
+    fn aggregate(_ aggregation: Aggregation, _ operand: BoundExpr, _ node: ExprNode) throws(FrameError) -> BoundExpr {
+        if operand.shape != .Rows {
+            throw .NothingToAggregate(expression: node.text)
+        }
+
+        guard let type = aggregation.result(of: operand.type) else {
+            throw .UnsupportedOperation(expression: node.text, types: [operand.type])
+        }
+
+        let made = BoundExpr {
+            node: .Aggregate(aggregation, cast(operand, aggregation.operand(of: operand.type))),
+            type: type == .F32 && !aggregation.isPick ? .F64 : type,
+            source: node,
+            shape: isGrouped ? .Groups : .Constant,
+        }
+        return cast(made, type)
     }
 
     /// A Bool expression; a null is one that never holds.
@@ -119,7 +147,7 @@ struct ExprBinder {
             throw .UnsupportedOperation(expression: node.text, types: [operand.type])
         }
 
-        return BoundExpr { node: .Unary(operation, operand), type: type, source: node, isConstant: operand.isConstant }
+        return BoundExpr { node: .Unary(operation, operand), type: type, source: node, shape: operand.shape }
     }
 
     /// The operation with its operands cast to what it works on; none where
@@ -130,7 +158,7 @@ struct ExprBinder {
                 node: .Binary(operation, left, right),
                 type: type,
                 source: node,
-                isConstant: left.isConstant && right.isConstant,
+                shape: left.shape.with(right.shape),
             }
         }
 
@@ -256,13 +284,13 @@ fn cast(_ bound: BoundExpr, _ type: DataType) -> BoundExpr {
         return bound
     }
 
-    return BoundExpr { node: .Cast(bound, orNull: false), type: type, source: bound.source, isConstant: bound.isConstant }
+    return BoundExpr { node: .Cast(bound, orNull: false), type: type, source: bound.source, shape: bound.shape }
 }
 
 fn null(of type: DataType, _ node: ExprNode) -> BoundExpr {
     var builder = ColumnBuilder(type)
     builder.appendNull()
-    return BoundExpr { node: .Value(Column(builder.finish())), type: type, source: node, isConstant: true }
+    return BoundExpr { node: .Value(Column(builder.finish())), type: type, source: node, shape: .Constant }
 }
 
 /// A value written in an expression, as the type of what it is beside where
@@ -284,7 +312,7 @@ fn adapted(_ bound: BoundExpr, to other: BoundExpr) -> BoundExpr {
     } else if bound.type == .F64 && type == .F32 || bound.type == .String && type == .Categorical {
         // As it is there: F32 columns hold no 0.1 but the nearest F32.
     } else if case .Datetime(let unit, let zone) = bound.type, case .Datetime(_, let there) = type, zone != none && there != none {
-        return BoundExpr { node: .Value(relabelled(value, .Datetime(unit: unit, zone: there))), type: .Datetime(unit: unit, zone: there), source: bound.source, isConstant: true }
+        return BoundExpr { node: .Value(relabelled(value, .Datetime(unit: unit, zone: there))), type: .Datetime(unit: unit, zone: there), source: bound.source, shape: .Constant }
     } else {
         return bound
     }
@@ -298,5 +326,5 @@ fn adapted(_ bound: BoundExpr, to other: BoundExpr) -> BoundExpr {
         return bound
     }
 
-    return BoundExpr { node: .Value(column), type: type, source: bound.source, isConstant: true }
+    return BoundExpr { node: .Value(column), type: type, source: bound.source, shape: .Constant }
 }

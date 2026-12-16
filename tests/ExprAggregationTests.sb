@@ -1,0 +1,245 @@
+module ExprAggregationTests
+
+import DataFrame
+import Sable.Math
+import Sable.Testing
+import Sable.Time
+
+let numeric: DataType[>..] = [.I8, .I16, .I32, .I64, .U8, .U16, .U32, .U64, .F32, .F64, .Decimal(precision: 9, scale: 2)]
+
+/// The aggregate of the column over the whole frame.
+fn one(_ column: Column, _ made: (Expr) -> Expr) throws(FrameError) -> Column {
+    return try DataFrame([Series("a", column)]).select([made(col("a"))]).columns[0].column
+}
+
+fn cast(_ column: Column, _ type: DataType) -> Column => try! one(column) { $0.cast(to: type) }
+
+fn error(_ column: Column, _ made: (Expr) -> Expr) -> String {
+    do {
+        _ = try one(column, made)
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+/// Every aggregate there is.
+fn every(_ a: Expr) -> Expr[>..] {
+    return [
+        a.sum().renamed("sum"),
+        a.mean().renamed("mean"),
+        a.min().renamed("min"),
+        a.max().renamed("max"),
+        a.count().renamed("count"),
+        a.uniqueCount().renamed("uniqueCount"),
+        a.first().renamed("first"),
+        a.last().renamed("last"),
+        a.quantile(0.25).renamed("quantile"),
+        a.variance().renamed("variance"),
+        a.standardDeviation(.Population).renamed("deviation"),
+    ]
+}
+
+@test
+fn numbersOfEveryTypeAreAggregated() throws {
+    for type in numeric {
+        let frame = try DataFrame([Series("a", cast(Column([none, 4, 2, none, 9, 2]), type))])
+        let row = try frame.select(every(col("a")).map { $0.cast(to: .F64) }).row(at: 0)
+        fn value(_ name: String) -> F64? => row.value(in: name, as: F64.self)
+
+        expect(value("sum") == 17 && value("min") == 2 && value("max") == 9, "\(type)")
+        expect(value("count") == 4 && value("uniqueCount") == 4, "\(type)")
+        expect(value("first") == none && value("last") == 2, "\(type)")
+        expect(value("mean") == 4.25 && value("quantile") == 2, "\(type)")
+        // 32.75 / 3, as near as an F32 is.
+        expect((value("variance")! - 10.916666666666666).abs() < 1e-5, "\(type)")
+        expect((value("deviation")! - 2.8613807855648994).abs() < 1e-5, "\(type)")
+    }
+}
+
+@test
+fn resultsHaveTheirTypes() throws {
+    let wanted: (DataType, DataType, DataType, DataType)[>..] = [
+        (.I8, .I64, .F64, .F64),
+        (.I64, .I64, .F64, .F64),
+        (.U16, .U64, .F64, .F64),
+        (.F32, .F32, .F32, .F32),
+        (.F64, .F64, .F64, .F64),
+        (.Decimal(precision: 9, scale: 2), .Decimal(precision: 38, scale: 2), .Decimal(precision: 38, scale: 6), .F64),
+    ]
+    for (type, sum, mean, spread) in wanted {
+        let schema = try Schema([Field("a", type)])
+        expect(try col("a").sum().field(in: schema).type == sum && col("a").mean().field(in: schema).type == mean, "\(type)")
+        expect(try col("a").variance().field(in: schema).type == spread && col("a").quantile(0.5).field(in: schema).type == spread, "\(type)")
+        expect(try col("a").min().field(in: schema).type == type && col("a").uniqueCount().field(in: schema).type == .I64, "\(type)")
+    }
+}
+
+@test
+fn nothingHasNoAggregateButASumAndACount() throws {
+    let nulls: Int?[>..] = [none, none]
+    for type in numeric {
+        for column in [cast(Column(nulls), type), cast(Column([] as Int[>..]), type)] {
+            let made = try DataFrame([Series("a", column)]).select(every(col("a")))
+            expect(made.rowCount == 1)
+            for series in made.columns {
+                let isCount = series.name == "sum" || series.name == "count" || series.name == "uniqueCount"
+                expect(series.nullCount == (isCount ? 0 : 1), "\(series.name) of \(type)")
+            }
+
+            expect(try made.select([col("sum").cast(to: .I64)]).columns[0].toArray(of: Int.self) == [0])
+            expect(made.row(at: 0).value(in: "uniqueCount", as: Int.self) == (column.count == 0 ? 0 : 1))
+        }
+    }
+}
+
+@test
+fn otherTypesAreAggregated() throws {
+    let bools = Column([true, none, false, true])
+    expect(try one(bools) { $0.sum() }.toArray(of: Int.self) == [2])
+    expect(try one(bools) { $0.mean() }.toArray(of: F64.self) == [2.0 / 3.0])
+    expect(try one(bools) { $0.min() }.toArray(of: Bool.self) == [false])
+    expect(try one(bools) { $0.max() }.toArray(of: Bool.self) == [true])
+    expect(try one(bools) { $0.uniqueCount() }.toArray(of: Int.self) == [3])
+
+    for type in [DataType.String, .Categorical] {
+        let text = Column(["b", none, "é", "a", "b"], type: type)
+        let made = try DataFrame([Series("a", text)]).select([col("a").min(), col("a").max().renamed("max"), col("a").first().renamed("first"), col("a").last().renamed("last")])
+        expect(made.schema.fields[0].type == type)
+        expect(made.columns.map { $0.value(at: 0, as: String.self)! } == ["a", "é", "b", "b"])
+        expect(try one(text) { $0.uniqueCount() }.toArray(of: Int.self) == [4])
+        expect(try one(text) { $0.count() }.toArray(of: Int.self) == [4])
+    }
+
+    let (low, high): (U8[:], U8[:]) = ([1], [1, 0])
+    let bytes = Column([high, low, none, high])
+    expect(try one(bytes) { $0.min() }.value(at: 0, as: U8[:].self)! == low)
+    expect(try one(bytes) { $0.max() }.value(at: 0, as: U8[:].self)! == high)
+    expect(try one(bytes) { $0.uniqueCount() }.toArray(of: Int.self) == [3])
+
+    expect(try one(Column([] as String[>..])) { $0.max() }.toArray(of: String.self) == [none])
+    expect(try one(Column([none] as String?[>..], type: .Categorical)) { $0.min() }.toArray(of: String.self) == [none])
+}
+
+@test
+fn timesAreAggregated() throws {
+    let day = Date.of(year: 1969, month: 12, day: 30)!
+    let next = Date.of(year: 1969, month: 12, day: 31)!
+    let days = try Column([next, none, day])
+    expect(try one(days) { $0.min() }.toArray(of: Date.self) == [day])
+    expect(try one(days) { $0.uniqueCount() }.toArray(of: Int.self) == [3])
+    let noon = LocalDateTime.of(year: 1969, month: 12, day: 30, hour: 12, minute: 0, second: 0)!
+    expect(try one(days) { $0.mean() }.toArray(of: LocalDateTime.self) == [noon])
+
+    let moments = try Column([noon.assumingUtc(), none, noon.adding(Duration.seconds(1)).assumingUtc()], type: .Datetime(unit: .Second, zone: "Europe/Prague"))
+    let mean = try one(moments) { $0.mean() }
+    expect(mean.type == moments.type && mean.toArray(of: UtcDateTime.self) == [noon.assumingUtc()])
+
+    let spans = try Column([Duration.seconds(-3), Duration.seconds(-4), none], type: .Duration(unit: .Second))
+    expect(try one(spans) { $0.sum() }.toArray(of: Duration.self) == [Duration.seconds(-7)])
+    expect(try one(spans) { $0.mean() }.toArray(of: Duration.self) == [Duration.seconds(-4)])
+    expect(try one(spans) { $0.max() }.toArray(of: Duration.self) == [Duration.seconds(-3)])
+    expect(try one(Column([none] as Duration?[>..])) { $0.mean() }.nullCount == 1)
+}
+
+@test
+fn floatsKeepNaNApart() throws {
+    let mixed = Column([F64.nan, 2, none, 1])
+    expect(try one(mixed) { $0.min() }.toArray(of: F64.self) == [1])
+    expect(try one(mixed) { $0.max() }.toArray(of: F64.self) == [2])
+    expect(try one(Column([F64.nan, F64.nan])) { $0.max() }.value(at: 0, as: F64.self)!.isNaN)
+    expect(try one(mixed) { $0.count() }.toArray(of: Int.self) == [3])
+    for made in [col("a").sum(), col("a").mean(), col("a").quantile(0.5), col("a").variance(), col("a").standardDeviation()] {
+        expect(try DataFrame([Series("a", mixed)]).select([made]).columns[0].value(at: 0, as: F64.self)!.isNaN)
+    }
+
+    expect(try one(Column([F64.nan, -F64.nan, 0.0, -0.0, 1])) { $0.uniqueCount() }.toArray(of: Int.self) == [3])
+    expect(try one(Column([F32.nan, -F32.nan, 0.0, -0.0, 1])) { $0.uniqueCount() }.toArray(of: Int.self) == [3])
+    expect(try one(Column([F64.infinity, 1])) { $0.sum() }.toArray(of: F64.self) == [F64.infinity])
+    // Lost by a plain sum.
+    expect(try one(Column([1e100, 1.0, -1e100])) { $0.sum() }.toArray(of: F64.self) == [1])
+}
+
+@test
+fn sumsAreExactOrAnError() throws {
+    expect(try one(Column([Int.max, 1, -1])) { $0.sum() }.toArray(of: Int.self) == [Int.max])
+    expect(try one(Column([U64.max])) { $0.sum() }.toArray(of: U64.self) == [U64.max])
+    expect(error(Column([Int.max, 1])) { $0.sum() } == "col(\"a\").sum(): the sum does not fit I64")
+    expect(try one(Column([Int.max, Int.max])) { $0.mean() }.toArray(of: F64.self) == [9223372036854775807.0])
+    let wide = DataType.Decimal(precision: 38, scale: 0)
+    let nines = cast(Column(["9".repeated(38), "9".repeated(38)]), wide)
+    expect(error(nines) { $0.sum() }.hasSuffix("the sum does not fit Decimal(38, 0)"))
+    expect(error(nines) { $0.mean() }.hasSuffix("the mean does not fit Decimal(38, 6)"))
+    let thirds = try Column([Decimal(1), Decimal(0), Decimal(0)], type: .Decimal(precision: 3, scale: 0))
+    expect(try one(thirds) { $0.mean() }.toArray(of: Decimal.self) == [Decimal(333333, scale: 6)])
+}
+
+@test
+fn quantilesLieBetweenValues() throws {
+    let column = Column([4, 1, none, 3, 2])
+    for (share, value) in [(0.0, 1.0), (0.25, 1.75), (0.5, 2.5), (1.0, 4.0)] {
+        expect(try one(column) { $0.quantile(share) }.toArray(of: F64.self) == [value])
+    }
+
+    expect(try one(Column([7])) { $0.quantile(0.3) }.toArray(of: F64.self) == [7])
+    expectPanic { _ = col("a").quantile(1.5) }
+}
+
+@test
+fn aSampleIsOfAtLeastTwo() throws {
+    expect(try one(Column([7, none])) { $0.variance() }.toArray(of: F64.self) == [none])
+    expect(try one(Column([7, none])) { $0.standardDeviation() }.toArray(of: F64.self) == [none])
+    expect(try one(Column([7, none])) { $0.variance(.Population) }.toArray(of: F64.self) == [0])
+}
+
+@test
+fn aggregatesStandBesideRows() throws {
+    let frame = try DataFrame([Series("a", [1, 2, none, 9])])
+    let made = try frame.select([col("a") - col("a").min(), Expr.rowCount, (col("a").max() * 2).renamed("b")])
+    expect(made.columns[0].toArray(of: Int.self) == [0, 1, none, 8])
+    expect(made.columns[1].toArray(of: Int.self) == [4, 4, 4, 4] && made.columns[2].toArray(of: Int.self) == [18, 18, 18, 18])
+    expect(try frame.filter(col("a") >= col("a").mean()).columns[0].toArray(of: Int.self) == [9])
+    expect(try frame.filter(Expr.rowCount > 9).rowCount == 0)
+    expect(try frame.withColumns([col("a").count().renamed("n")]).columns[1].toArray(of: Int.self) == [3, 3, 3, 3])
+    expect(try frame.head(0).select([Expr.rowCount, col("a").sum()]).rowCount == 1)
+    expect(try frame.head(0).withColumns([col("a").sum().renamed("n")]).rowCount == 0)
+}
+
+@test
+fn severalChunksAreOne() throws {
+    let column = try Column([5, none]).appending(Column([1])).appending(Column([none, 3]))
+    expect(try one(column) { $0.sum() }.toArray(of: Int.self) == [9])
+    expect(try one(column) { $0.min() }.toArray(of: Int.self) == [1])
+    expect(try one(column) { $0.last() }.toArray(of: Int.self) == [3])
+}
+
+@test
+fn whatHasNoAggregateIsRefused() {
+    let text = Column(["a"])
+    expect(error(text) { $0.sum() } == "col(\"a\").sum(): there is no such operation on String")
+    expect(error(text) { $0.mean() }.hasSuffix("on String"))
+    expect(error(text) { $0.quantile(0.5) } == "col(\"a\").quantile(0.5): there is no such operation on String")
+    expect(error(Column([true])) { $0.variance(.Population) } == "col(\"a\").variance(.Population): there is no such operation on Bool")
+    expect(error(try! Column([UtcDateTime.unixEpoch])) { $0.sum() }.contains("no such operation"))
+    expect(error(text) { $0.max().count() } == "col(\"a\").max().count(): an aggregate is of a value for each row, and there is only one")
+    expect(error(text) { _ in lit(1).sum() }.hasPrefix("1.sum(): an aggregate is of"))
+}
+
+@test
+fn eachIsWrittenAsItsSource() {
+    let a = col("a")
+    expect(every(a + 1).map { "\($0)" } == [
+        "(col(\"a\") + 1).sum().renamed(\"sum\")",
+        "(col(\"a\") + 1).mean().renamed(\"mean\")",
+        "(col(\"a\") + 1).min().renamed(\"min\")",
+        "(col(\"a\") + 1).max().renamed(\"max\")",
+        "(col(\"a\") + 1).count().renamed(\"count\")",
+        "(col(\"a\") + 1).uniqueCount().renamed(\"uniqueCount\")",
+        "(col(\"a\") + 1).first().renamed(\"first\")",
+        "(col(\"a\") + 1).last().renamed(\"last\")",
+        "(col(\"a\") + 1).quantile(0.25).renamed(\"quantile\")",
+        "(col(\"a\") + 1).variance().renamed(\"variance\")",
+        "(col(\"a\") + 1).standardDeviation(.Population).renamed(\"deviation\")",
+    ])
+    expect("\(Expr.rowCount)" == "Expr.rowCount")
+}

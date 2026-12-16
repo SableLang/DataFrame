@@ -1,0 +1,94 @@
+module DataFrame
+
+/// Which group each row is in. Groups are numbered in the order of their first
+/// rows.
+struct Grouping {
+    // The group of each row, or one for them all, with a step of 0.
+    let ids: Int[>..]
+    let step: Int
+
+    /// How many groups there are.
+    let count: Int
+
+    /// The first row of each; empty for `whole`.
+    let firsts: Int[>..]
+
+    /// Every row in one group, which is there without any too.
+    static let whole: Grouping = Grouping { ids: [0], step: 0, count: 1, firsts: [] }
+
+    fn group(of row: Int) -> Int => ids[row * step]
+
+    /// The rows grouped by their values in every chunk, which has one for each:
+    /// null is a value, every NaN is the same, and 0 is -0.
+    static fn by(_ chunks: ColumnChunk[:]) -> Grouping {
+        var grouping = byValue(chunks[0])
+        for chunk in chunks[1...] {
+            // A pair of numbers is one number: both are below the row count.
+            let (before, next) = (grouping, byValue(chunk))
+            grouping = distinct(chunk.count) { before.ids[$0] * next.count + next.ids[$0] }
+        }
+
+        return grouping
+    }
+}
+
+/// The rows grouped by a key of each.
+fn distinct<K: Hashable>(_ count: Int, _ key: (Int) -> K) -> Grouping {
+    var known: Dictionary<K, Int> = [:]
+    var ids: Int[>..] = []
+    var firsts: Int[>..] = []
+    ids.reserveCapacity(count)
+    for row in 0..<count {
+        let id = known.orInsert(key(row), firsts.count)
+        if id == firsts.count {
+            firsts.append(row)
+        }
+
+        ids.append(id)
+    }
+
+    return Grouping { ids: ids, step: 1, count: firsts.count, firsts: firsts }
+}
+
+fn byValue(_ chunk: ColumnChunk) -> Grouping {
+    fn grouped<K: Hashable>(_ key: (Int) -> K) -> Grouping {
+        if chunk.validity == none {
+            return distinct(chunk.count, key)
+        }
+
+        return distinct(chunk.count) { chunk.isNull(at: $0) ? none as K? : key($0) }
+    }
+
+    fn numbers<T: FixedWidthElement & Hashable>(_ type: T.Type) -> Grouping {
+        let values = chunk.values(as: T.self)
+        return grouped { values[$0] }
+    }
+
+    if chunk.type == .Categorical {
+        let codes = chunk.values(as: I32.self)
+        let ranks = ranks(of: chunk.dictionary[0])
+        return grouped { ranks[Int(codes[$0])] }
+    }
+
+    return match chunk.type.physical {
+        case .I8   => numbers(I8.self)
+        case .I16  => numbers(I16.self)
+        case .I32  => numbers(I32.self)
+        case .I64  => numbers(I64.self)
+        case .I128 => numbers(I128.self)
+        case .U8   => numbers(U8.self)
+        case .U16  => numbers(U16.self)
+        case .U32  => numbers(U32.self)
+        case .U64  => numbers(U64.self)
+        case .F32 => {
+            let values = chunk.values(as: F32.self)
+            return grouped { values[$0] != values[$0] ? F32.nan.bits : values[$0] == 0 ? 0 : values[$0].bits }
+        }
+        case .F64 => {
+            let values = chunk.values(as: F64.self)
+            return grouped { values[$0] != values[$0] ? F64.nan.bits : values[$0] == 0 ? 0 : values[$0].bits }
+        }
+        case .Bool   => grouped { chunk.bits[$0] }
+        case .Binary => grouped { U8[:].load(from: chunk, at: $0) }
+    }
+}

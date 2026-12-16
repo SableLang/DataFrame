@@ -17,6 +17,8 @@ union ExprNode {
     Conditional(condition: ExprNode, value: ExprNode, other: ExprNode)
     Cast(ExprNode, type: DataType, orNull: Bool)
     Renamed(ExprNode, name: String)
+    RowCount
+    Aggregate(Aggregation, ExprNode)
 
     /// The name given, or the first column's; none where there is neither.
     var name: String? {
@@ -29,6 +31,8 @@ union ExprNode {
                 case .Conditional(_, let value, let other) => value.name ?? other.name
                 case .Cast(let node, _, _)                 => node.name
                 case .Renamed(_, let name)                 => name
+                case .RowCount                             => "rowCount"
+                case .Aggregate(_, let node)               => node.name
             }
         }
     }
@@ -52,6 +56,8 @@ union ExprNode {
                     "when(\(condition.text), then: \(value.text), otherwise: \(other.text))"
                 case .Cast(let node, let type, let orNull) => "\(node.operandText).cast(to: \(type)\(orNull ? ", orNull: true" : ""))"
                 case .Renamed(let node, let name)          => "\(node.operandText).renamed(\"\(name)\")"
+                case .RowCount                             => "Expr.rowCount"
+                case .Aggregate(let aggregation, let node) => "\(node.operandText).\(aggregation.text)"
             }
         }
     }

@@ -38,7 +38,7 @@ extension DataFrame {
         for at in (0..<keys.count).reversed() {
             let values = try evaluator.evaluate(bound[at])
             if !bound[at].isConstant && rowCount > 1 {
-                order = reordered(order, by: values.rechunked().chunks[0], keys[at])
+                order = reordered(order, by: values.whole, keys[at])
             }
         }
 
@@ -47,7 +47,7 @@ extension DataFrame {
             return self
         }
 
-        let moved = columns.map { Series($0.name, Column($0.column.rechunked().chunks[0].taking(order))) }
+        let moved = columns.map { Series($0.name, Column($0.column.whole.taking(order))) }
         return DataFrame(moved, schema: schema, rowCount: rowCount)
     }
 }

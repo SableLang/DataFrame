@@ -1,0 +1,76 @@
+module DataFrame
+
+import Sable.Math
+
+/// What makes one value of a group's many.
+@derive(Equatable)
+union Aggregation {
+    Sum
+    Mean
+    Minimum
+    Maximum
+    Count
+    UniqueCount
+    First
+    Last
+    Quantile(F64)
+    Variance(VarianceKind)
+    StandardDeviation(VarianceKind)
+
+    /// The call as it is written.
+    var text: String {
+        get {
+            return match self {
+                case .Sum                         => "sum()"
+                case .Mean                        => "mean()"
+                case .Minimum                     => "min()"
+                case .Maximum                     => "max()"
+                case .Count                       => "count()"
+                case .UniqueCount                 => "uniqueCount()"
+                case .First                       => "first()"
+                case .Last                        => "last()"
+                case .Quantile(let share)         => "quantile(\(share))"
+                case .Variance(let kind)          => kind == .Sample ? "variance()" : "variance(.Population)"
+                case .StandardDeviation(let kind) => kind == .Sample ? "standardDeviation()" : "standardDeviation(.Population)"
+            }
+        }
+    }
+
+    /// Whether the result is one of the values.
+    var isPick: Bool => self == .Minimum || self == .Maximum || self == .First || self == .Last
+
+    /// The type of the result for values of a type; none where there is none.
+    fn result(of type: DataType) -> DataType? {
+        let isSpan = match type {
+            case .Duration(_) => true
+            default           => false
+        }
+
+        return match self {
+            case .Minimum | .Maximum | .First | .Last => type
+            case .Count | .UniqueCount                => .I64
+            case .Sum => match type {
+                case .Decimal(_, let scale) => .Decimal(precision: 38, scale: scale)
+                default =>
+                    isSigned(type) || type == .Bool ? .I64 : isInteger(type) ? .U64 : isFloat(type) || isSpan ? type : none
+            }
+            case .Mean => match type {
+                case .Decimal(_, let scale) => .Decimal(precision: 38, scale: larger(scale, 6))
+                case .Date                  => .Datetime(unit: .Millisecond, zone: none)
+                case .Datetime(_, _)        => type
+                default                     => isInteger(type) || type == .Bool ? .F64 : isFloat(type) || isSpan ? type : none
+            }
+            default => type == .F32 ? .F32 : isNumeric(type) ? .F64 : none
+        }
+    }
+
+    /// The type its values are cast to first, so that there are few kinds to
+    /// work on.
+    fn operand(of type: DataType) -> DataType {
+        return match self {
+            case .Sum | .Mean                                        => type == .F32 ? .F64 : type == .Bool ? .U8 : type == .Date ? .Datetime(unit: .Millisecond, zone: none) : type
+            case .Quantile(_) | .Variance(_) | .StandardDeviation(_) => .F64
+            default                                                  => type
+        }
+    }
+}

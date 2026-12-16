@@ -46,6 +46,14 @@ public union FrameError: Error {
     /// Nothing says what type a null in an expression is.
     UntypedNull(expression: String)
 
+    /// An expression has a value for each row where one for each group is
+    /// wanted: aggregate it.
+    NotAggregated(expression: String)
+
+    /// An aggregate of what has no value for each row: a constant, or another
+    /// aggregate.
+    NothingToAggregate(expression: String)
+
     /// A value of an expression could not be worked out: for which row, none
     /// where it is the same for every one, and why.
     EvaluationFailed(expression: String, row: Int?, reason: String)
@@ -66,6 +74,8 @@ public union FrameError: Error {
                 "\(expression): there is no such operation on \(typeNames(types))"
             case .NotACondition(let expression, let type) => "\(expression): a condition is Bool, and this is \(type)"
             case .UntypedNull(let expression)             => "\(expression): nothing says what type the null is: cast it to one"
+            case .NotAggregated(let expression)           => "\(expression): this has a value for each row, not one for each group: aggregate it"
+            case .NothingToAggregate(let expression)      => "\(expression): an aggregate is of a value for each row, and there is only one"
             case .EvaluationFailed(let expression, let row, let reason) =>
                 row == none ? "\(expression): \(reason)" : "\(expression), row \(row!): \(reason)"
         }

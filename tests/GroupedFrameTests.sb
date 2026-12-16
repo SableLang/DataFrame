@@ -1,0 +1,206 @@
+module GroupedFrameTests
+
+import DataFrame
+import Sable.Math
+import Sable.Testing
+import Sable.Time
+
+fn sales() -> DataFrame {
+    return try! DataFrame([
+        Series("shop", ["b", "a", none, "b", "a", "b", none]),
+        Series("kind", [1, 1, 2, none, 1, 1, 2]),
+        Series("price", [10.0, 2, 3, none, 6, 20, none]),
+    ])
+}
+
+@test
+fn everyAggregateIsOfItsGroup() throws {
+    let price = col("price")
+    let made = try sales().grouped(by: [col("shop")]).aggregated([
+        Expr.rowCount,
+        price.sum(),
+        price.mean().renamed("mean"),
+        price.min().renamed("min"),
+        price.max().renamed("max"),
+        price.count().renamed("count"),
+        price.uniqueCount().renamed("unique"),
+        price.first().renamed("first"),
+        price.last().renamed("last"),
+        price.quantile(0.5).renamed("median"),
+        price.variance().renamed("variance"),
+        price.standardDeviation(.Population).renamed("deviation"),
+    ])
+    expect(made.rowCount == 3 && made.columns[0].toArray(of: String.self) == ["b", "a", none])
+    fn integers(_ name: String) -> Int?[>..] => try! made.column(name).toArray(of: Int.self)
+    fn floats(_ name: String) -> F64?[>..] => try! made.column(name).toArray(of: F64.self)
+
+    expect(integers("rowCount") == [3, 2, 2] && integers("count") == [2, 2, 1] && integers("unique") == [3, 2, 2])
+    expect(floats("price") == [30, 8, 3] && floats("mean") == [15, 4, 3])
+    expect(floats("min") == [10, 2, 3] && floats("max") == [20, 6, 3])
+    expect(floats("first") == [10, 2, 3] && floats("last") == [20, 6, none])
+    expect(floats("median") == [15, 4, 3] && floats("variance") == [50, 8, none] && floats("deviation") == [5, 2, 0])
+}
+
+@test
+fn aGroupOfNullsHasNoValue() throws {
+    let frame = try DataFrame([Series("k", [1, 2, 2]), Series("a", [5, none, none]), Series("t", ["x", none, none], type: .Categorical)])
+    let made = try frame.grouped(by: [col("k")]).aggregated([
+        col("a").sum(),
+        col("a").mean().renamed("mean"),
+        col("a").min().renamed("min"),
+        col("a").quantile(0.5).renamed("median"),
+        col("a").variance(.Population).renamed("variance"),
+        col("t").max(),
+    ])
+    expect(made.columns[1].toArray(of: Int.self) == [5, 0])
+    expect(made.columns[2].toArray(of: F64.self) == [5, none] && made.columns[3].toArray(of: Int.self) == [5, none])
+    expect(made.columns[4].toArray(of: F64.self) == [5, none] && made.columns[5].toArray(of: F64.self) == [0, none])
+    expect(made.columns[6].toArray(of: String.self) == ["x", none])
+}
+
+@test
+fn severalKeysMakeAGroupOfEachPair() throws {
+    let made = try sales().grouped(by: [col("shop"), col("kind")]).aggregated([Expr.rowCount])
+    expect(made.columns[0].toArray(of: String.self) == ["b", "a", none, "b"])
+    expect(made.columns[1].toArray(of: Int.self) == [1, 1, 2, none])
+    expect(made.columns[2].toArray(of: Int.self) == [2, 2, 2, 1])
+
+    let third = try sales().grouped(by: [col("kind"), col("shop"), col("price") > 5]).aggregated([Expr.rowCount])
+    expect(third.rowCount == 6)
+}
+
+@test
+fn everyTypeIsAKey() throws {
+    let noon = UtcDateTime.unixEpoch
+    let (one, two): (U8[:], U8[:]) = ([1], [1, 2])
+    var keys: Column[>..] = [
+        Column([true, none, false, true, none]),
+        Column(["x", none, "y", "x", none]),
+        Column(["x", none, "y", "x", none], type: .Categorical),
+        Column([one, none, two, one, none]),
+        try Column([noon, none, noon.adding(Duration.seconds(1)), noon, none]),
+        try Column([noon.local, none, noon.adding(Duration.seconds(1)).local, noon.local, none]),
+        try Column([noon.local.date, none, noon.adding(Duration.days(1)).local.date, noon.local.date, none]),
+        try Column([Duration.zero, none, Duration.seconds(1), Duration.zero, none]),
+    ]
+    let numbers = try DataFrame([Series("a", [1, none, 2, 1, none])])
+    for type in [DataType.I8, .I16, .I32, .I64, .U8, .U16, .U32, .U64, .F32, .F64, .Decimal(precision: 5, scale: 1)] {
+        keys.append(try numbers.select([col("a").cast(to: type)]).columns[0].column)
+    }
+
+    for key in keys {
+        let frame = try DataFrame([Series("key", key), Series("row", [0, 1, 2, 3, 4])])
+        let made = try frame.grouped(by: [col("key")]).aggregated([col("row").sum(), col("row").first().renamed("first")])
+        expect(made.columns[0].type == key.type && made.columns[0].column.isNull(at: 1) && made.columns[0].nullCount == 1, "\(key.type)")
+        expect(made.columns[1].toArray(of: Int.self) == [3, 5, 2] && made.columns[2].toArray(of: Int.self) == [0, 1, 2], "\(key.type)")
+        let texts = try made.select([col("key").cast(to: .String)]).columns[0]
+        if key.type != .Binary {
+            let all = try frame.select([col("key").cast(to: .String)]).columns[0]
+            expect(texts.value(at: 0, as: String.self) == all.value(at: 0, as: String.self) && texts.value(at: 2, as: String.self) == all.value(at: 2, as: String.self))
+        }
+    }
+}
+
+@test
+fn floatsThatAreEqualAreOneKey() throws {
+    let frame = try DataFrame([Series("k", [0.0, F64.nan, -0.0, -F64.nan])])
+    expect(try frame.grouped(by: [col("k")]).aggregated([Expr.rowCount]).columns[1].toArray(of: Int.self) == [2, 2])
+}
+
+@test
+fn keysAreExpressions() throws {
+    let made = try sales().grouped(by: [(col("price") > 5).renamed("dear")]).aggregated([col("price").sum()])
+    expect(made.columns[0].toArray(of: Bool.self) == [true, false, none] && made.columns[1].toArray(of: F64.self) == [36, 5, 0])
+    expect(try sales().grouped(by: [lit("all")]).aggregated([Expr.rowCount]).columns[1].toArray(of: Int.self) == [7])
+}
+
+@test
+fn aggregatesAreWorkedWith() throws {
+    let groups = try sales().grouped(by: [col("shop")])
+    let price = col("price")
+    let made = try groups.aggregated([
+        (price.sum() / Expr.rowCount).renamed("perRow"),
+        when(price.max() > 10, then: "dear", otherwise: "cheap").renamed("class"),
+        lit(1).renamed("one"),
+        // Each row beside its own group's mean.
+        (price - price.mean()).max().renamed("above"),
+        price.sum().cast(to: .I64).renamed("whole"),
+        (price.last().isNull | Expr.null).renamed("open"),
+    ])
+    expect(made.columns[1].toArray(of: F64.self) == [10, 4, 1.5])
+    expect(made.columns[2].toArray(of: String.self) == ["dear", "cheap", "cheap"])
+    expect(made.columns[3].toArray(of: Int.self) == [1, 1, 1])
+    expect(made.columns[4].toArray(of: F64.self) == [5, 2, 0])
+    expect(made.columns[5].toArray(of: Int.self) == [30, 8, 3])
+    expect(made.columns[6].toArray(of: Bool.self) == [none, none, true])
+}
+
+@test
+fn anEmptyFrameHasNoGroups() throws {
+    let groups = try sales().head(0).grouped(by: [col("shop"), col("kind")])
+    let made = try groups.aggregated([Expr.rowCount, col("price").max(), col("price").quantile(0.5).renamed("q"), col("shop").first().renamed("s"), col("price").uniqueCount().renamed("u")])
+    expect(groups.groupCount == 0 && made.rowCount == 0 && made.schema.fields[1].type == .I64 && made.schema.fields[2].type == .I64)
+    expect(made.columns[4].count == 0)
+}
+
+@test
+fn withoutKeysThereIsOneGroup() throws {
+    let made = try sales().grouped(by: []).aggregated([Expr.rowCount, (col("price") - col("price").min()).sum()])
+    expect(made.rowCount == 1 && made.columns[0].toArray(of: Int.self) == [7] && made.columns[1].toArray(of: F64.self) == [31])
+    expect(try sales().head(0).grouped(by: []).aggregated([Expr.rowCount]).columns[0].toArray(of: Int.self) == [0])
+    expect(try sales().grouped(by: []).aggregated([]).columnCount == 0)
+}
+
+@test
+fn groupsAloneAreTheDistinctKeys() throws {
+    let made = try sales().grouped(by: [col("shop")]).aggregated([])
+    expect(made.schema.names == ["shop"] && made.rowCount == 3)
+}
+
+@test
+fn whatIsNotOneValueAGroupIsRefused() throws {
+    let groups = try sales().grouped(by: [col("shop")])
+    expectThrows(FrameError.NotAggregated(expression: "col(\"price\")")) { _ = try groups.aggregated([col("price")]) }
+    expectThrows(FrameError.NotAggregated(expression: "col(\"price\") - col(\"price\").min()")) { _ = try groups.aggregated([col("price") - col("price").min()]) }
+    expectThrows(FrameError.NothingToAggregate(expression: "Expr.rowCount.max()")) { _ = try groups.aggregated([Expr.rowCount.max()]) }
+    expectThrows(FrameError.RepeatedName(name: "shop", first: 0, second: 1)) { _ = try groups.aggregated([col("shop").count()]) }
+    expectThrows(FrameError.RepeatedName(name: "shop", first: 0, second: 1)) { _ = try sales().grouped(by: [col("shop"), col("shop") + "x"]) }
+    expect((try? sales().grouped(by: [col("town")])) == none)
+    expect(FrameError.NotAggregated(expression: "col(\"a\")").description() == "col(\"a\"): this has a value for each row, not one for each group: aggregate it")
+}
+
+@test
+fn anErrorNamesTheGroup() throws {
+    let frame = try DataFrame([Series("k", ["a", "b", "b"]), Series("n", [1, Int.max, 1])])
+    expectThrows(FrameError.EvaluationFailed(expression: "col(\"n\").sum()", row: 1, reason: "the sum does not fit I64")) {
+        _ = try frame.grouped(by: [col("k")]).aggregated([col("n").sum()])
+    }
+}
+
+@test
+fn groupsAreThoseOfAPlainCount() {
+    forAll { (seeds: U16[>..]) in
+        let keys: Int?[>..] = seeds.map { $0 % 11 == 0 ? none : Int($0 % 7) }
+        let values = seeds.map { Int($0) }
+        let frame = try! DataFrame([Series("k", keys), Series("v", values)])
+        let made = try! frame.grouped(by: [col("k")]).aggregated([Expr.rowCount, col("v").sum(), col("v").max().renamed("max")])
+        var total = 0
+        for group in 0..<made.rowCount {
+            let key = made.columns[0].value(at: group, as: Int.self)
+            var (count, sum, most) = (0, 0, -1)
+            for at in 0..<keys.count {
+                if keys[at] == key {
+                    count += 1
+                    sum += values[at]
+                    most = values[at] > most ? values[at] : most
+                }
+            }
+
+            expect(made.columns[1].value(at: group, as: Int.self) == count && made.columns[2].value(at: group, as: Int.self) == sum)
+            expect(made.columns[3].value(at: group, as: Int.self) == most)
+            total += count
+        }
+
+        expect(total == keys.count)
+    }
+}

@@ -66,6 +66,18 @@ extension Column {
         return Column(type, ofChecked: parts)
     }
 
+    /// Its values in one chunk, which is empty where it has none.
+    var whole: ColumnChunk {
+        get {
+            if chunks.isEmpty {
+                var builder = ColumnBuilder(type)
+                return builder.finish()
+            }
+
+            return self.rechunked().chunks[0]
+        }
+    }
+
     /// A constant's one value, so many times.
     fn repeated(_ count: Int) -> Column {
         return Column(type, ofChecked: [chunks[0].taking(Int[>..](repeating: 0, count: count))])

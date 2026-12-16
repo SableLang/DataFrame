@@ -1,0 +1,100 @@
+module DataFrame
+
+/// A frame whose rows are in groups by the values of some keys
+/// (`DataFrame.grouped`), to make one row of each group's.
+///
+/// ```sable
+/// let sales = try! DataFrame([
+///     Series("shop", ["a", "b", "a", "a"]),
+///     Series("price", [2, 5, none, 4]),
+/// ])
+/// let shops = try! sales.grouped(by: [col("shop")]).aggregated([
+///     Expr.rowCount,
+///     col("price").sum().renamed("total"),
+///     (col("price").max() - col("price").min()).renamed("spread"),
+/// ])
+/// assert(shops.schema.names == ["shop", "rowCount", "total", "spread"])
+/// assert(shops.columns[1].toArray(of: Int.self) == [3, 1])
+/// assert(shops.columns[2].toArray(of: Int.self) == [6, 5])
+/// assert(shops.columns[3].toArray(of: Int.self) == [2, 0])
+/// ```
+public struct GroupedFrame {
+    let frame: DataFrame
+
+    // The keys, one value for each group.
+    let keys: Series[>..]
+    let groups: Grouping
+
+    /// How many groups there are.
+    public var groupCount: Int => groups.count
+
+    /// A frame of one row for each group: its keys, then the expressions'
+    /// results, in their order. Groups are in the order their first rows were
+    /// in.
+    ///
+    /// Each expression must have one value for a group, as the aggregates do
+    /// (`Expr.sum` and the others) and what is made of them and of values:
+    /// `col("a").sum() / col("b").sum()`. Within an aggregate, another may be
+    /// used beside columns: `(col("a") - col("a").mean()).max()` takes each
+    /// row's own group's mean.
+    ///
+    /// Throws as `DataFrame.select` does, where a row in an error may be a
+    /// group's, counted as they are in the result;
+    /// `FrameError.NotAggregated` for an expression of a value for each row;
+    /// and `.RepeatedName` where a result has a key's name.
+    public fn aggregated(_ expressions: Expr[:]) throws(FrameError) -> DataFrame {
+        let binder = ExprBinder(frame.schema, isGrouped: true)
+        var bound: BoundExpr[>..] = []
+        var fields = keys.map { $0.field }
+        for expression in expressions {
+            let one = try binder.bind(expression.node)
+            if one.shape == .Rows {
+                throw .NotAggregated(expression: expression.node.text)
+            }
+
+            bound.append(one)
+            fields.append(Field(expression.node.name ?? "literal", one.type))
+        }
+
+        let schema = try Schema(fields)
+        let evaluator = ExprEvaluator(frame, groups)
+        var results = keys
+        for (at, one) in bound.enumerated() {
+            let column = try evaluator.evaluate(one)
+            results.append(Series(fields[keys.count + at].name, one.isConstant ? column.repeated(groups.count) : column))
+        }
+
+        return DataFrame(results, schema: schema, rowCount: results.isEmpty ? 0 : groups.count)
+    }
+}
+
+extension DataFrame {
+    /// The rows in groups, those together that are equal in every key. Null is
+    /// a value as any other, as in Polars, where pandas drops the row; every
+    /// NaN is the same, and 0 is -0. Without keys all the rows are one group.
+    ///
+    /// Throws as `select` does, for a key that does not suit the columns or
+    /// whose name another has.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, 2, 3, none])])
+    /// let odd = try! frame.grouped(by: [(col("a") % 2 == 1).renamed("odd")]).aggregated([col("a").max()])
+    /// assert(odd.columns[0].toArray(of: Bool.self) == [true, false, none])
+    /// assert(odd.columns[1].toArray(of: Int.self) == [3, 2, none])
+    /// ```
+    public fn grouped(by keys: Expr[:]) throws(FrameError) -> GroupedFrame {
+        let values = try self.evaluated(keys, rowCount: rowCount).columns
+        if values.isEmpty {
+            return GroupedFrame { frame: self, keys: [], groups: .whole }
+        }
+
+        let chunks = values.map { $0.column.whole }
+        let groups = Grouping.by(chunks)
+        var firsts: Series[>..] = []
+        for (at, chunk) in chunks.enumerated() {
+            firsts.append(Series(values[at].name, Column(chunk.taking(groups.firsts))))
+        }
+
+        return GroupedFrame { frame: self, keys: firsts, groups: groups }
+    }
+}

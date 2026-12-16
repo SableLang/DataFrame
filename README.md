@@ -13,8 +13,9 @@ chunks, with builders and slices that share storage. So are frames: a
 `DataFrame` of named `Series`, with its `Schema`, printed as a table, and made
 of rows of a `Serializable` struct and read back as them. Numeric columns share
 their memory with `Tensor`. Expressions are in: select, filter, columns added
-or replaced, rename and cast; and so is sorting. Everything after them is not
-there yet.
+or replaced, rename and cast; and so are sorting and group-by with its
+aggregates, but for the one that makes lists (#18). Everything after them is
+not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -126,6 +127,30 @@ assert(try! oldest.column("name").toArray(of: String.self) == ["cyd", "ann", "bo
 
 `sorted` is stable. Nulls come first unless a key says otherwise, whichever way
 it goes, as in Polars.
+
+## Groups
+
+```sable
+import DataFrame
+
+let sales = try! DataFrame([Series("shop", ["a", "b", "a"]), Series("price", [2, 5, 4])])
+let price = col("price")
+let shops = try! sales.grouped(by: [col("shop")]).aggregated([
+    Expr.rowCount,
+    price.sum().renamed("total"),
+    price.mean().renamed("mean"),
+])
+assert(shops.schema.names == ["shop", "rowCount", "total", "mean"])
+
+let above = try! sales.filter(price > price.mean())
+assert(above.rowCount == 2)
+```
+
+The aggregates are `sum`, `mean`, `min`, `max`, `count`, `uniqueCount`, `first`,
+`last`, `quantile`, `variance` and `standardDeviation`, and `Expr.rowCount`.
+Outside of a group they are over the whole frame. They leave nulls out, but
+`first`, `last` and `uniqueCount` do not, as in Polars; a null key is a group
+of its own. Groups are in the order their first rows were in.
 
 ## Columns
 

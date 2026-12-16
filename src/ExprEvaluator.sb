@@ -3,12 +3,18 @@ module DataFrame
 /// Works out bound expressions over a frame's columns.
 struct ExprEvaluator {
     let columns: Series[>..]
+    let rowCount: Int
 
-    init(_ frame: DataFrame) {
+    /// What aggregates are over.
+    let groups: Grouping
+
+    init(_ frame: DataFrame, _ groups: Grouping = Grouping.whole) {
         columns = frame.columns
+        rowCount = frame.rowCount
+        self.groups = groups
     }
 
-    /// The expression's values, one for each row; a constant's one value.
+    /// The expression's values, as many as its shape says.
     fn evaluate(_ bound: BoundExpr) throws(FrameError) -> Column {
         match bound.node {
             case .Column(let index) => {
@@ -16,6 +22,17 @@ struct ExprEvaluator {
             }
             case .Value(let value) => {
                 return value
+            }
+            case .RowCount => {
+                return Column(rowCounts(rowCount, groups))
+            }
+            case .Aggregate(let aggregation, let operand) => {
+                let column = try self.evaluate(operand)
+                do {
+                    return Column(try aggregated(aggregation, column.whole, groups, bound.type))
+                } catch {
+                    throw failure(error, bound)
+                }
             }
             case .Unary(let operation, let operand) => {
                 let column = try self.evaluate(operand)
@@ -46,8 +63,16 @@ struct ExprEvaluator {
             constant.append(operand.isConstant)
         }
 
+        // Beside values of each row, a group's is for each of its rows.
+        var even = columns.toArray()
+        for (at, operand) in operands.enumerated() {
+            if operand.shape == .Groups && bound.shape == .Rows {
+                even[at] = Column(columns[at].whole.taking((0..<rowCount).map { groups.group(of: $0) }))
+            }
+        }
+
         var chunks: ColumnChunk[>..] = []
-        for group in ChunkGroup.of(columns, constant: constant) {
+        for group in ChunkGroup.of(even, constant: constant) {
             do {
                 chunks.append(try made(group))
             } catch {

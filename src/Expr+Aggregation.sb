@@ -1,0 +1,99 @@
+module DataFrame
+
+import Sable.Math
+
+// Expressions that make one value of many: of each group's in
+// `GroupedFrame.aggregated`, and of the whole frame's elsewhere.
+
+extension Expr {
+    /// How many rows there are, nulls and all, named `rowCount`.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, none])])
+    /// let counts = try! frame.select([Expr.rowCount, col("a").count()])
+    /// assert(counts.row(at: 0).value(in: "rowCount", as: Int.self) == 2)
+    /// assert(counts.row(at: 0).value(in: "a", as: Int.self) == 1)
+    /// ```
+    public static var rowCount: Expr => Expr(.RowCount)
+
+    /// The sum of the values that are not null, 0 where there are none. Signed
+    /// integers add up to an I64, unsigned ones to a U64, and Bools to an I64
+    /// that counts the true ones; a sum past those is an error. A Decimal's has
+    /// 38 digits, and a Duration's is a Duration.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, none, 5])])
+    /// assert(try! frame.select([col("a").sum()]).columns[0].toArray(of: Int.self) == [6])
+    ///
+    /// let share = try! frame.select([col("a") / col("a").sum()])
+    /// assert(share.columns[0].value(at: 2, as: F64.self) == 5.0 / 6.0)
+    /// ```
+    public fn sum() -> Expr => Expr(.Aggregate(.Sum, node))
+
+    /// The mean of the values that are not null, null where there are none. Of
+    /// integers and Bools it is an F64; of Decimals a Decimal of at least 6
+    /// places; of times a time, rounded down to its unit, and of Dates a
+    /// Datetime in milliseconds.
+    public fn mean() -> Expr => Expr(.Aggregate(.Mean, node))
+
+    /// The least value, as `<` orders them, null where all are. NaN is left
+    /// out unless there is nothing else.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", ["b", none, "a"])])
+    /// assert(try! frame.select([col("a").min()]).columns[0].toArray(of: String.self) == ["a"])
+    /// ```
+    public fn min() -> Expr => Expr(.Aggregate(.Minimum, node))
+
+    /// The greatest value, as `min` finds the least.
+    public fn max() -> Expr => Expr(.Aggregate(.Maximum, node))
+
+    /// How many values are not null. `Expr.rowCount` counts the nulls too.
+    public fn count() -> Expr => Expr(.Aggregate(.Count, node))
+
+    /// How many different values there are, null being one of them, as in
+    /// Polars; pandas leaves it out. Every NaN is the same, and 0 is -0.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, none, 1, none, 2])])
+    /// assert(try! frame.select([col("a").uniqueCount()]).columns[0].toArray(of: Int.self) == [3])
+    /// ```
+    public fn uniqueCount() -> Expr => Expr(.Aggregate(.UniqueCount, node))
+
+    /// The value in the first row, be it null; null where there are no rows.
+    public fn first() -> Expr => Expr(.Aggregate(.First, node))
+
+    /// The value in the last row, be it null; null where there are no rows.
+    public fn last() -> Expr => Expr(.Aggregate(.Last, node))
+
+    /// The number that the share of the values, 0 to 1, is below: 0.5 gives
+    /// the median. Between two values it is on the line from one to the other,
+    /// as in pandas, NumPy and Sable.Math; Polars takes the nearest unless told
+    /// otherwise. Nulls are left out; it is null where there is nothing else,
+    /// and NaN with a NaN among them. Traps for a share outside 0 to 1.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, none, 2, 10, 3])])
+    /// assert(try! frame.select([col("a").quantile(0.5)]).columns[0].toArray(of: F64.self) == [2.5])
+    /// ```
+    public fn quantile(_ share: F64) -> Expr {
+        precondition(share >= 0 && share <= 1, "a quantile at \(share)")
+        return Expr(.Aggregate(.Quantile(share), node))
+    }
+
+    /// The variance of the numbers that are not null, of a sample unless told
+    /// otherwise; null where there are too few, a sample's being at least two.
+    ///
+    /// ```sable
+    /// import Sable.Math
+    ///
+    /// let frame = try! DataFrame([Series("a", [2, 4, none, 6])])
+    /// let both = try! frame.select([col("a").variance(), col("a").variance(.Population).renamed("all")])
+    /// assert(both.row(at: 0).value(in: "a", as: F64.self) == 4)
+    /// assert(both.row(at: 0).value(in: "all", as: F64.self)! < 4)
+    /// ```
+    public fn variance(_ kind: VarianceKind = .Sample) -> Expr => Expr(.Aggregate(.Variance(kind), node))
+
+    /// The square root of the variance.
+    public fn standardDeviation(_ kind: VarianceKind = .Sample) -> Expr => Expr(.Aggregate(.StandardDeviation(kind), node))
+}

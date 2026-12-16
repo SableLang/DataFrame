@@ -1,0 +1,19 @@
+module DataFrame
+
+/// How many values a bound expression has.
+@derive(Equatable)
+enum ExprShape {
+    /// One, for every row.
+    Constant
+
+    /// One for each group.
+    Groups
+
+    /// One for each row.
+    Rows
+
+    /// What two used together have.
+    fn with(_ other: ExprShape) -> ExprShape {
+        return self == .Rows || other == .Rows ? .Rows : self == .Groups || other == .Groups ? .Groups : .Constant
+    }
+}

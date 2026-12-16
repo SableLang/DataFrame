@@ -9,6 +9,10 @@ struct BoundExpr {
     /// What it was made of, for errors.
     let source: ExprNode
 
-    /// Whether it uses no column, and so has one value for every row.
-    let isConstant: Bool
+    /// How many values it has.
+    let shape: ExprShape
+
+    /// Whether it has one value for every row: it uses no column, or only ones
+    /// aggregated over the whole frame.
+    var isConstant: Bool => shape == .Constant
 }
