@@ -1,5 +1,7 @@
 module DataFrame
 
+import Sable.Time
+
 /// What a bound expression does. What the operands' types may be is
 /// `ExprBinder`'s to know.
 ///
@@ -24,6 +26,10 @@ union BoundNode {
 
     @indirect
     Nested(NestedOperation, BoundExpr)
+
+    /// With the zone whose clocks it goes by, if any.
+    @indirect
+    Temporal(TimeOperation, BoundExpr, TimeZone?)
 
     Structure(BoundExpr[>..])
 

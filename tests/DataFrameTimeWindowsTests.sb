@@ -1,0 +1,189 @@
+module DataFrameTimeWindowsTests
+
+import DataFrame
+import Sable.Testing
+import Sable.Time
+
+let at: Expr = col("at")
+let v: Expr = col("v")
+
+/// Hours after midnight, with a value each.
+fn hours(_ hours: Int?[>..]) -> DataFrame {
+    // Windows are counted from here.
+    let midnight = LocalDateTime.of(year: 1970, month: 1, day: 1)!
+    return try! DataFrame([
+        Series("at", hours.map { hour in hour == none ? none : midnight.adding(Duration.hours(hour!)) }),
+        Series("v", (0..<hours.count).map { $0 }),
+    ])
+}
+
+/// Each window's start, as an hour, and the values in it.
+fn windows(_ groups: GroupedFrame) -> String {
+    let made = try! groups.aggregated([v.list()])
+    let time = made.schema.index(of: "at")!
+    var text = ""
+    for row in 0..<made.rowCount {
+        let start = made.columns[time].value(at: row, as: LocalDateTime.self)!
+        let hour = LocalDateTime.of(year: 1970, month: 1, day: 1)!.durationUntil(start).totalHours
+        let values = made.columns[time + 1].value(at: row, as: Column.self)!.toArray(of: Int.self)
+        text += "\(row == 0 ? "" : " ")\(hour):"
+        for (at, value) in values.enumerated() {
+            text += "\(at == 0 ? "" : ",")\(value!)"
+        }
+    }
+
+    return text
+}
+
+@test
+fn eachRowIsInItsWindow() throws {
+    let frame = hours([1, 0, 5, none, 2, 13])
+    expect(try windows(frame.grouped(inWindowsOf: at, every: .hours(2))) == "0:0,1 2:4 4:2 12:5")
+    expect(try windows(frame.grouped(inWindowsOf: at, every: .hours(6), offset: .hours(-1))) == "-1:0,1,4 5:2 11:5")
+    expect(try windows(frame.grouped(inWindowsOf: at, every: .hours(4), includesEmpty: true)) == "0:0,1,4 4:2 8: 12:5")
+}
+
+@test
+fn edgesAreInOrOut() throws {
+    let frame = hours([0, 1, 2, 3, 4])
+    for (edges, text) in [(WindowEdges.Start, "0:0,1 2:2,3 4:4"), (.End, "-2:0 0:1,2 2:3,4"), (.Both, "-2:0 0:0,1,2 2:2,3,4 4:4"), (.Neither, "0:1 2:3")] {
+        expect(try windows(frame.grouped(inWindowsOf: at, every: .hours(2), edges: edges)) == text, "\(edges)")
+    }
+}
+
+@test
+fn windowsOverlapOrLeaveGaps() throws {
+    let frame = hours([0, 1, 2, 3, 4])
+    expect(try windows(frame.grouped(inWindowsOf: at, every: .hours(1), period: .hours(3))) == "-2:0 -1:0,1 0:0,1,2 1:1,2,3 2:2,3,4 3:3,4 4:4")
+    expect(try windows(frame.grouped(inWindowsOf: at, every: .hours(3), period: .hours(1))) == "0:0 3:3")
+    expect(try windows(frame.grouped(inWindowsOf: at, every: .hours(2), period: .hours(2))) == "0:0,1 2:2,3 4:4")
+}
+
+/// Against every window tried for every row.
+@test
+fn anyWindowsAreAsTriedOneByOne() {
+    forAll { (seeds: U8[>..]) in
+        let frame = hours(seeds.map { $0 % 9 == 0 ? none : Int($0) })
+        for (every, period, offset) in [(5, 5, 0), (3, 7, 1), (4, 1, -2), (24, 30, 5)] {
+            for edges in [WindowEdges.Start, .End, .Both, .Neither] {
+                var wanted = ""
+                for start in -40..<100 {
+                    let from = start * every + offset
+                    var values = ""
+                    for (row, seed) in seeds.enumerated() where seed % 9 != 0 {
+                        let hour = Int(seed)
+                        let isIn = hour > from && hour < from + period
+                            || hour == from && (edges == .Start || edges == .Both)
+                            || hour == from + period && (edges == .End || edges == .Both)
+                        values += isIn ? "\(values.isEmpty ? "" : ",")\(row)" : ""
+                    }
+
+                    wanted += values.isEmpty ? "" : "\(wanted.isEmpty ? "" : " ")\(from):\(values)"
+                }
+
+                let groups = try! frame.grouped(inWindowsOf: at, every: .hours(every), period: .hours(period), offset: .hours(offset), edges: edges)
+                expect(windows(groups) == wanted, "every \(every) for \(period) from \(offset), \(edges)")
+            }
+        }
+    }
+}
+
+@test
+fn keysHaveTheirOwnWindows() throws {
+    let frame = hours([9, 1, 0, 5, 8])
+    let keyed = try DataFrame([Series("k", ["b", "a", "b", "a", none]), frame.columns[0], frame.columns[1]])
+    let groups = try keyed.grouped(inWindowsOf: at, every: .hours(4), includesEmpty: true, endNamed: "end", by: [col("k")])
+    let made = try groups.aggregated([Expr.rowCount, v.sum(), v.mean().renamed("mean"), v.first().renamed("first")])
+    expect(made.schema.names == ["k", "at", "end", "rowCount", "v", "mean", "first"])
+    expect(made.columns[0].toArray(of: String.self) == ["b", "b", "b", "a", "a", none])
+    expect(try made.select([at.part(.Hour)]).columns[0].toArray(of: Int.self) == [0, 4, 8, 0, 4, 8])
+    expect(try made.select([col("end").part(.Hour)]).columns[0].toArray(of: Int.self) == [4, 8, 12, 4, 8, 12])
+    expect(made.columns[3].toArray(of: Int.self) == [1, 0, 1, 1, 1, 1] && made.columns[4].toArray(of: Int.self) == [2, 0, 0, 1, 3, 4])
+    expect(made.columns[5].toArray(of: F64.self) == [2, none, 0, 1, 3, 4] && made.columns[6].toArray(of: Int.self) == [2, none, 0, 1, 3, 4])
+}
+
+@test
+fn monthsAndYearsStartWhereAsked() throws {
+    let days = [(2026, 3, 31), (2026, 4, 1), (2025, 4, 1), (2026, 2, 14), (2026, 2, 15)].map { Date.of(year: $0.0, month: $0.1, day: $0.2)! }
+    let frame = try DataFrame([Series("at", days), Series("v", [0, 1, 2, 3, 4])])
+    fn starts(_ every: TimeStep, _ offset: TimeStep, _ period: TimeStep? = none) throws(FrameError) -> String {
+        let made = try frame.grouped(inWindowsOf: at, every: every, period: period, offset: offset, endNamed: "end").aggregated([Expr.rowCount])
+        var text = ""
+        for row in 0..<made.rowCount {
+            text += "\(made.columns[0].value(at: row, as: Date.self)!.toString())..\(made.columns[1].value(at: row, as: Date.self)!.toString()) \(made.columns[2].value(at: row, as: Int.self)!) "
+        }
+
+        return text
+    }
+
+    expect(try starts(.years(1), .months(3)) == "2025-04-01..2026-04-01 4 2026-04-01..2027-04-01 1 ")
+    expect(try starts(.months(1), .days(14)) == "2025-03-15..2025-04-15 1 2026-01-15..2026-02-15 1 2026-02-15..2026-03-15 1 2026-03-15..2026-04-15 2 ")
+    expect(try starts(.quarters(1), .days(0), .months(1)) == "2025-04-01..2025-05-01 1 2026-04-01..2026-05-01 1 ")
+    expect(try starts(.weeks(1), .days(6)) == "2025-03-30..2025-04-06 1 2026-02-08..2026-02-15 1 2026-02-15..2026-02-22 1 2026-03-29..2026-04-05 2 ")
+}
+
+@test
+fn daysOverAChangeOfTheClocks() throws {
+    try skip(if: TimeZone.identifiers().isEmpty, "there is no time zone database")
+    // Every hour from the 28th to the 30th of March, and of October.
+    for (first, counts) in [("2026-03-27T23:00:00Z", [24, 23, 24]), ("2026-10-23T22:00:00Z", [24, 25, 24])] {
+        let start = try UtcDateTime.parse(first)
+        var total = 0
+        for count in counts {
+            total += count
+        }
+
+        let frame = try DataFrame([Series("at", (0..<total).map { start.adding(Duration.hours($0)) })]).select([at.withZone("Europe/Prague")])
+        let days = try frame.grouped(inWindowsOf: at, every: .days(1), endNamed: "end").aggregated([Expr.rowCount, (at.max() - at.min()).renamed("span")])
+        expect(days.columns[2].toArray(of: Int.self) == counts.map { $0 as Int? }, first)
+        expect(days.schema.fields[0].type == .Datetime(unit: .Nanosecond, zone: "Europe/Prague"))
+        expect(try days.select([at.part(.Hour)]).columns[0].toArray(of: Int.self) == [0, 0, 0])
+
+        // A day's period ends by the clocks; one of 24 hours after as many.
+        for (period, hours) in [(TimeStep.days(1), counts), (.hours(24), [24, 24, 24])] {
+            let made = try frame.grouped(inWindowsOf: at, every: .days(1), period: period, endNamed: "end").aggregated([])
+            let lengths = try made.select([(col("end") - at).renamed("length")]).columns[0].toArray(of: Duration.self)
+            expect(lengths == hours.map { Duration.hours($0) }, "\(period)")
+        }
+
+        // Shifts of 8 hours, the night one shorter or longer.
+        let shifts = try frame.grouped(inWindowsOf: at, every: .hours(8), offset: .hours(6)).aggregated([Expr.rowCount, at.min().part(.Hour).renamed("hour")])
+        expect(shifts.columns[1].toArray(of: Int.self) == [6, 8, 8, counts[1] - 16, 8, 8, 8, 8, 8, 2], first)
+        expect(shifts.columns[2].toArray(of: Int.self) == [0, 6, 14, 22, 6, 14, 22, 6, 14, 22])
+
+        let wide = try frame.grouped(inWindowsOf: at, every: .days(1), period: .days(2)).aggregated([Expr.rowCount])
+        expect(wide.columns[1].toArray(of: Int.self) == [counts[0], counts[0] + counts[1], counts[1] + counts[2], counts[2]])
+    }
+}
+
+@test
+fn noRowsHaveNoWindows() throws {
+    for frame in [hours([]), hours([none, none])] {
+        for isWhole in [false, true] {
+            let made = try frame.grouped(inWindowsOf: at, every: .hours(1), includesEmpty: isWhole).aggregated([v.sum()])
+            expect(made.rowCount == 0 && made.schema.names == ["at", "v"])
+        }
+    }
+}
+
+@test
+fn whatDoesNotSuitIsRefused() throws {
+    let frame = hours([0, 1])
+    fn error(_ time: Expr, _ every: TimeStep) -> String {
+        do {
+            _ = try frame.grouped(inWindowsOf: time, every: every)
+            return "nothing"
+        } catch {
+            return error.description()
+        }
+    }
+
+    expect(error(v, .days(1)) == "windows of col(\"v\") every .days(1): there is no such operation on I64")
+    expect(error(at.cast(to: .Date), .hours(1)).hasSuffix("on Date") && error(col("z"), .days(1)).hasPrefix("there is no column 'z'"))
+    expect(error(at.cast(to: .Datetime(unit: .Second, zone: none)), .of(Duration.nanoseconds(1))).hasSuffix("on Datetime(s)"))
+    expect(error(v.cast(to: .Datetime(unit: .Second, zone: "No/Where")), .days(1)).hasSuffix("no time zone 'No/Where'"))
+    expect(error((v + (Int.max - 1)).cast(to: .Datetime(unit: .Nanosecond, zone: none)), .days(1)).contains("row 0: 9223372036854775806ns from 1970 is too far off"))
+    expect((try? frame.grouped(inWindowsOf: at, every: .hours(1), endNamed: "at")?.aggregated([])) == none)
+    expectPanic { _ = try? frame.grouped(inWindowsOf: at, every: .days(0)) }
+    expectPanic { _ = try? frame.grouped(inWindowsOf: at, every: .days(1), period: .hours(-1)) }
+}

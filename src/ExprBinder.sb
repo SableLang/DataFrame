@@ -1,5 +1,7 @@
 module DataFrame
 
+import Sable.Time
+
 /// Finds the columns and types of an expression for a schema, and what is wrong
 /// with it, without reading a value.
 struct ExprBinder {
@@ -81,6 +83,15 @@ struct ExprBinder {
 
                 return BoundExpr { node: .Nested(operation, operand), type: type, source: node, shape: operand.shape }
             }
+            case .Temporal(let operation, let inner) => {
+                let operand = try self.bind(inner)
+                guard let type = operation.result(of: operand.type) else {
+                    throw .UnsupportedOperation(expression: node.text, types: [operand.type])
+                }
+
+                let zone = try self.zone(operation.zone(for: operand.type), node)
+                return BoundExpr { node: .Temporal(operation, operand, zone), type: type, source: node, shape: operand.shape }
+            }
             case .Structure(let nodes) => {
                 var operands: BoundExpr[>..] = []
                 var fields: Field[>..] = []
@@ -157,6 +168,19 @@ struct ExprBinder {
         }
 
         return cast(BoundExpr { node: .Aggregate(aggregation, values), type: own, source: node, shape: isGrouped ? .Groups : .Constant }, type)
+    }
+
+    /// The time zone of an id; none for none.
+    fn zone(_ id: String?, _ node: ExprNode) throws(FrameError) -> TimeZone? {
+        guard let id else {
+            return none
+        }
+
+        do {
+            return try timeZone(of: id)
+        } catch {
+            throw .UnknownTimeZone(expression: node.text, reason: error.description())
+        }
     }
 
     /// What to sort by.

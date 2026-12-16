@@ -38,6 +38,19 @@ struct ExprEvaluator {
                 let column = try self.evaluate(operand)
                 return Column(bound.type, ofChecked: column.chunks.map { nested(operation, $0, bound.type) })
             }
+            case .Temporal(let operation, let operand, let zone) => {
+                let column = try self.evaluate(operand)
+                var chunks: ColumnChunk[>..] = []
+                for (at, chunk) in column.chunks.enumerated() {
+                    do {
+                        chunks.append(try timed(operation, chunk, zone, bound.type, row: column.starts[at]))
+                    } catch {
+                        throw self.failure(error, bound)
+                    }
+                }
+
+                return Column(bound.type, ofChecked: chunks)
+            }
             case .Structure(let operands) => {
                 var columns: Column[>..] = []
                 for operand in operands {

@@ -1,0 +1,59 @@
+module DataFrame
+
+/// A part of a date or a time that `Expr.part` takes out, as the clocks of the
+/// column's zone show it.
+@derive(Equatable, Hashable, Debug)
+public enum TimePart: Sendable {
+    Year
+
+    /// 1 to 4.
+    Quarter
+
+    /// 1 to 12.
+    Month
+
+    /// The week of ISO 8601, 1 to 53: of `IsoYear`, not always of `Year`.
+    Week
+
+    /// The year that the ISO week is of.
+    IsoYear
+
+    /// The day of the month, from 1.
+    Day
+
+    /// The day of the year, from 1.
+    DayOfYear
+
+    /// 1 for Monday to 7 for Sunday, as in ISO 8601 and Polars; in pandas
+    /// Monday is 0.
+    Weekday
+
+    /// 0 to 23.
+    Hour
+
+    /// 0 to 59.
+    Minute
+
+    /// 0 to 59.
+    Second
+
+    /// The whole milliseconds of the second, 0 to 999.
+    Millisecond
+
+    /// The whole microseconds of the second, 0 to 999999.
+    Microsecond
+
+    /// The nanoseconds of the second, 0 to 999999999; in pandas those of the
+    /// microsecond.
+    Nanosecond
+
+    /// Whether a Date has it too.
+    var isOfDate: Bool {
+        get {
+            return match self {
+                case .Year | .Quarter | .Month | .Week | .IsoYear | .Day | .DayOfYear | .Weekday => true
+                default                                                                          => false
+            }
+        }
+    }
+}

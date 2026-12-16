@@ -1,0 +1,98 @@
+module DataFrame
+
+import Sable.Time
+
+/// A zone's clocks over many moments, in a column's unit: the offset for a
+/// moment is mostly that for the one before it.
+struct ZoneClock {
+    let zone: TimeZone?
+
+    /// How many of the unit a second has.
+    let perSecond: Int
+
+    /// The runs about the moments first asked for, in order.
+    let runs: ZoneRun[>..]
+    var last: ZoneRun
+
+    /// The clocks of a zone, or those of no zone, for moments mostly between
+    /// two.
+    init(_ zone: TimeZone?, perSecond: Int, from low: Int, to high: Int) {
+        var runs: ZoneRun[>..] = [ZoneRun { start: .min, end: .max, offset: 0 }]
+        if let zone, !zone.isFixed {
+            // More than any two thousand years have.
+            let most = 4096
+            runs = [zoneRun(zone, perSecond, at: low)]
+            while runs.count < most && runs[runs.count - 1].end <= high {
+                runs.append(zoneRun(zone, perSecond, at: runs[runs.count - 1].end))
+            }
+        } else if let zone {
+            runs = [ZoneRun { start: .min, end: .max, offset: zone.offset(at: .unixEpoch).totalSeconds * perSecond }]
+        }
+
+        self.zone = zone
+        self.perSecond = perSecond
+        self.runs = runs
+        last = runs[0]
+    }
+
+    /// The run that a moment is in.
+    mutating fn run(at moment: Int) -> ZoneRun {
+        if !last.has(moment) {
+            last = self.found(moment)
+        }
+
+        return last
+    }
+
+    fn found(_ moment: Int) -> ZoneRun {
+        if moment < runs[0].start || !runs[runs.count - 1].has(moment) && moment >= runs[runs.count - 1].end {
+            return zoneRun(zone!, perSecond, at: moment)
+        }
+
+        // The last run that starts at or before the moment.
+        var (low, high) = (0, runs.count)
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if runs[middle].start <= moment {
+                low = middle
+            } else {
+                high = middle
+            }
+        }
+
+        return runs[low]
+    }
+
+    /// The first moment that the clocks show the local time or a later one:
+    /// where they skip it, when they do; the first where they show it twice.
+    mutating fn moment(ofLocal local: Int) -> Int {
+        // No clock is as far as a day from UTC.
+        var run = self.run(at: local - 86400 * perSecond)
+        while true {
+            let moment = local - run.offset
+            if moment <= run.start {
+                return run.start
+            }
+
+            if run.has(moment) {
+                return moment
+            }
+
+            run = self.run(at: run.end)
+        }
+    }
+}
+
+fn zoneRun(_ zone: TimeZone, _ perSecond: Int, at moment: Int) -> ZoneRun {
+    let seconds = floored(moment, by: perSecond)
+    // A change past what the unit counts to is none.
+    let start = zone.previousTransition(before: .fromUnix(seconds + 1))?.instant.secondsSinceEpoch.checkedMul(perSecond)
+    let end = zone.nextTransition(after: .fromUnix(seconds))?.instant.secondsSinceEpoch.checkedMul(perSecond)
+    return ZoneRun { start: start ?? .min, end: end ?? .max, offset: zone.offset(at: .fromUnix(seconds)).totalSeconds * perSecond }
+}
+
+/// The quotient rounded down, by what is above 0.
+fn floored(_ value: Int, by divisor: Int) -> Int => value / divisor - (value % divisor < 0 ? 1 : 0)
+
+/// What `floored` leaves over, never below 0.
+fn remainder(_ value: Int, by divisor: Int) -> Int => value % divisor + (value % divisor < 0 ? divisor : 0)

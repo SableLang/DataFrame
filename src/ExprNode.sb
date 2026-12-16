@@ -18,6 +18,7 @@ union ExprNode {
     Cast(ExprNode, type: DataType, orNull: Bool)
     Renamed(ExprNode, name: String)
     Nested(NestedOperation, ExprNode)
+    Temporal(TimeOperation, ExprNode)
 
     /// A Struct of the values, each a field of its name.
     Structure(ExprNode[>..])
@@ -46,6 +47,7 @@ union ExprNode {
                     case .FieldNamed(let name) => name
                     default                    => node.name
                 }
+                case .Temporal(_, let node)  => node.name
                 case .Structure(let nodes)   => nodes[0].name
                 case .RowCount               => "rowCount"
                 case .Moving(let node, _)    => node.name
@@ -76,6 +78,7 @@ union ExprNode {
                 case .Cast(let node, let type, let orNull) => "\(node.operandText).cast(to: \(type)\(orNull ? ", orNull: true" : ""))"
                 case .Renamed(let node, let name)          => "\(node.operandText).renamed(\"\(name)\")"
                 case .Nested(let operation, let node)      => "\(node.operandText).\(operation.text)"
+                case .Temporal(let operation, let node)    => "\(node.operandText).\(operation.text)"
                 case .Structure(let nodes) => {
                     return "structOf([\(listed(nodes.map { $0.text }))])"
                 }
@@ -102,6 +105,7 @@ union ExprNode {
                 case .Cast(let node, _, _)                             => [node]
                 case .Renamed(let node, _)                             => [node]
                 case .Nested(_, let node)                              => [node]
+                case .Temporal(_, let node)                            => [node]
                 case .Structure(let nodes)                             => nodes
                 case .Aggregate(_, let node)                           => [node]
                 case .Moving(let node, _)                              => [node]

@@ -70,6 +70,9 @@ public union FrameError: Error {
     /// over it.
     NothingToMove(expression: String)
 
+    /// No time zone has the id that an expression or its column names, and why.
+    UnknownTimeZone(expression: String, reason: String)
+
     /// A value of an expression could not be worked out: for which row, none
     /// where it is the same for every one, and why.
     EvaluationFailed(expression: String, row: Int?, reason: String)
@@ -96,7 +99,8 @@ public union FrameError: Error {
             case .NoCommonType(let name, let type, let before) => "column '\(name)' is \(type), and those before it \(before): no type holds both, so cast them to one"
             case .UnequalLists(let row, let name, let count, let other, let otherCount) =>
                 "row \(row): the list in column '\(name)' has \(count) \(count == 1 ? "value" : "values"), but that in column '\(other)' has \(otherCount)"
-            case .NothingToMove(let expression) => "\(expression): a window is for an aggregate, and there is none"
+            case .NothingToMove(let expression)               => "\(expression): a window is for an aggregate, and there is none"
+            case .UnknownTimeZone(let expression, let reason) => "\(expression): \(reason)"
             case .EvaluationFailed(let expression, let row, let reason) =>
                 row == none ? "\(expression): \(reason)" : "\(expression), row \(row!): \(reason)"
         }

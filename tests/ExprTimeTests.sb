@@ -1,0 +1,282 @@
+module ExprTimeTests
+
+import DataFrame
+import Sable.Testing
+import Sable.Time
+
+let at: Expr = col("at")
+
+fn column(_ frame: DataFrame, _ expression: Expr) throws(FrameError) -> Series => try frame.select([expression]).columns[0]
+
+fn ints(_ frame: DataFrame, _ expression: Expr) throws(FrameError) -> Int?[>..] => try column(frame, expression).toArray(of: Int.self)
+
+fn texts(_ frame: DataFrame, _ expression: Expr) throws(FrameError) -> String?[>..] {
+    return try column(frame, expression.cast(to: .String)).toArray(of: String.self)
+}
+
+fn error(_ frame: DataFrame, _ expression: Expr) -> String {
+    do {
+        _ = try frame.select([expression])
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+/// A frame of one column of local times, or of moments where they end in Z.
+fn times(_ texts: String?[>..], _ unit: TimeUnit = .Second) -> DataFrame {
+    let isUtc = texts.contains(where: { $0?.hasSuffix("Z") ?? false })
+    return try! DataFrame([Series("at", texts)]).select([at.cast(to: .Datetime(unit: unit, zone: isUtc ? "UTC" : none))])
+}
+
+/// Every quarter of an hour of some days about a moment, in a zone.
+fn quarters(_ middle: String, _ zone: String) -> DataFrame {
+    let middle = try! UtcDateTime.parse(middle)
+    let all = (-400..<400).map { middle.adding(Duration.minutes($0 * 15)) }
+    return try! DataFrame([Series("at", all)]).select([at.cast(to: .Datetime(unit: .Second, zone: "UTC")).withZone(zone)])
+}
+
+fn needZones() throws {
+    try skip(if: TimeZone.identifiers().isEmpty, "there is no time zone database")
+}
+
+@test
+fn partsAreThoseOfSableTime() throws {
+    forAll { (seeds: I32[>..]) in
+        let all = seeds.map { UtcDateTime { secondsSinceEpoch: Int($0) * 4, nanosecond: Int($0.magnitude % 1000000000) } }
+        let frame = try! DataFrame([Series("at", all.map { $0.local })])
+        fn expectSame(_ part: TimePart, _ own: (LocalDateTime) -> Int) {
+            expect(try! ints(frame, at.part(part)) == all.map { own($0.local) }, "\(part)")
+        }
+
+        expectSame(.Year) { $0.year }
+        expectSame(.Quarter) { ($0.month - 1) / 3 + 1 }
+        expectSame(.Month) { $0.month }
+        expectSame(.Week) { $0.date.isoWeek }
+        expectSame(.IsoYear) { $0.date.isoWeekYear }
+        expectSame(.Day) { $0.day }
+        expectSame(.DayOfYear) { $0.dayOfYear }
+        expectSame(.Weekday) { $0.weekday.number }
+        expectSame(.Hour) { $0.hour }
+        expectSame(.Minute) { $0.minute }
+        expectSame(.Second) { $0.second }
+        expectSame(.Millisecond) { $0.nanosecond / 1000000 }
+        expectSame(.Microsecond) { $0.nanosecond / 1000 }
+        expectSame(.Nanosecond) { $0.nanosecond }
+    }
+}
+
+@test
+fn partsAreOfDatesAndEachUnit() throws {
+    let days = try DataFrame([Series("at", [Date.of(year: 2027, month: 1, day: 3)!, none, Date.of(year: 1969, month: 12, day: 31)!])])
+    expect(try ints(days, at.part(.IsoYear)) == [2026, none, 1970] && ints(days, at.part(.Week)) == [53, none, 1])
+    expect(try ints(days, at.part(.Day)) == [3, none, 31] && column(days, at.part(.Day)).type == .I64)
+    expect(error(days, at.part(.Hour)) == "col(\"at\").part(.Hour): there is no such operation on Date")
+    for unit in [TimeUnit.Millisecond, .Microsecond, .Nanosecond] {
+        let before = times(["1969-12-31T23:59:58.250", none], unit)
+        expect(try ints(before, at.part(.Second)) == [58, none] && ints(before, at.part(.Millisecond)) == [250, none], "\(unit)")
+    }
+
+    // Past what a Datetime of nanoseconds reaches, and no trap.
+    let far = try DataFrame([Series("at", [Int.min + 1, Int.max])]).select([at.cast(to: .Datetime(unit: .Second, zone: none))])
+    expect(try ints(far, at.part(.Second)) == [53, 7])
+}
+
+@test
+fn zonesShowTheirOwnClocks() throws {
+    try needZones()
+    let frame = times(["2026-03-29T00:59:59Z", "2026-03-29T01:00:00Z", none, "2026-10-25T00:30:00Z", "2026-10-25T01:30:00Z", "1890-01-01T00:00:00Z"])
+    let prague = at.withZone("Europe/Prague")
+    let made = try column(frame, prague)
+    expect(made.type == .Datetime(unit: .Second, zone: "Europe/Prague"))
+    expect(made.toArray(of: UtcDateTime.self) == frame.columns[0].toArray(of: UtcDateTime.self))
+    expect(try ints(frame, prague.part(.Hour)) == [1, 3, none, 2, 2, 0])
+    expect(try texts(frame, prague.local()) == ["2026-03-29T01:59:59", "2026-03-29T03:00:00", none, "2026-10-25T02:30:00", "2026-10-25T02:30:00", "1890-01-01T00:57:44"])
+    expect(try ints(frame, at.withZone("-03:30").part(.Minute)) == [29, 30, none, 0, 0, 30])
+    expect(try ints(frame, at.withZone("Asia/Kolkata").withZone("UTC").part(.Hour)) == [0, 1, none, 0, 1, 0])
+}
+
+@test
+fn localTimesAreMomentsInAZone() throws {
+    try needZones()
+    let plain = times(["2026-03-29T01:30:00", none, "2026-03-29T03:30:00", "2026-07-01T12:00:00", "2026-10-25T03:30:00"])
+    expect(try texts(plain, at.zoned(in: "Europe/Prague")) == ["2026-03-29T00:30:00Z", none, "2026-03-29T01:30:00Z", "2026-07-01T10:00:00Z", "2026-10-25T02:30:00Z"])
+
+    let odd = times([none, "2026-03-29T02:30:00.5", "2026-10-25T02:30:00"], .Millisecond)
+    for (choice, skipped, twice) in [
+        (Disambiguation.Compatible, "2026-03-29T01:30:00.5Z", "2026-10-25T00:30:00Z"),
+        (.Earlier, "2026-03-29T00:30:00.5Z", "2026-10-25T00:30:00Z"),
+        (.Later, "2026-03-29T01:30:00.5Z", "2026-10-25T01:30:00Z"),
+    ] {
+        expect(try texts(odd, at.zoned(in: "Europe/Prague", choice)) == [none, skipped, twice], "\(choice)")
+    }
+
+    expect(error(odd, at.zoned(in: "Europe/Prague")) == "col(\"at\").zoned(in: \"Europe/Prague\"), row 1: 2026-03-29T02:30:00.5 is skipped by the time zone's clocks")
+    expect(error(odd.sliced(2..<3), at.zoned(in: "Europe/Prague")).hasSuffix("row 0: 2026-10-25T02:30:00 is shown twice by the time zone's clocks"))
+    expect(try texts(odd, at.zoned(in: "+02:00")) == [none, "2026-03-29T00:30:00.5Z", "2026-10-25T00:30:00Z"])
+}
+
+@test
+fn aZoneAndBackIsTheSame() throws {
+    try needZones()
+    for (moment, zone) in [("2026-03-29T01:00:00Z", "Europe/Prague"), ("2026-04-04T15:00:00Z", "Australia/Lord_Howe"), ("2026-07-01T00:00:00Z", "America/Sao_Paulo")] {
+        let frame = quarters(moment, zone)
+        let back = at.local().zoned(in: zone, .Earlier)
+        let again = try column(frame, back.local()).toArray(of: LocalDateTime.self)
+        expect(try again == column(frame, at.local()).toArray(of: LocalDateTime.self), zone)
+    }
+}
+
+@test
+fn stepsAreCutFromRoundTimes() throws {
+    let frame = times(["2026-05-31T17:48:29.750", none, "1969-12-30T00:00:00", "2000-02-29T23:59:59.999"], .Millisecond)
+    for (step, first, before, leap) in [
+        (TimeStep.years(10), "2020-01-01T00:00:00", "1960-01-01T00:00:00", "2000-01-01T00:00:00"),
+        (.years(1), "2026-01-01T00:00:00", "1969-01-01T00:00:00", "2000-01-01T00:00:00"),
+        (.quarters(1), "2026-04-01T00:00:00", "1969-10-01T00:00:00", "2000-01-01T00:00:00"),
+        (.months(1), "2026-05-01T00:00:00", "1969-12-01T00:00:00", "2000-02-01T00:00:00"),
+        (.weeks(1), "2026-05-25T00:00:00", "1969-12-29T00:00:00", "2000-02-28T00:00:00"),
+        (.days(1), "2026-05-31T00:00:00", "1969-12-30T00:00:00", "2000-02-29T00:00:00"),
+        (.days(2), "2026-05-31T00:00:00", "1969-12-30T00:00:00", "2000-02-29T00:00:00"),
+        (.hours(6), "2026-05-31T12:00:00", "1969-12-30T00:00:00", "2000-02-29T18:00:00"),
+        (.minutes(15), "2026-05-31T17:45:00", "1969-12-30T00:00:00", "2000-02-29T23:45:00"),
+        (.seconds(1), "2026-05-31T17:48:29", "1969-12-30T00:00:00", "2000-02-29T23:59:59"),
+        (.of(Duration.milliseconds(500)), "2026-05-31T17:48:29.5", "1969-12-30T00:00:00", "2000-02-29T23:59:59.5"),
+    ] {
+        expect(try texts(frame, at.truncated(to: step)) == [first, none, before, leap], "\(step)")
+    }
+
+    let day = try frame.select([at.cast(to: .Date)])
+    expect(try texts(day, at.truncated(to: .weeks(1))) == ["2026-05-25", none, "1969-12-29", "2000-02-28"])
+}
+
+@test
+fn daysStartAsTheClocksSay() throws {
+    try needZones()
+    for (moment, zone) in [
+        ("2026-03-29T01:00:00Z", "Europe/Prague"),
+        ("2026-10-25T01:00:00Z", "Europe/Prague"),
+        // Midnight itself is had twice, and skipped.
+        ("2025-11-02T05:00:00Z", "America/Havana"),
+        ("2026-03-28T22:00:00Z", "Asia/Beirut"),
+        // Half an hour, and a whole day that was left out.
+        ("2026-04-04T15:00:00Z", "Australia/Lord_Howe"),
+        ("2011-12-30T10:00:00Z", "Pacific/Apia"),
+    ] {
+        let frame = quarters(moment, zone)
+        let place = try TimeZone.find(zone)
+        let all = frame.columns[0].toArray(of: UtcDateTime.self).map { $0!.zoned(in: place).date }
+        let days = try column(frame, at.truncated(to: .days(1))).toArray(of: UtcDateTime.self)
+        expect(days == all.map { $0.startOfDay(in: place).instant }, "days of \(zone)")
+        let months = try column(frame, at.truncated(to: .months(1))).toArray(of: UtcDateTime.self)
+        expect(months == all.map { $0.firstDayOfMonth.startOfDay(in: place).instant }, "months of \(zone)")
+    }
+}
+
+@test
+fn hoursFollowTheClocksOverAChange() throws {
+    try needZones()
+    let spring = quarters("2026-03-29T01:00:00Z", "Europe/Prague")
+    let autumn = quarters("2026-10-25T01:00:00Z", "Europe/Prague")
+    for frame in [spring, autumn] {
+        // An hour shown twice is two.
+        expect(try texts(frame, at.truncated(to: .hours(1))) == texts(frame, at.withZone("UTC").truncated(to: .hours(1))))
+    }
+
+    fn starts(_ frame: DataFrame, _ step: TimeStep, _ hours: Range<Int>) -> String?[>..] {
+        let place = frame.filterHours(hours)
+        return try! texts(place, at.truncated(to: step).withZone("UTC"))
+    }
+
+    // From 22:00Z or 23:00Z, which is midnight, every hour.
+    expect(starts(spring, .hours(6), 0..<8) == ["2026-03-28T23:00:00Z", "2026-03-28T23:00:00Z", "2026-03-28T23:00:00Z", "2026-03-28T23:00:00Z", "2026-03-28T23:00:00Z", "2026-03-29T04:00:00Z", "2026-03-29T04:00:00Z", "2026-03-29T04:00:00Z"])
+    // Two o'clock is skipped, so that window starts at three.
+    expect(starts(spring, .hours(2), 0..<4) == ["2026-03-28T23:00:00Z", "2026-03-28T23:00:00Z", "2026-03-29T01:00:00Z", "2026-03-29T02:00:00Z"])
+    expect(starts(autumn, .hours(6), 5..<8) == ["2026-10-24T22:00:00Z", "2026-10-24T22:00:00Z", "2026-10-25T05:00:00Z"])
+    expect(starts(autumn, .hours(2), 1..<6) == ["2026-10-24T22:00:00Z", "2026-10-25T00:00:00Z", "2026-10-25T01:00:00Z", "2026-10-25T01:00:00Z", "2026-10-25T03:00:00Z"])
+
+    let kolkata = times(["2026-01-01T00:15:00Z"])
+    expect(try texts(kolkata, at.withZone("Asia/Kolkata").truncated(to: .hours(1))) == ["2025-12-31T23:30:00Z"])
+}
+
+extension DataFrame {
+    /// Full hours, counted from the midnight in Prague before the clocks change.
+    fn filterHours(_ hours: Range<Int>) -> DataFrame {
+        let middle = columns[0].value(at: 400, as: UtcDateTime.self)!
+        let midnight = middle.zoned(in: try! TimeZone.find("Europe/Prague")).startOfDay().instant
+        return try! DataFrame([Series("at", hours.map { midnight.adding(Duration.hours($0)) })]).select([at.cast(to: .Datetime(unit: .Second, zone: "UTC")).withZone("Europe/Prague")])
+    }
+}
+
+@test
+fn anyWindowsAreSideBySide() throws {
+    try needZones()
+    for (moment, zone) in [("2026-03-29T01:00:00Z", "Europe/Prague"), ("2026-10-25T01:00:00Z", "Europe/Prague"), ("2026-04-04T15:00:00Z", "Australia/Lord_Howe"), ("2025-11-02T05:00:00Z", "America/Havana")] {
+        let frame = quarters(moment, zone)
+        for step in [TimeStep.minutes(45), .hours(1), .hours(5), .minutes(100), .hours(24), .days(2), .weeks(1), .months(1), .minutes(7)] {
+            let own = frame.columns[0].toArray(of: UtcDateTime.self)
+            let starts = try column(frame, at.truncated(to: step)).toArray(of: UtcDateTime.self)
+            expect((1..<starts.count).allSatisfy { starts[$0 - 1]! <= starts[$0]! }, "\(step) of \(zone) goes back")
+            expect((0..<starts.count).allSatisfy { starts[$0]! <= own[$0]! }, "\(step) of \(zone) starts late")
+            expect(try column(frame, at.truncated(to: step).truncated(to: step)).toArray(of: UtcDateTime.self) == starts, "\(step) of \(zone) again")
+
+            let windows = try frame.grouped(inWindowsOf: at, every: step, includesEmpty: true, endNamed: "end").aggregated([at.min().renamed("first"), at.max().renamed("last")])
+            let from = windows.columns[0].toArray(of: UtcDateTime.self)
+            let to = windows.columns[1].toArray(of: UtcDateTime.self)
+            expect((1..<from.count).allSatisfy { from[$0] == to[$0 - 1] }, "\(step) of \(zone) has gaps")
+            let (first, last) = (windows.columns[2].toArray(of: UtcDateTime.self), windows.columns[3].toArray(of: UtcDateTime.self))
+            expect((0..<from.count).allSatisfy { first[$0] == none || first[$0]! >= from[$0]! && last[$0]! < to[$0]! }, "\(step) of \(zone) has others' rows")
+        }
+    }
+}
+
+@test
+fn timeGoesWithOtherExpressions() throws {
+    let frame = times(["2026-01-01T05:00:00", "2026-01-01T07:00:00", "2026-01-02T01:00:00"])
+    expect(try ints(frame, Expr.rowCount.over([at.truncated(to: .days(1))])) == [2, 2, 1])
+    expect(try ints(frame.filter(at.part(.Hour) < 6), at.part(.Hour)) == [5, 1])
+    expect(try texts(frame, at.max().truncated(to: .hours(2))) == ["2026-01-02T00:00:00"])
+    expect(try frame.head(0).select([at.truncated(to: .days(1)), at.part(.Year).renamed("y"), at.zoned(in: "+01:00").renamed("z")]).rowCount == 0)
+}
+
+@test
+fn whatDoesNotSuitIsRefused() throws {
+    let plain = times(["2026-01-01T05:00:00"])
+    let utc = times(["2026-01-01T05:00:00Z"])
+    let number = try DataFrame([Series("at", [1])])
+    expect(error(plain, at.local()) == "col(\"at\").local(): there is no such operation on Datetime(s)")
+    expect(error(plain, at.withZone("UTC")) == "col(\"at\").withZone(\"UTC\"): there is no such operation on Datetime(s)")
+    expect(error(utc, at.zoned(in: "UTC")) == "col(\"at\").zoned(in: \"UTC\"): there is no such operation on Datetime(s, UTC)")
+    expect(error(utc, at.withZone("Mars/Olympus_Mons")) == "col(\"at\").withZone(\"Mars/Olympus_Mons\"): no time zone 'Mars/Olympus_Mons'")
+    expect(error(number, at.part(.Year)).hasSuffix("on I64") && error(number, at.truncated(to: .days(1))).hasSuffix("on I64"))
+    expect(error(plain, at.truncated(to: .of(Duration.milliseconds(1500)))) == "col(\"at\").truncated(to: .of(1.5s)): there is no such operation on Datetime(s)")
+    expect(error(try times(["2026-01-01T05:00:00"]).select([at.cast(to: .Date)]), at.truncated(to: .hours(24))).hasSuffix("on Date"))
+    expectPanic { _ = at.truncated(to: .days(0)) }
+    expectPanic { _ = at.truncated(to: .hours(-1)) }
+}
+
+@test
+fn whatIsTooFarIsAnError() throws {
+    let far = try DataFrame([Series("at", [0, Int.max])])
+    for (unit, zone) in [(TimeUnit.Second, "UTC"), (.Nanosecond, "UTC"), (.Nanosecond, "+01:00")] {
+        let frame = try far.select([at.cast(to: .Datetime(unit: unit, zone: zone))])
+        expect(error(frame, at.truncated(to: .months(1))).hasSuffix("row 1: 9223372036854775807\(unit.symbol) from 1970 is too far off for a calendar"))
+        expect(error(frame, at.local()).contains("too far off"))
+    }
+
+    let day = try DataFrame([Series("at", [I32.min])]).select([at.cast(to: .Date)])
+    expect(error(day, at.truncated(to: .weeks(1))).contains("the result does not fit Date"))
+}
+
+@test
+fn eachIsWrittenAsItsSource() {
+    for (expression, text) in [
+        (at.part(.DayOfYear), "col(\"at\").part(.DayOfYear)"),
+        (at.truncated(to: .weeks(2)), "col(\"at\").truncated(to: .days(14))"),
+        (at.truncated(to: .minutes(90)), "col(\"at\").truncated(to: .of(1h 30m))"),
+        ((at + lit(Duration.hours(1))).local(), "(col(\"at\") + 1h).local()"),
+        (at.zoned(in: "Asia/Tokyo", .Later), "col(\"at\").zoned(in: \"Asia/Tokyo\", .Later)"),
+    ] {
+        expect("\(expression)" == text, "\(expression)")
+    }
+}

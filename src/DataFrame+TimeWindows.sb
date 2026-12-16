@@ -1,0 +1,121 @@
+module DataFrame
+
+extension DataFrame {
+    /// The rows in groups by windows of time, which start every step: to
+    /// resample a time series, as `group_by_dynamic` of Polars and `resample` of
+    /// pandas do. With keys, each of their groups has windows of its own.
+    ///
+    /// Windows start where `Expr.truncated(to: every)` does, moved by `offset`:
+    /// `.hours(6)` for days from six o'clock, `.months(3)` for years from April.
+    /// One lasts until the next starts, or for `period`, and then a row may be in
+    /// many of them or in none; a period of a Duration is time elapsed, and one
+    /// of months or days goes by the clocks. `edges` says which of its edges are
+    /// in a window. Windows without rows are left out, but for `includesEmpty`,
+    /// which has them between the first and the last of the keys' rows.
+    ///
+    /// The keys are first in the result, then when each window starts, named as
+    /// the time is, and when it ends if `endNamed` gives that a name. Groups are
+    /// in the order of their keys' first rows, and of time within them. Rows
+    /// need no order, which Polars wants, but keep the one they have: sort them
+    /// for `first` and `last` to be by time. One whose time is null is in no
+    /// window.
+    ///
+    /// Traps for a step or a period that is not above 0; throws as `grouped(by:)`
+    /// does, and `FrameError.UnsupportedOperation` for what is no Date or
+    /// Datetime, or no whole number of its unit.
+    ///
+    /// ```sable
+    /// import Sable.Time
+    ///
+    /// let first = LocalDateTime.of(year: 2026, month: 3, day: 1)!
+    /// let sales = try! DataFrame([
+    ///     Series("at", [9, 11, 30, 80].map { first.adding(Duration.hours($0)) }),
+    ///     Series("price", [2, 3, 4, 5]),
+    /// ])
+    /// let days = try! sales.grouped(inWindowsOf: col("at"), every: .days(1)).aggregated([col("price").sum()])
+    /// assert(days.columns[0].value(at: 1, as: LocalDateTime.self)!.toString() == "2026-03-02T00:00:00")
+    /// assert(days.columns[1].toArray(of: Int.self) == [5, 4, 5])
+    ///
+    /// let all = try! sales.grouped(inWindowsOf: col("at"), every: .days(1), period: .days(2), includesEmpty: true)
+    /// assert(try! all.aggregated([Expr.rowCount]).columns[1].toArray(of: Int.self) == [2, 3, 1, 1, 1])
+    /// ```
+    public fn grouped(
+        inWindowsOf time: Expr,
+        every step: TimeStep,
+        period: TimeStep? = none,
+        offset: TimeStep = .days(0),
+        edges: WindowEdges = .Start,
+        includesEmpty: Bool = false,
+        endNamed: String? = none,
+        by keys: Expr[:] = []
+    ) throws(FrameError) -> GroupedFrame {
+        precondition(step.isPositive, "windows every \(step)")
+        precondition(period?.isPositive ?? true, "windows of \(period!)")
+        let binder = ExprBinder(schema)
+        let bound = try binder.bind(time.node)
+        let length = period ?? step
+        if bound.type != .Date && !isMoment(bound.type) || !step.suits(bound.type) || !length.suits(bound.type) || !offset.suits(bound.type) {
+            throw .UnsupportedOperation(expression: "windows of \(time.node.text) every .\(step)", types: [bound.type])
+        }
+
+        let zone = try binder.zone(zoneId(of: bound.type), time.node)
+        let times = TimeValues(try ExprEvaluator(self).rows(of: bound).whole, 0)
+        let (low, high) = times.range
+        let grid = TimeGrid(bound.type, zone, step, offset: offset, reach: length, from: low, to: high)
+        var windows = TimeWindows(grid, period: length == step ? none : length, edges: edges)
+
+        // A row and a window's number for each window that a row is in.
+        var rows: Int[>..] = []
+        var found: Int[>..] = []
+        rows.reserveCapacity(rowCount)
+        found.reserveCapacity(rowCount)
+        do {
+            try times.forEach(limit: grid.limit) { row, count in
+                windows.forEach(at: count) {
+                    rows.append(row)
+                    found.append($0)
+                }
+            }
+        } catch {
+            throw .EvaluationFailed(expression: time.node.text, row: bound.isConstant ? none : error.row, reason: error.reason)
+        }
+
+        if includesEmpty {
+            windows.fillGaps()
+        }
+
+        // The windows' places in time.
+        let order = (0..<windows.known.count).map { $0 }.sorted(byKey: { windows.known[$0].start })
+        var places = Int[>..](repeating: 0, count: order.count)
+        for (place, number) in order.enumerated() {
+            places[number] = place
+        }
+
+        let isWhole = rows.count == rowCount && (0..<rowCount).allSatisfy { rows[$0] == $0 }
+        let frame = isWhole ? self : DataFrame(columns.map { Series($0.name, Column($0.column.whole.taking(rows))) }, schema: schema, rowCount: rows.count)
+        let owners = try self.grouped(by: keys)
+        let cells = TimeCells(
+            owners: rows.map { owners.groups.group(of: $0) },
+            places: found.map { places[$0] },
+            placeCount: places.count,
+            includesEmpty: includesEmpty
+        )
+
+        fn edge(_ name: String, _ moment: (TimeWindow) -> Int) throws(FrameError) -> Series {
+            let moments = cells.places.map { moment(windows.known[order[$0]]) }
+            if bound.type != .Date {
+                return Series(name, Column(numbers(bound.type, moments.map { I64($0) }, none)))
+            }
+
+            return Series(name, Column(numbers(.Date, moments.map { I32.truncating($0) }, none)))
+        }
+
+        var made = owners.keys.map { Series($0.name, Column($0.column.whole.taking(cells.owners))) }
+        made.append(try edge(time.node.name ?? "literal") { $0.start })
+        if let endNamed {
+            made.append(try edge(endNamed) { $0.end })
+        }
+
+        return GroupedFrame { frame: frame, keys: made, groups: cells.groups }
+    }
+}

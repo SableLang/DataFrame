@@ -26,6 +26,14 @@ fn isNumeric(_ type: DataType) -> Bool => isInteger(type) || isFloat(type) || is
 
 fn isNested(_ type: DataType) -> Bool => type.physical == .List || type.physical == .Struct
 
+/// Whether it is a Datetime.
+fn isMoment(_ type: DataType) -> Bool {
+    return match type {
+        case .Datetime(_, _) => true
+        default              => false
+    }
+}
+
 fn finer(_ a: TimeUnit, _ b: TimeUnit) -> TimeUnit => a.perSecond >= b.perSecond ? a : b
 
 /// The Decimal that holds every value of an integer type; a Decimal as it is.

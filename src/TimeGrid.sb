@@ -1,0 +1,152 @@
+module DataFrame
+
+import Sable.Time
+
+/// Time cut into windows side by side, each a step long on a zone's clocks, in
+/// the unit of a column.
+///
+/// Steps are counted from where the clocks show a round time: months from the
+/// year 0, whole weeks from a Monday, days and Durations from the midnight of
+/// 1970-01-01. A window is a run of moments for which the count is the same, so
+/// where the clocks change it is shorter or longer, or a second one of the same
+/// name: no moment is in two, or in none.
+struct TimeGrid {
+    let step: TimeStep
+
+    /// How far from the round times the windows start.
+    let offset: TimeStep
+
+    /// How many of the unit a day and the step's Duration have.
+    let day: Int
+    let unit: Int
+
+    /// How far from 0 moments may be, for what is worked out to be counted.
+    let limit: Int
+    var clock: ZoneClock
+
+    /// A grid for times of the type, mostly between two; `reach` is the longest
+    /// step that moments are moved by besides.
+    init(_ type: DataType, _ zone: TimeZone?, _ step: TimeStep, offset: TimeStep = .days(0), reach: TimeStep = .days(0), from low: Int, to high: Int) {
+        let perSecond = type == .Date ? 1 : ticksPerSecond(type)
+        let day = type == .Date ? 1 : 86400 * perSecond
+        let unit = type == .Date ? 1 : 1000000000 / perSecond
+        var margin = I128(day) * 8
+        for one in [step, offset, reach] {
+            let length = (I128(one.months) * 31 + I128(one.days)) * I128(day) + I128(one.duration.totalNanoseconds / unit)
+            margin += 2 * (length < 0 ? -length : length)
+        }
+
+        // Sable.Time overflows further out (Rikarin/Sable#1080, to undo in #33).
+        let furthest = I128(1 << 60) * I128(perSecond)
+        let most = furthest < I128(Int.max) ? furthest : I128(Int.max)
+        limit = Int.exactly(most - margin) ?? -1
+        self.step = step
+        self.offset = offset
+        self.day = day
+        self.unit = unit
+        clock = ZoneClock(zone, perSecond: perSecond, from: smaller(larger(low, -larger(limit, 0)), larger(limit, 0)), to: smaller(high, limit))
+    }
+
+    /// When the window that a moment is in starts.
+    mutating fn start(at time: Int) -> Int {
+        var moment = time
+        while true {
+            let run = clock.run(at: moment)
+            let index = self.index(ofLocal: moment + run.offset)
+            let start = self.localStart(index) - run.offset
+            // At a change to a round time another window of hours starts, but no
+            // day is had twice.
+            if start > run.start || run.start == .min || (start == run.start && !step.isCalendar) {
+                return start
+            }
+
+            // It started before the clocks changed, unless another was then.
+            let before = run.start - 1
+            if self.index(ofLocal: before + clock.run(at: before).offset) != index {
+                return run.start
+            }
+
+            moment = before
+        }
+    }
+
+    /// When the window that starts at a moment ends, and the next one starts.
+    mutating fn end(ofStart moment: Int) -> Int {
+        var start = moment
+        while true {
+            let run = clock.run(at: start)
+            let end = self.localStart(self.index(ofLocal: start + run.offset) + 1) - run.offset
+            if end < run.end || run.end == .max {
+                return end
+            }
+
+            if self.start(at: run.end) == run.end {
+                return run.end
+            }
+
+            start = run.end
+        }
+    }
+
+    /// The moment a step after a window's start. Days and months are after what
+    /// the clocks would show if they never skipped it.
+    mutating fn moment(_ step: TimeStep, afterStart start: Int) -> Int {
+        if !step.isCalendar {
+            return start + step.duration.totalNanoseconds / unit
+        }
+
+        let local = self.localStart(self.index(ofLocal: start + clock.run(at: start).offset))
+        return clock.moment(ofLocal: self.moved(local, by: step))
+    }
+
+    /// The number of the window that a local time is in.
+    fn index(ofLocal local: Int) -> Int {
+        if offset.isZero {
+            return self.plainIndex(local)
+        }
+
+        // Months are not as long as each other, so this may be near it only.
+        var index = self.plainIndex(self.moved(local, by: TimeStep { months: -offset.months, days: -offset.days, duration: .nanoseconds(-offset.duration.totalNanoseconds) }))
+        while self.localStart(index) > local {
+            index -= 1
+        }
+
+        while self.localStart(index + 1) <= local {
+            index += 1
+        }
+
+        return index
+    }
+
+    fn plainIndex(_ local: Int) -> Int {
+        if step.months != 0 {
+            let date = Date.fromDaysSinceEpoch(floored(local, by: day))
+            return floored(date.year * 12 + date.month - 1, by: step.months)
+        }
+
+        return step.days != 0 ? floored(floored(local, by: day) - firstDay, by: step.days) : floored(local, by: step.duration.totalNanoseconds / unit)
+    }
+
+    /// The day that days are counted from: a Monday for weeks.
+    var firstDay: Int => step.days % 7 == 0 ? 4 : 0
+
+    /// What the clocks show as the window of the number starts.
+    fn localStart(_ index: Int) -> Int {
+        if step.months != 0 {
+            let months = index * step.months
+            let year = floored(months, by: 12)
+            return self.moved(Date.of(year: year, month: months - year * 12 + 1, day: 1)!.daysSinceEpoch * day, by: offset)
+        }
+
+        return self.moved(step.days != 0 ? (index * step.days + firstDay) * day : index * (step.duration.totalNanoseconds / unit), by: offset)
+    }
+
+    fn moved(_ local: Int, by step: TimeStep) -> Int {
+        if step.months != 0 {
+            let days = floored(local, by: day)
+            return Date.fromDaysSinceEpoch(days).adding(months: step.months).daysSinceEpoch * day + local - days * day
+        }
+
+        return local + step.days * day + step.duration.totalNanoseconds / unit
+    }
+}

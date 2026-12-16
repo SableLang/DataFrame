@@ -1,0 +1,14 @@
+module DataFrame
+
+/// The moments from one change of a zone's clocks to the next, in a column's
+/// unit.
+struct ZoneRun {
+    /// `Int.min` and `Int.max` where there is no change before or after.
+    let start: Int
+    let end: Int
+
+    /// How far ahead of UTC the clocks are.
+    let offset: Int
+
+    fn has(_ moment: Int) -> Bool => moment >= start && (moment < end || end == .max)
+}

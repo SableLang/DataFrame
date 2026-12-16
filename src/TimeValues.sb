@@ -1,0 +1,93 @@
+module DataFrame
+
+import Sable.Time
+
+/// A chunk of Dates or Datetimes as counts, and which row of its column is its
+/// first.
+struct TimeValues {
+    let chunk: ColumnChunk
+    let row: Int
+
+    init(_ chunk: ColumnChunk, _ row: Int) {
+        self.chunk = chunk
+        self.row = row
+    }
+
+    /// Calls with each row and its count. A null's count may be anything, and is
+    /// passed by; one further from 0 than the limit is a failure.
+    fn forEach(limit: Int, _ body: (Int, Int) throws(RowFailure) -> Void) throws(RowFailure) {
+        if chunk.type == .Date {
+            try self.forEach(I32.self, limit, body)
+        } else {
+            try self.forEach(I64.self, limit, body)
+        }
+    }
+
+    fn forEach<T: FixedWidthElement & FixedWidthInteger>(_ type: T.Type, _ limit: Int, _ body: (Int, Int) throws(RowFailure) -> Void) throws(RowFailure) {
+        let counts = chunk.values(as: T.self)
+        for at in 0..<chunk.count where !chunk.isNull(at: at) {
+            let count: Int = .truncating(counts[at])
+            if count > limit || count < -limit {
+                let unit = chunk.type == .Date ? " days" : unit(of: chunk.type).symbol
+                throw RowFailure { row: row + at, reason: "\(count)\(unit) from 1970 is too far off for a calendar" }
+            }
+
+            try body(at, count)
+        }
+    }
+
+    /// What is made of each count, as a type of I32 or I64; null for a null.
+    fn mapped(_ type: DataType, limit: Int, _ made: (Int) -> Int) throws(RowFailure) -> ColumnChunk {
+        return type == .Date ? try self.mapped(type, 0 as I32, limit, made) : try self.mapped(type, 0 as I64, limit, made)
+    }
+
+    fn mapped<T: FixedWidthElement & FixedWidthInteger>(_ type: DataType, _ zero: T, _ limit: Int, _ made: (Int) -> Int) throws(RowFailure) -> ColumnChunk {
+        var values = T[>..](repeating: zero, count: chunk.count)
+        try self.forEach(limit: limit) { at, count throws(RowFailure) in
+            guard let value = T.exactly(made(count)) else {
+                throw RowFailure { row: row + at, reason: "the result does not fit \(type)" }
+            }
+
+            values[at] = value
+        }
+
+        return numbers(type, values, chunk.validity)
+    }
+
+    /// The least and the greatest count; 0 where all are null.
+    var range: (Int, Int) {
+        get {
+            fn found<T: FixedWidthElement & FixedWidthInteger>(_ type: T.Type) -> (Int, Int) {
+                let counts = chunk.values(as: T.self)
+                var (low, high) = (Int.max, Int.min)
+                for at in 0..<chunk.count where !chunk.isNull(at: at) {
+                    let count: Int = .truncating(counts[at])
+                    low = smaller(low, count)
+                    high = larger(high, count)
+                }
+
+                return low > high ? (0, 0) : (low, high)
+            }
+
+            return chunk.type == .Date ? found(I32.self) : found(I64.self)
+        }
+    }
+
+    /// The first row that has the count.
+    fn first(_ count: Int) -> Int {
+        let counts = chunk.values(as: I64.self)
+        return (0..<chunk.count).first(where: { !chunk.isNull(at: $0) && Int(counts[$0]) == count })!
+    }
+
+    /// The zone's clocks for them.
+    fn clock(_ zone: TimeZone?, _ perSecond: Int) -> ZoneClock {
+        let (low, high) = zone == none ? (0, 0) : self.range
+        let limit = self.limit(perSecond)
+        return ZoneClock(zone, perSecond: perSecond, from: smaller(larger(low, -limit), limit), to: smaller(high, limit))
+    }
+
+    /// How far from 0 a count may be for a zone's clocks: four days within what
+    /// is counted to, and what Sable.Time reaches (Rikarin/Sable#1080, to undo in
+    /// #33).
+    fn limit(_ perSecond: Int) -> Int => ((1 << 60).checkedMul(perSecond) ?? Int.max) - 4 * 86400 * perSecond
+}

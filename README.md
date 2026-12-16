@@ -14,9 +14,10 @@ chunks, with builders and slices that share storage. So are frames: a
 of rows of a `Serializable` struct and read back as them. Numeric columns share
 their memory with `Tensor`. Expressions are in: select, filter, columns added
 or replaced, rename and cast; and so are sorting, joins, group-by with its
-aggregates, pivot, unpivot, concat, explode and window functions. Columns may
-hold Lists and Structs, one in the other too. Time, text and the rest of the
-operations, and everything after them, are not there yet.
+aggregates, pivot, unpivot, concat, explode, window functions, and the parts,
+zones and windows of time. Columns may hold Lists and Structs, one in the other
+too. Text and the rest of the operations, and everything after them, are not
+there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -225,6 +226,29 @@ assert(made.columns[7].toArray(of: Int.self) == [2, 1, 1, 3])
 `cumulative` make every aggregate one of the rows about each row, and
 `shifted`, `difference`, `relativeChange` and `ranked` go by a row's place among
 the others.
+
+## Time
+
+```sable skip(if: TimeZone.identifiers().isEmpty, "there is no time zone database")
+import DataFrame
+import Sable.Time
+
+// Every hour of the three days about a change of the clocks in Prague.
+let first = UtcDateTime.of(year: 2026, month: 3, day: 27, hour: 23, minute: 0, second: 0)!
+let frame = try! DataFrame([Series("at", (0..<71).map { first.adding(Duration.hours($0)) })])
+let there = try! frame.select([col("at").withZone("Europe/Prague")])
+
+let days = try! there.grouped(inWindowsOf: col("at"), every: .days(1)).aggregated([Expr.rowCount])
+assert(days.columns[1].toArray(of: Int.self) == [24, 23, 24])
+let nights = try! there.filter(col("at").part(.Hour) < 6)
+assert(nights.rowCount == 17)
+```
+
+`part` takes the year, the ISO week, the hour and others out of a Date or a
+Datetime, and `truncated` cuts it to a step of time. `withZone` shows moments on
+another zone's clocks, `local` drops the zone, and `zoned` gives one to times
+without. `grouped(inWindowsOf:every:)` resamples: in windows side by side,
+overlapping or apart, of each key by itself.
 
 ## Lists and Structs
 

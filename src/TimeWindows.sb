@@ -1,0 +1,78 @@
+module DataFrame
+
+/// The windows that rows are in by their times, numbered as they are found.
+/// They start where a grid's do, and may be longer or shorter than its step.
+struct TimeWindows {
+    var grid: TimeGrid
+
+    /// How long each is; none for the grid's step.
+    let period: TimeStep?
+    let edges: WindowEdges
+    var known: TimeWindow[>..] = []
+    var numbers: Dictionary<Int, Int> = [:]
+    var last: Int = -1
+
+    init(_ grid: TimeGrid, period: TimeStep?, edges: WindowEdges) {
+        self.grid = grid
+        self.period = period
+        self.edges = edges
+    }
+
+    /// The number of the window that starts at a moment where one does.
+    mutating fn number(ofStart start: Int) -> Int {
+        if let number = numbers[start] {
+            return number
+        }
+
+        let end = period == none ? grid.end(ofStart: start) : grid.moment(period!, afterStart: start)
+        numbers[start] = known.count
+        known.append(TimeWindow { start: start, end: end, before: -1 })
+        return known.count - 1
+    }
+
+    mutating fn number(before number: Int) -> Int {
+        if known[number].before < 0 {
+            let start = known[number].start - 1
+            let before = self.number(ofStart: grid.start(at: start))
+            known[number].before = before
+        }
+
+        return known[number].before
+    }
+
+    /// Calls for each window that a time is in, from the last.
+    mutating fn forEach(at time: Int, _ body: (Int) -> Void) {
+        // Where windows have no gap, a time in the last one found is in its step.
+        if last < 0 || period != none || time < known[last].start || time >= known[last].end {
+            last = self.number(ofStart: grid.start(at: time))
+        }
+
+        var number = last
+        while true {
+            let window = known[number]
+            // Those before it end no later.
+            if time > window.end || (time == window.end && !edges.hasEnd) {
+                return
+            }
+
+            if time > window.start || edges.hasStart {
+                body(number)
+            }
+
+            number = self.number(before: number)
+        }
+    }
+
+    /// Adds every window between the first and the last of them.
+    mutating fn fillGaps() {
+        guard let first = known.map({ $0.start }).min(), let end = known.map({ $0.start }).max() else {
+            return
+        }
+
+        var start = first
+        while start < end {
+            start = grid.end(ofStart: start)
+            _ = self.number(ofStart: start)
+        }
+    }
+}

@@ -1,0 +1,53 @@
+module DataFrame
+
+import Sable.Time
+
+/// What an expression does with a Date or a Datetime.
+@derive(Equatable)
+union TimeOperation {
+    Part(TimePart)
+    Truncated(to: TimeStep)
+    WithZone(String)
+
+    /// What the zone's clocks show, without a zone.
+    Local
+
+    /// The moment that a zone's clocks show the time; a none refuses one that
+    /// they skip or show twice.
+    Zoned(String, Disambiguation?)
+
+    /// The call as it is written.
+    var text: String {
+        get {
+            return match self {
+                case .Part(let part)            => "part(.\(part))"
+                case .Truncated(let step)       => "truncated(to: .\(step))"
+                case .WithZone(let id)          => "withZone(\"\(id)\")"
+                case .Local                     => "local()"
+                case .Zoned(let id, let choice) => choice == none ? "zoned(in: \"\(id)\")" : "zoned(in: \"\(id)\", .\(choice!))"
+            }
+        }
+    }
+
+    /// The type of the result for values of a type; none where there is none.
+    fn result(of type: DataType) -> DataType? {
+        return match (self, type) {
+            case (.Part(let part), .Date)                          => part.isOfDate ? .I64 : none
+            case (.Part(_), .Datetime(_, _))                       => .I64
+            case (.Truncated(let step), _)                         => step.suits(type) ? type : none
+            case (.WithZone(let id), .Datetime(let unit, let own)) => own == none ? none : .Datetime(unit: unit, zone: id)
+            case (.Local, .Datetime(let unit, let own))            => own == none ? none : .Datetime(unit: unit, zone: none)
+            case (.Zoned(let id, _), .Datetime(let unit, let own)) => own == none ? .Datetime(unit: unit, zone: id) : none
+            default                                                => none
+        }
+    }
+
+    /// The id of the zone whose clocks it goes by; none for none.
+    fn zone(for type: DataType) -> String? {
+        return match self {
+            case .WithZone(let id) => id
+            case .Zoned(let id, _) => id
+            default                => zoneId(of: type)
+        }
+    }
+}

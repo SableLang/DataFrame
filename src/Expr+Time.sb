@@ -1,0 +1,98 @@
+module DataFrame
+
+// Expressions of Dates and Datetimes, by the clocks of their zones.
+
+import Sable.Time
+
+extension Expr {
+    /// A part of each Date or Datetime, as an I64: what the clocks of the
+    /// column's zone show. A Date has those of a day only.
+    ///
+    /// ```sable
+    /// import Sable.Time
+    ///
+    /// let at = LocalDateTime.of(year: 2026, month: 12, day: 31, hour: 18, minute: 5)!
+    /// let frame = try! DataFrame([Series("at", [at, none])])
+    /// let parts = try! frame.select([
+    ///     col("at").part(.Quarter).renamed("quarter"),
+    ///     col("at").part(.Weekday).renamed("weekday"),
+    ///     col("at").part(.Hour).renamed("hour"),
+    /// ])
+    /// assert(parts.columns[0].toArray(of: Int.self) == [4, none])
+    /// assert(parts.columns[1].toArray(of: Int.self) == [4, none] && parts.columns[2].toArray(of: Int.self) == [18, none])
+    /// ```
+    public fn part(_ part: TimePart) -> Expr => Expr(.Temporal(.Part(part), node))
+
+    /// When the step that each Date or Datetime is in started, on the clocks of
+    /// its zone: the first of the month for `.months(1)`, the Monday for
+    /// `.weeks(1)`, the full hour for `.hours(1)`.
+    ///
+    /// Longer steps are counted from the year 0 for months, from a Monday for
+    /// whole weeks, and from the midnight of 1970-01-01 for others, as in Polars.
+    /// Where the clocks go back, an hour that they show twice is two, and a day
+    /// is one. Where they skip the start, it is the moment that they do. Traps for a step that is not above 0; a Date has no steps
+    /// of a Duration, and a Datetime only whole ones of its unit.
+    ///
+    /// ```sable
+    /// import Sable.Time
+    ///
+    /// let days = [Date.of(year: 2026, month: 2, day: 4)!, Date.of(year: 2026, month: 5, day: 31)!]
+    /// let frame = try! DataFrame([Series("day", days)])
+    /// let quarters = try! frame.select([col("day").truncated(to: .quarters(1))])
+    /// assert(quarters.columns[0].value(at: 1, as: Date.self)!.toString() == "2026-04-01")
+    /// let weeks = try! frame.select([col("day").truncated(to: .weeks(1))])
+    /// assert(weeks.columns[0].value(at: 0, as: Date.self)!.toString() == "2026-02-02")
+    /// ```
+    public fn truncated(to step: TimeStep) -> Expr {
+        precondition(step.isPositive, "a step of \(step)")
+        return Expr(.Temporal(.Truncated(to: step), node))
+    }
+
+    /// The same moments as another zone's clocks show them. The zone is a name of
+    /// the time zone database, or an offset as "+05:30". Only for Datetimes with
+    /// a zone: `zoned` gives one to others. Throws `FrameError.UnknownTimeZone`
+    /// when used with a name that no zone has.
+    ///
+    /// ```sable
+    /// import Sable.Time
+    ///
+    /// let noon = UtcDateTime.of(year: 2026, month: 7, day: 1, hour: 12, minute: 0, second: 0)!
+    /// let frame = try! DataFrame([Series("at", [noon])])
+    /// let there = try! frame.select([col("at").withZone("+05:30")])
+    /// assert(there.columns[0].value(at: 0, as: UtcDateTime.self) == noon)
+    /// assert(try! there.select([col("at").part(.Hour)]).columns[0].toArray(of: Int.self) == [17])
+    /// ```
+    public fn withZone(_ id: String) -> Expr => Expr(.Temporal(.WithZone(id), node))
+
+    /// What the clocks of its zone show for each Datetime, as one without a
+    /// zone. Cast that to a Date for the day there.
+    ///
+    /// ```sable
+    /// import Sable.Time
+    ///
+    /// let late = UtcDateTime.of(year: 2026, month: 7, day: 1, hour: 20, minute: 0, second: 0)!
+    /// let frame = try! DataFrame([Series("at", [late])])
+    /// let day = try! frame.select([col("at").withZone("+05:30").local().cast(to: .Date)])
+    /// assert(day.columns[0].value(at: 0, as: Date.self)!.toString() == "2026-07-02")
+    /// ```
+    public fn local() -> Expr => Expr(.Temporal(.Local, node))
+
+    /// The moment that a zone's clocks show each Datetime that has no zone.
+    ///
+    /// As in Polars and pandas, a time that the clocks skip or show twice is an
+    /// error, unless a `Disambiguation` of Sable.Time says which moment it is.
+    /// The zone is as for `withZone`.
+    ///
+    /// ```sable skip(if: TimeZone.identifiers().isEmpty, "there is no time zone database")
+    /// import Sable.Time
+    ///
+    /// let twice = LocalDateTime.of(year: 2026, month: 10, day: 25, hour: 2, minute: 30)!
+    /// let frame = try! DataFrame([Series("at", [twice])])
+    /// assert((try? frame.select([col("at").zoned(in: "Europe/Prague")])) == none)
+    /// let later = try! frame.select([col("at").zoned(in: "Europe/Prague", .Later)])
+    /// assert(later.columns[0].value(at: 0, as: UtcDateTime.self)!.toString() == "2026-10-25T01:30:00Z")
+    /// ```
+    public fn zoned(in id: String, _ disambiguation: Disambiguation? = none) -> Expr {
+        return Expr(.Temporal(.Zoned(id, disambiguation), node))
+    }
+}

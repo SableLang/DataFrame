@@ -1,0 +1,58 @@
+module DataFrame
+
+import Sable.Time
+
+/// A length of time that time is cut into or moved by: calendar months, calendar
+/// days, or a `Duration`.
+///
+/// A calendar day is from one midnight to the next on the zone's clocks: 23 or
+/// 25 hours where they change. Hours and what is finer are a Duration.
+///
+/// ```sable
+/// assert(TimeStep.quarters(1) == .months(3) && TimeStep.weeks(2) == .days(14))
+/// assert(TimeStep.hours(1) == .of(Duration.minutes(60)) && TimeStep.hours(24) != .days(1))
+/// assert("\(TimeStep.years(1)), \(TimeStep.minutes(-90))" == "months(12), of(-1h 30m)")
+/// ```
+@derive(Equatable, Hashable)
+public struct TimeStep: Sendable {
+    // Only one is not 0.
+    let months: Int
+    let days: Int
+    let duration: Duration
+
+    public static fn years(_ count: Int) -> TimeStep => .months(count * 12)
+    public static fn quarters(_ count: Int) -> TimeStep => .months(count * 3)
+    public static fn months(_ count: Int) -> TimeStep => TimeStep { months: count, days: 0, duration: .zero }
+
+    /// So many times seven days.
+    public static fn weeks(_ count: Int) -> TimeStep => .days(count * 7)
+    public static fn days(_ count: Int) -> TimeStep => TimeStep { months: 0, days: count, duration: .zero }
+    public static fn hours(_ count: Int) -> TimeStep => .of(.hours(count))
+    public static fn minutes(_ count: Int) -> TimeStep => .of(.minutes(count))
+    public static fn seconds(_ count: Int) -> TimeStep => .of(.seconds(count))
+    public static fn of(_ duration: Duration) -> TimeStep => TimeStep { months: 0, days: 0, duration: duration }
+
+    /// Whether it is of months or days, which clocks and not elapsed time say
+    /// the length of.
+    var isCalendar: Bool => months != 0 || days != 0
+    var isZero: Bool => !isCalendar && duration.isZero
+    var isPositive: Bool => months > 0 || days > 0 || duration > .zero
+
+    /// Whether times of the type can be moved by it: a Date by no Duration, and
+    /// a Datetime by whole ones of its unit.
+    fn suits(_ type: DataType) -> Bool {
+        return match type {
+            case .Date                  => duration.isZero
+            case .Datetime(let unit, _) => duration.totalNanoseconds % unit.nanoseconds == 0
+            default                     => false
+        }
+    }
+}
+
+extension TimeStep: Formattable {
+    /// The call that makes it. The spec's width and fill are honoured, and
+    /// nothing else of it means anything.
+    public fn format(_ spec: FormatSpec) -> String {
+        return spec.padded(months != 0 ? "months(\(months))" : days != 0 ? "days(\(days))" : "of(\(duration))")
+    }
+}

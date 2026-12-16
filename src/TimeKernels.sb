@@ -1,0 +1,141 @@
+module DataFrame
+
+import Sable.Time
+
+// The loops of expressions over Dates and Datetimes.
+
+/// The id of a Datetime's zone; none for a type without one.
+fn zoneId(of type: DataType) -> String? {
+    return match type {
+        case .Datetime(_, let zone) => zone
+        default                     => none
+    }
+}
+
+/// How many of a Datetime's unit a second has.
+fn ticksPerSecond(_ type: DataType) -> Int => unit(of: type).perSecond
+
+/// The zone of an id as Arrow has them: an offset, as "+05:30", or a name of the
+/// time zone database.
+fn timeZone(of id: String) throws(TimeZoneError) -> TimeZone {
+    if let offset = try? UtcOffset.parse(id) {
+        return .fixed(offset)
+    }
+
+    return try .find(id)
+}
+
+/// The operation on a chunk, whose first row is the one given of its column.
+fn timed(_ operation: TimeOperation, _ chunk: ColumnChunk, _ zone: TimeZone?, _ type: DataType, row: Int) throws(RowFailure) -> ColumnChunk {
+    return match operation {
+        case .Part(let part)       => try parts(part, TimeValues(chunk, row), zone)
+        case .Truncated(let step)  => try truncated(TimeValues(chunk, row), zone, step, type)
+        case .WithZone(_)          => relabelled(chunk, type)
+        case .Local                => try locals(TimeValues(chunk, row), zone!, type)
+        case .Zoned(_, let choice) => try zoned(TimeValues(chunk, row), zone!, choice, type)
+    }
+}
+
+fn parts(_ part: TimePart, _ times: TimeValues, _ zone: TimeZone?) throws(RowFailure) -> ColumnChunk {
+    let type = times.chunk.type
+    let perSecond = type == .Date ? 1 : unit(of: type).perSecond
+    let day = type == .Date ? 1 : 86400 * perSecond
+    let nanoseconds = 1000000000 / perSecond
+    var clock = times.clock(zone, perSecond)
+
+    fn each(_ made: (Int) -> Int) throws(RowFailure) -> ColumnChunk {
+        return try times.mapped(.I64, limit: zone == none ? .max : times.limit(perSecond)) { made($0 + clock.run(at: $0).offset) }
+    }
+
+    fn ofDate(_ made: (Date) -> Int) throws(RowFailure) -> ColumnChunk {
+        return try each { made(.fromDaysSinceEpoch(floored($0, by: day))) }
+    }
+
+    // The nanoseconds or seconds of the day, from what is never below 0.
+    fn ofSecond(_ made: (Int) -> Int) throws(RowFailure) -> ColumnChunk {
+        return try each { made(remainder($0, by: perSecond) * nanoseconds) }
+    }
+
+    fn ofDay(_ made: (Int) -> Int) throws(RowFailure) -> ColumnChunk {
+        return try each { made(remainder($0, by: day) / perSecond) }
+    }
+
+    return match part {
+        case .Year        => try ofDate { $0.year }
+        case .Quarter     => try ofDate { ($0.month + 2) / 3 }
+        case .Month       => try ofDate { $0.month }
+        case .Week        => try ofDate { $0.isoWeek }
+        case .IsoYear     => try ofDate { $0.isoWeekYear }
+        case .Day         => try ofDate { $0.day }
+        case .DayOfYear   => try ofDate { $0.dayOfYear }
+        case .Weekday     => try ofDate { $0.weekday.number }
+        case .Hour        => try ofDay { $0 / 3600 }
+        case .Minute      => try ofDay { $0 / 60 % 60 }
+        case .Second      => try ofDay { $0 % 60 }
+        case .Millisecond => try ofSecond { $0 / 1000000 }
+        case .Microsecond => try ofSecond { $0 / 1000 }
+        case .Nanosecond  => try ofSecond { $0 }
+    }
+}
+
+fn truncated(_ times: TimeValues, _ zone: TimeZone?, _ step: TimeStep, _ type: DataType) throws(RowFailure) -> ColumnChunk {
+    let (low, high) = times.range
+    var grid = TimeGrid(type, zone, step, from: low, to: high)
+    // Times near each other are mostly in one window.
+    var (start, end) = (0, 0)
+    return try times.mapped(type, limit: grid.limit) {
+        if $0 < start || $0 >= end {
+            start = grid.start(at: $0)
+            end = grid.end(ofStart: start)
+        }
+
+        return start
+    }
+}
+
+fn locals(_ times: TimeValues, _ zone: TimeZone, _ type: DataType) throws(RowFailure) -> ColumnChunk {
+    let perSecond = unit(of: type).perSecond
+    var clock = times.clock(zone, perSecond)
+    return try times.mapped(type, limit: times.limit(perSecond)) { $0 + clock.run(at: $0).offset }
+}
+
+fn zoned(_ times: TimeValues, _ zone: TimeZone, _ choice: Disambiguation?, _ type: DataType) throws(RowFailure) -> ColumnChunk {
+    let perSecond = unit(of: type).perSecond
+    var clock = times.clock(zone, perSecond)
+    // Two days from any change there is only one offset.
+    let near = 2 * 86400 * perSecond
+    var failure: TimeZoneError? = none
+    var failed = 0
+    let made = try times.mapped(type, limit: times.limit(perSecond)) { local in
+        let run = clock.run(at: local)
+        if (run.start == .min || local - near > run.start) && (run.end == .max || local + near < run.end) {
+            return local - run.offset
+        }
+
+        let seconds = floored(local, by: perSecond)
+        let time = UtcDateTime { secondsSinceEpoch: seconds, nanosecond: remainder(local, by: perSecond) * (1000000000 / perSecond) }.local
+        fn chosen(_ one: UtcOffset, _ error: TimeZoneError) -> UtcOffset {
+            if choice == none && failure == none {
+                failure = error
+                failed = local
+            }
+
+            return one
+        }
+
+        let offsets = zone.offsets(for: time)
+        let offset = match offsets {
+            case .Gap(let before, let after)  => chosen(choice == .Earlier ? after : before, .Skipped(time))
+            case .Fold(let before, let after) => chosen(choice == .Later ? after : before, .Ambiguous(time))
+            default                           => offsets.unambiguous!
+        }
+
+        return local - offset.totalSeconds * perSecond
+    }
+
+    if let failure {
+        throw RowFailure { row: times.row + times.first(failed), reason: failure.description() }
+    }
+
+    return made
+}

@@ -1,0 +1,10 @@
+module DataFrame
+
+/// A window of `TimeWindows`.
+struct TimeWindow {
+    let start: Int
+    let end: Int
+
+    /// The number of the one that starts before it; -1 until it is known.
+    var before: Int
+}

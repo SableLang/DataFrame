@@ -1,0 +1,21 @@
+module DataFrame
+
+/// Which of its edges a time window has in it, of the moments it starts and
+/// ends: those of 2 to 4 and 4 to 6 have a row at 4
+///
+/// | Edges | Windows |
+/// |---|---|
+/// | `Start` | the second |
+/// | `End` | the first |
+/// | `Both` | both |
+/// | `Neither` | none |
+@derive(Equatable, Hashable, Debug)
+public enum WindowEdges: Sendable {
+    Start
+    End
+    Both
+    Neither
+
+    var hasStart: Bool => self == .Start || self == .Both
+    var hasEnd: Bool => self == .End || self == .Both
+}
