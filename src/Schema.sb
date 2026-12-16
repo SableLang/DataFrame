@@ -1,0 +1,113 @@
+module DataFrame
+
+/// The names and types of a frame's columns, in order, no name twice. Names
+/// are compared exactly: case counts.
+///
+/// ```sable
+/// let schema = try! Schema([Field("id", .I64), Field("name", .String)])
+/// assert(schema.count == 2 && schema.names == ["id", "name"])
+/// assert(schema.index(of: "name") == 1 && schema.type(of: "name") == .String)
+/// assert(schema.type(of: "Name") == none)
+/// ```
+public struct Schema: Equatable {
+    /// Its fields, in order.
+    public let fields: Field[>..]
+
+    // Where each name is.
+    let positions: Dictionary<String, Int>
+
+    /// A schema of the fields, in their order. Throws
+    /// `FrameError.RepeatedName` where two have one name.
+    public init(_ fields: Field[:]) throws(FrameError) {
+        var positions: Dictionary<String, Int> = [:]
+        for (at, field) in fields.enumerated() {
+            if let first = positions[field.name] {
+                throw .RepeatedName(name: field.name, first: first, second: at)
+            }
+
+            positions[field.name] = at
+        }
+
+        self.fields = fields.toArray()
+        self.positions = positions
+    }
+
+    /// How many fields it has.
+    public var count: Int => fields.count
+
+    /// Every name, in order.
+    public var names: String[>..] {
+        get {
+            var names: String[>..] = []
+            names.reserveCapacity(count)
+            for one in fields {
+                names.append(one.name)
+            }
+
+            return names
+        }
+    }
+
+    /// Where the field of the name is, or none where there is none.
+    public fn index(of name: String) -> Int? {
+        return positions[name]
+    }
+
+    /// The type of the field of the name, or none where there is none.
+    public fn type(of name: String) -> DataType? {
+        if let at = positions[name] {
+            return fields[at].type
+        }
+
+        return none
+    }
+
+    /// How this schema is not the one expected: empty when the two are equal.
+    /// The expected fields come first, in their order, each that is missing
+    /// or of another type; then those not expected, in this one's order; then
+    /// whether the fields both have are in another order.
+    ///
+    /// ```sable
+    /// let expected = try! Schema([Field("id", .I64), Field("name", .String)])
+    /// let found = try! Schema([Field("id", .I32), Field("age", .I64)])
+    /// assert(found.differences(from: expected) == [
+    ///     .TypeMismatch(name: "id", expected: .I64, found: .I32),
+    ///     .Missing(field: Field("name", .String)),
+    ///     .Unexpected(field: Field("age", .I64)),
+    /// ])
+    /// ```
+    public fn differences(from expected: Schema) -> SchemaDifference[>..] {
+        var differences: SchemaDifference[>..] = []
+        var wanted: String[>..] = []
+        for field in expected.fields {
+            if let type = self.type(of: field.name) {
+                wanted.append(field.name)
+                if type != field.type {
+                    differences.append(.TypeMismatch(name: field.name, expected: field.type, found: type))
+                }
+            } else {
+                differences.append(.Missing(field: field))
+            }
+        }
+
+        var shared: String[>..] = []
+        for field in fields {
+            if expected.index(of: field.name) == none {
+                differences.append(.Unexpected(field: field))
+            } else {
+                shared.append(field.name)
+            }
+        }
+
+        if shared != wanted {
+            differences.append(.Reordered(expected: wanted, found: shared))
+        }
+
+        return differences
+    }
+
+    /// Whether both have the same fields in the same order.
+    public operator == (lhs: Schema, rhs: Schema) -> Bool {
+        return lhs.fields == rhs.fields
+    }
+}

@@ -1,0 +1,35 @@
+module DataFrame
+
+/// One way a schema is not the one expected: see `Schema.differences(from:)`.
+///
+/// ```sable
+/// let difference = SchemaDifference.TypeMismatch(name: "age", expected: .I64, found: .String)
+/// assert(difference.description().hasPrefix("column 'age' is "))
+/// ```
+@derive(Equatable, Debug)
+public union SchemaDifference {
+    /// A column that was expected is not there.
+    Missing(field: Field)
+
+    /// A column is there that was not expected.
+    Unexpected(field: Field)
+
+    /// A column is of another type than was expected.
+    TypeMismatch(name: String, expected: DataType, found: DataType)
+
+    /// The columns that both have come in another order: their names, in
+    /// the order of each.
+    Reordered(expected: String[>..], found: String[>..])
+
+    /// What differs, for a person.
+    public fn description() -> String {
+        return match self {
+            case .Missing(let field)    => "column '\(field.name)' of \(field.type) is missing"
+            case .Unexpected(let field) => "column '\(field.name)' of \(field.type) is not expected"
+            case .TypeMismatch(let name, let expected, let found) =>
+                "column '\(name)' is \(found), not \(expected)"
+            case .Reordered(let expected, let found) =>
+                "the columns are in the order \(found), not \(expected)"
+        }
+    }
+}

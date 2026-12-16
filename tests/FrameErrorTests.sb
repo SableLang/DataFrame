@@ -1,0 +1,27 @@
+module FrameErrorTests
+
+import DataFrame
+import Sable.Testing
+
+@test
+fn eachSaysWhatWentWrong() {
+    expect(FrameError.RepeatedName(name: "id", first: 0, second: 2).description() == "columns 0 and 2 are both named 'id'")
+    expect(FrameError.UnequalLengths(name: "b", count: 1, other: "a", otherCount: 3).description() == "column 'b' has 1 value, but column 'a' has 3")
+    expect(FrameError.UnequalLengths(name: "b", count: 0, other: "a", otherCount: 3).description() == "column 'b' has 0 values, but column 'a' has 3")
+    expect(FrameError.UnknownColumn(name: "x", known: []).description() == "there is no column 'x': there are no columns")
+    expect(FrameError.UnknownColumn(name: "x", known: ["a"]).description() == "there is no column 'x': there is only 'a'")
+    expect(FrameError.UnknownColumn(name: "x", known: ["a", "b"]).description() == "there is no column 'x': there are 'a', 'b'")
+}
+
+@test
+fn manyColumnsAreNotAllNamed() {
+    var known: String[>..] = []
+    for at in 0..<10 {
+        known.append("c\(at)")
+    }
+
+    expect(FrameError.UnknownColumn(name: "x", known: known).description().hasSuffix("'c8', 'c9'"))
+    known.append("c10")
+    known.append("c11")
+    expect(FrameError.UnknownColumn(name: "x", known: known).description().hasSuffix("'c8', 'c9' and 2 more"))
+}

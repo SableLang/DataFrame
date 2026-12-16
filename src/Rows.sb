@@ -1,0 +1,52 @@
+module DataFrame
+
+/// A frame's rows, in order: `DataFrame.rows`.
+///
+/// ```sable
+/// let frame = try! DataFrame([Series("id", [7, 8, 9])])
+/// assert(frame.rows.count == 3)
+/// assert(frame.rows[2].value(in: "id", as: Int.self) == 9)
+/// ```
+public struct Rows: RandomAccessCollection {
+    public alias Element = Row
+    public alias Index = Int
+    public alias Iter = RowIterator
+
+    let frame: DataFrame
+
+    init(of frame: DataFrame) {
+        self.frame = frame
+    }
+
+    /// How many rows there are.
+    public var count: Int => frame.rowCount
+
+    public var startIndex: Int => 0
+
+    public var endIndex: Int => frame.rowCount
+
+    /// The row at an index; one past the rows traps.
+    public subscript(position: Int) -> Row {
+        get => frame.row(at: position)
+    }
+
+    public fn index(after position: Int) -> Int {
+        return position + 1
+    }
+
+    public fn index(before position: Int) -> Int {
+        return position - 1
+    }
+
+    public fn index(_ position: Int, offsetBy distance: Int) -> Int {
+        return position + distance
+    }
+
+    public fn distance(from start: Int, to end: Int) -> Int {
+        return end - start
+    }
+
+    public fn makeIterator() -> RowIterator {
+        return RowIterator(of: frame)
+    }
+}

@@ -1,0 +1,16 @@
+module SchemaDifferenceTests
+
+import DataFrame
+import Sable.Testing
+
+@test
+fn eachSaysWhatDiffers() {
+    let missing = SchemaDifference.Missing(field: Field("a", .I64)).description()
+    expect(missing.hasPrefix("column 'a' of ") && missing.hasSuffix(" is missing"))
+    let unexpected = SchemaDifference.Unexpected(field: Field("a", .I64)).description()
+    expect(unexpected.hasPrefix("column 'a' of ") && unexpected.hasSuffix(" is not expected"))
+    let mismatch = SchemaDifference.TypeMismatch(name: "a", expected: .I64, found: .Bool).description()
+    expect(mismatch == "column 'a' is \(DataType.Bool), not \(DataType.I64)")
+    let reordered = SchemaDifference.Reordered(expected: ["a", "b"], found: ["b", "a"]).description()
+    expect(reordered.hasPrefix("the columns are in the order ") && reordered.contains(", not "))
+}

@@ -1,0 +1,17 @@
+module FieldTests
+
+import DataFrame
+import Sable.Testing
+
+@test
+fn equalWhenNameAndTypeAre() {
+    expect(Field("a", .I64) == Field("a", .I64))
+    expect(Field("a", .I64) != Field("b", .I64))
+    expect(Field("a", .Decimal(precision: 9, scale: 2)) != Field("a", .Decimal(precision: 9, scale: 3)))
+    expect(Field("a", .I64).hashValue == Field("a", .I64).hashValue)
+}
+
+@test
+fn aTypeThatIsNotValidTraps() {
+    expectPanic("there is no type") { _ = Field("a", .Decimal(precision: 39, scale: 0)) }
+}

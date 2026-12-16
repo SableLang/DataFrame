@@ -1,0 +1,21 @@
+module RowIteratorTests
+
+import DataFrame
+import Sable.Testing
+
+@test
+fn everyRowOnceInOrder() throws {
+    var seen: Int?[>..] = []
+    for row in try DataFrame([Series("id", [7, none, 9])]).rows {
+        expect(row.index == seen.count)
+        seen.append(row.value(in: "id", as: Int.self))
+    }
+
+    expect(seen == [7, none, 9])
+}
+
+@test
+fn itStaysAtTheEnd() throws {
+    var rows = try DataFrame([Series("id", [7])]).tail(0).rows.makeIterator()
+    expect(rows.next() == none && rows.next() == none)
+}

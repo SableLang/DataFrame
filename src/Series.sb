@@ -1,0 +1,113 @@
+module DataFrame
+
+/// A column with a name. A series is a value; a slice of it, and one renamed,
+/// share its memory.
+///
+/// ```sable
+/// let ages = Series("age", [31, none, 27])
+/// assert(ages.name == "age" && ages.type == .I64)
+/// assert(ages.count == 3 && ages.nullCount == 1)
+/// assert(ages.value(at: 0, as: Int.self) == 31)
+/// assert(ages.tail(2).toArray(of: Int.self) == [none, 27])
+/// ```
+public struct Series {
+    /// Its name.
+    public let name: String
+
+    /// Its values.
+    public let column: Column
+
+    /// A series of the column's values.
+    public init(_ name: String, _ column: Column) {
+        self.name = name
+        self.column = column
+    }
+
+    /// A series of the values, a null for each none, of the type or of the
+    /// one values of T are by default. Throws for a value the type cannot
+    /// hold, as `ColumnBuilder.append` does.
+    ///
+    /// ```sable
+    /// let sizes = Series("size", ["S", none, "L"], type: .Categorical)
+    /// assert(sizes.type == .Categorical)
+    /// ```
+    public init<T: ColumnElement>(_ name: String, _ values: T?[:], type: DataType? = none) throws(T.Failure) {
+        self.init(name, try Column(values, type: type))
+    }
+
+    /// A series of the values, none of them null, of the type or of the one
+    /// values of T are by default.
+    ///
+    /// ```sable
+    /// assert(Series("name", ["ann", "bob"]).nullCount == 0)
+    /// ```
+    public init<T: ColumnElement>(_ name: String, _ values: T[:], type: DataType? = none) throws(T.Failure) {
+        self.init(name, try Column(values, type: type))
+    }
+
+    /// What its values are.
+    public var type: DataType => column.type
+
+    /// Its name and type.
+    public var field: Field => Field(name, column.type)
+
+    /// How many values it has, the nulls among them.
+    public var count: Int => column.count
+
+    /// How many values are null, counted each time it is asked.
+    public var nullCount: Int => column.nullCount
+
+    /// Whether the value at the index is null.
+    public fn isNull(at index: Int) -> Bool {
+        return column.isNull(at: index)
+    }
+
+    /// The value at the index, none for a null, as `Column.value(at:as:)`
+    /// gives it.
+    public fn value<T: ColumnElement>(at index: Int, as type: T.Type) -> T? {
+        return column.value(at: index, as: T.self)
+    }
+
+    /// Every value, none for each null, copied out.
+    public fn toArray<T: ColumnElement>(of type: T.Type) -> T?[>..] {
+        return column.toArray(of: T.self)
+    }
+
+    /// The same values under another name.
+    ///
+    /// ```sable
+    /// assert(Series("a", [1]).renamed("b").field == Field("b", .I64))
+    /// ```
+    public fn renamed(_ name: String) -> Series {
+        return Series(name, column)
+    }
+
+    /// The values of the range, sharing the series' memory. Traps for a range
+    /// past the values.
+    public fn sliced(_ range: Range<Int>) -> Series {
+        return Series(name, column.sliced(range))
+    }
+
+    /// The first values, or all where there are no more than that, sharing
+    /// the series' memory.
+    public fn head(_ count: Int = 5) -> Series {
+        return self.sliced(headRange(count, of: self.count))
+    }
+
+    /// The last values, or all where there are no more than that, sharing
+    /// the series' memory.
+    public fn tail(_ count: Int = 5) -> Series {
+        return self.sliced(tailRange(count, of: self.count))
+    }
+}
+
+// Where the first and the last values of some are; DataFrame's too.
+fn headRange(_ count: Int, of total: Int) -> Range<Int> {
+    precondition(count >= 0, "the first \(count) of \(total)")
+    return 0..<(count < total ? count : total)
+}
+
+fn tailRange(_ count: Int, of total: Int) -> Range<Int> {
+    precondition(count >= 0, "the last \(count) of \(total)")
+    return (count < total ? total - count : 0)..<total
+}

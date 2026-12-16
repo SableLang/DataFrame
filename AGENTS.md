@@ -79,10 +79,11 @@ sable fmt --check
 - `_ = expr` discards a value; `let _ = expr` is a lint warning.
 - An `if let`/`while let` binding ends with the statement or the loop turn.
 - A computed property is `var x: T => expr`, or `var x: T { get { ... } }`.
-- The type `DataFrame` (#4) hides the module of the same name: where both are
+- The type `DataFrame` hides the module of the same name: where both are
   in scope, `DataFrame.Series` looks in the type and is an error. Write
   `Series`.
-
+- In a property's accessors `field` is the property's stored value: name a loop
+  over a schema's fields something else there.
 - A local function's parameters lose `@autoclosure`, `@escaping` and
   `@Sendable` in Sable 0.17.0 (Rikarin/Sable#1077): declare a function that
   needs one at file level (#30).

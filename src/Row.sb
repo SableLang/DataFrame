@@ -1,0 +1,60 @@
+module DataFrame
+
+/// One row of a frame, whose memory it shares: `DataFrame.row(at:)`.
+///
+/// ```sable
+/// let frame = try! DataFrame([Series("name", ["ann", "bob"]), Series("age", [31, none])])
+/// let bob = frame.row(at: 1)
+/// assert(bob.index == 1 && bob.value(in: "name", as: String.self) == "bob")
+/// assert(bob.value(at: 0, as: String.self) == "bob" && bob.isNull(in: "age"))
+/// ```
+public struct Row {
+    let frame: DataFrame
+
+    /// Which of the frame's rows it is.
+    public let index: Int
+
+    init(of frame: DataFrame, at index: Int) {
+        self.frame = frame
+        self.index = index
+    }
+
+    /// The names and types of its values: the frame's.
+    public var schema: Schema => frame.schema
+
+    /// The value in the column at the position, none for a null. Traps for a
+    /// position past the columns, and where the column is not read as a T
+    /// (`T.isStored(in:)`).
+    public fn value<T: ColumnElement>(at position: Int, as type: T.Type) -> T? {
+        return frame.columns[self.checked(position)].value(at: index, as: T.self)
+    }
+
+    /// The value in the column of the name, none for a null. Traps where
+    /// there is no such column, and where it is not read as a T: check the
+    /// schema first of a frame whose columns are not known.
+    public fn value<T: ColumnElement>(in name: String, as type: T.Type) -> T? {
+        return frame.columns[self.position(of: name)].value(at: index, as: T.self)
+    }
+
+    /// Whether the value in the column at the position is null.
+    public fn isNull(at position: Int) -> Bool {
+        return frame.columns[self.checked(position)].isNull(at: index)
+    }
+
+    /// Whether the value in the column of the name is null. Traps where there
+    /// is no such column.
+    public fn isNull(in name: String) -> Bool {
+        return frame.columns[self.position(of: name)].isNull(at: index)
+    }
+
+    fn checked(_ position: Int) -> Int {
+        precondition(position >= 0 && position < frame.columnCount, "column \(position) of \(frame.columnCount)")
+        return position
+    }
+
+    fn position(of name: String) -> Int {
+        let at = frame.schema.index(of: name)
+        precondition(at != none, unknownColumn(name, known: frame.schema.names))
+        return at!
+    }
+}

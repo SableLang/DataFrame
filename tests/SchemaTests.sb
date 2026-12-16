@@ -1,0 +1,76 @@
+module SchemaTests
+
+import DataFrame
+import Sable.Testing
+
+fn schema(_ fields: Field[:]) -> Schema {
+    return try! Schema(fields)
+}
+
+@test
+fn fieldsAreFoundByName() {
+    let found = schema([Field("id", .I64), Field("", .Bool), Field("Id", .String)])
+    expect(found.count == 3 && found.names == ["id", "", "Id"])
+    expect(found.index(of: "Id") == 2 && found.type(of: "") == .Bool)
+    expect(found.index(of: "ID") == none && found.type(of: "ID") == none)
+    expect(schema([]).count == 0 && schema([]).names.isEmpty)
+}
+
+@test
+fn aRepeatedNameIsRefused() {
+    expectThrows(FrameError.RepeatedName(name: "b", first: 1, second: 3)) {
+        _ = try Schema([Field("a", .I64), Field("b", .I64), Field("c", .I64), Field("b", .Bool), Field("a", .I64)])
+    }
+}
+
+@test
+fn equalWhenTheFieldsAreInOrder() {
+    let first = schema([Field("a", .I64), Field("b", .Bool)])
+    expect(first == schema([Field("a", .I64), Field("b", .Bool)]))
+    expect(first != schema([Field("b", .Bool), Field("a", .I64)]))
+    expect(first != schema([Field("a", .I64)]) && first != schema([Field("a", .I64), Field("b", .I8)]))
+}
+
+@test
+fn differencesAreInOrder() {
+    let expected = schema([Field("a", .I64), Field("b", .Bool), Field("c", .String)])
+    let found = schema([Field("x", .I8), Field("c", .String), Field("a", .I32)])
+    expect(found.differences(from: expected) == [
+        .TypeMismatch(name: "a", expected: .I64, found: .I32),
+        .Missing(field: Field("b", .Bool)),
+        .Unexpected(field: Field("x", .I8)),
+        .Reordered(expected: ["a", "c"], found: ["c", "a"]),
+    ])
+}
+
+@test
+fn aMissingColumnIsNotAnotherOrder() {
+    let expected = schema([Field("a", .I64), Field("b", .Bool), Field("c", .String)])
+    let found = schema([Field("b", .Bool), Field("c", .String)])
+    expect(found.differences(from: expected) == [.Missing(field: Field("a", .I64))])
+}
+
+@test
+fn noDifferencesExactlyWhenEqual() {
+    forAll(Gen<Int>.number(in: 0...1_000_000)) { (seed: Int) in
+        var random = SeededRandomNumberGenerator(seed: U64(seed))
+        var both: Schema[>..] = []
+        for _ in 0..<2 {
+            var fields: Field[>..] = []
+            for name in ["a", "b"] {
+                if Int.random(in: 0...3, using: &random) > 0 {
+                    let field = Field(name, Bool.random(using: &random) ? .I64 : .Bool)
+                    if Bool.random(using: &random) {
+                        fields.append(field)
+                    } else {
+                        fields.insert(field, at: 0)
+                    }
+                }
+            }
+
+            both.append(schema(fields))
+        }
+
+        expect(both[0].differences(from: both[1]).isEmpty == (both[0] == both[1]))
+    }
+}

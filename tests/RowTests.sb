@@ -1,0 +1,28 @@
+module RowTests
+
+import DataFrame
+import Sable.Testing
+
+@test
+fn valuesAreReadByNameAndPosition() throws {
+    let frame = try DataFrame([Series("name", ["ann", "bob"]), Series("age", [31, none])])
+    let ann = frame.row(at: 0)
+    expect(ann.index == 0 && ann.schema == frame.schema)
+    expect(ann.value(in: "name", as: String.self) == "ann" && ann.value(at: 1, as: Int.self) == 31)
+    expect(!ann.isNull(at: 1) && !ann.isNull(in: "age"))
+    let bob = frame.row(at: 1)
+    expect(bob.value(in: "age", as: Int.self) == none && bob.isNull(at: 1) && bob.isNull(in: "age"))
+}
+
+@test
+fn whatIsNotThereTraps() throws {
+    let frame = try DataFrame([Series("id", [1])])
+    let row = frame.row(at: 0)
+    expectPanic("row 1 of 1") { _ = frame.row(at: 1) }
+    expectPanic("row -1 of 1") { _ = frame.row(at: -1) }
+    expectPanic("column 1 of 1") { _ = row.value(at: 1, as: Int.self) }
+    expectPanic("column -1 of 1") { _ = row.isNull(at: -1) }
+    expectPanic("there is no column 'Id': there is only 'id'") { _ = row.value(in: "Id", as: Int.self) }
+    expectPanic("there is no column 'Id'") { _ = row.isNull(in: "Id") }
+    expectPanic("is not read as") { _ = row.value(in: "id", as: Bool.self) }
+}

@@ -1,0 +1,28 @@
+module DataFrame
+
+/// Gives a frame's rows from the first: what `for row in frame.rows` goes
+/// through.
+///
+/// ```sable
+/// var rows = try! DataFrame([Series("id", [7])]).rows.makeIterator()
+/// assert(rows.next()!.index == 0)
+/// assert(rows.next() == none)
+/// ```
+public struct RowIterator: Iterator {
+    let frame: DataFrame
+    var index: Int = 0
+
+    init(of frame: DataFrame) {
+        self.frame = frame
+    }
+
+    public mutating fn next() -> Row? {
+        if index >= frame.rowCount {
+            return none
+        }
+
+        let row = Row(of: frame, at: index)
+        index += 1
+        return row
+    }
+}

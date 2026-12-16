@@ -1,0 +1,55 @@
+module DataFrame
+
+/// Why columns could not be made a frame, or were not found in one.
+///
+/// ```sable
+/// do {
+///     _ = try DataFrame([Series("id", [1, 2, 3]), Series("name", ["ann", "bob"])])
+/// } catch {
+///     assert(error == .UnequalLengths(name: "name", count: 2, other: "id", otherCount: 3))
+///     assert(error.description() == "column 'name' has 2 values, but column 'id' has 3")
+/// }
+/// ```
+@derive(Equatable, Debug)
+public union FrameError: Error {
+    /// Two columns have one name: the positions of the first two that do.
+    RepeatedName(name: String, first: Int, second: Int)
+
+    /// A column is not as long as the first one, which is the other.
+    UnequalLengths(name: String, count: Int, other: String, otherCount: Int)
+
+    /// There is no column of the name; those there are.
+    UnknownColumn(name: String, known: String[>..])
+
+    /// What went wrong, for a person.
+    public fn description() -> String {
+        return match self {
+            case .RepeatedName(let name, let first, let second) =>
+                "columns \(first) and \(second) are both named '\(name)'"
+            case .UnequalLengths(let name, let count, let other, let otherCount) =>
+                "column '\(name)' has \(count) \(count == 1 ? "value" : "values"), but column '\(other)' has \(otherCount)"
+            case .UnknownColumn(let name, let known) => unknownColumn(name, known: known)
+        }
+    }
+}
+
+// A frame can have thousands of columns, so only the first few are named.
+fn unknownColumn(_ name: String, known: String[:]) -> String {
+    if known.isEmpty {
+        return "there is no column '\(name)': there are no columns"
+    }
+
+    let shown = 10
+    var text = "there is no column '\(name)': there "
+    text += known.count == 1 ? "is only " : "are "
+    for (at, other) in known.enumerated() {
+        if at == shown {
+            text += " and \(known.count - shown) more"
+            break
+        }
+
+        text += at == 0 ? "'\(other)'" : ", '\(other)'"
+    }
+
+    return text
+}

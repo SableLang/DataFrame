@@ -1,0 +1,15 @@
+module RowsTests
+
+import DataFrame
+import Sable.Testing
+
+@test
+fn theyAreACollection() throws {
+    let rows = try DataFrame([Series("id", [7, 8, 9])]).rows
+    expect(rows.count == 3 && rows.startIndex == 0 && rows.endIndex == 3)
+    expect(rows[1].value(in: "id", as: Int.self) == 8)
+    expect(rows.index(after: 0) == 1 && rows.index(before: 2) == 1 && rows.index(2, offsetBy: -2) == 0)
+    expect(rows.distance(from: 3, to: 1) == -2)
+    expect(rows.map { $0.value(in: "id", as: Int.self)! } == [7, 8, 9])
+    expectPanic("row 3 of 3") { _ = rows[3] }
+}

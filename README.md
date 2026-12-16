@@ -9,8 +9,9 @@ the Sable toolchain and its standard library.
 ## Status
 
 Columns are in: typed, nullable values in Arrow's memory layout, in one or more
-chunks, with builders and slices that share storage. Frames, expressions and
-everything after them are not there yet.
+chunks, with builders and slices that share storage. So are frames: a
+`DataFrame` of named `Series`, with its `Schema`. Expressions and everything
+after them are not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -23,6 +24,25 @@ everything after them are not there yet.
 
 Plotting, distributed execution, a SQL front end over frames and GPU execution
 are out of scope at first.
+
+## Frames
+
+```sable
+import DataFrame
+
+let people = try! DataFrame([
+    Series("name", ["ann", "bob", "cyd"]),
+    Series("age", [31, none, 27]),
+])
+assert(people.rowCount == 3 && people.schema.names == ["name", "age"])
+assert(try! people.column("age").nullCount == 1)
+assert(people.tail(1).row(at: 0).value(in: "name", as: String.self) == "cyd")
+```
+
+A frame's columns are of one length and no name is there twice; `DataFrame`
+throws a `FrameError` otherwise. `sliced`, `head` and `tail` share the frame's
+memory. `Schema.differences(from:)` says how a frame's columns are not the ones
+expected.
 
 ## Columns
 

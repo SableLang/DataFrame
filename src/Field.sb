@@ -1,0 +1,25 @@
+module DataFrame
+
+/// A column's name and type, without its values: what a `Schema` is made of.
+///
+/// ```sable
+/// let age = Field("age", .I64)
+/// assert(age.name == "age" && age.type == .I64)
+/// assert(age != Field("age", .I32) && age != Field("Age", .I64))
+/// ```
+@derive(Equatable, Hashable, Debug)
+public struct Field {
+    /// The column's name. Any text is one, the empty one too.
+    public let name: String
+
+    /// What the column's values are.
+    public let type: DataType
+
+    /// A field of the name and type. Traps for a type that is not valid
+    /// (`DataType.isValid`).
+    public init(_ name: String, _ type: DataType) {
+        precondition(type.isValid, "there is no type \(type)")
+        self.name = name
+        self.type = type
+    }
+}

@@ -1,0 +1,143 @@
+module DataFrame
+
+/// A table: series of one length, no name twice. A frame is a value; a slice
+/// of it, and a frame made of its columns, share their memory.
+///
+/// ```sable
+/// let people = try! DataFrame([
+///     Series("name", ["ann", "bob", "cyd"]),
+///     Series("age", [31, none, 27]),
+/// ])
+/// assert(people.rowCount == 3 && people.columnCount == 2)
+/// assert(people.schema.names == ["name", "age"])
+///
+/// let ages = try! people.column("age")
+/// assert(ages.nullCount == 1)
+///
+/// let last = people.tail(1)
+/// assert(last.row(at: 0).value(in: "name", as: String.self) == "cyd")
+/// ```
+public struct DataFrame {
+    /// Its columns, in order.
+    public let columns: Series[>..]
+
+    /// Its columns' names and types.
+    public let schema: Schema
+
+    /// How many rows it has: the values of each column, 0 without columns.
+    public let rowCount: Int
+
+    /// A frame of the columns, in their order, sharing their memory; with
+    /// none, one of no rows. Throws `FrameError.RepeatedName` where two have
+    /// one name, and `FrameError.UnequalLengths` where one is not as long as
+    /// the first.
+    public init(_ columns: Series[:]) throws(FrameError) {
+        var fields: Field[>..] = []
+        fields.reserveCapacity(columns.count)
+        for column in columns {
+            fields.append(column.field)
+        }
+
+        let schema = try Schema(fields)
+        for column in columns {
+            if column.count != columns[0].count {
+                throw .UnequalLengths(name: column.name, count: column.count, other: columns[0].name, otherCount: columns[0].count)
+            }
+        }
+
+        self.init(columns.toArray(), schema: schema, rowCount: columns.isEmpty ? 0 : columns[0].count)
+    }
+
+    /// A frame of the schema's columns and no rows.
+    ///
+    /// ```sable
+    /// let empty = DataFrame(schema: try! Schema([Field("id", .I64)]))
+    /// assert(empty.rowCount == 0 && empty.columns[0].type == .I64)
+    /// ```
+    public init(schema: Schema) {
+        var columns: Series[>..] = []
+        for field in schema.fields {
+            columns.append(Series(field.name, Column(field.type, ofChecked: [])))
+        }
+
+        self.init(columns, schema: schema, rowCount: 0)
+    }
+
+    init(_ columns: Series[>..], schema: Schema, rowCount: Int) {
+        self.columns = columns
+        self.schema = schema
+        self.rowCount = rowCount
+    }
+
+    /// How many columns it has.
+    public var columnCount: Int => columns.count
+
+    /// The column of the name; `columns` has them by position. Throws
+    /// `FrameError.UnknownColumn`, which names those there are, where there
+    /// is none.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("id", [1, 2])])
+    /// do {
+    ///     _ = try frame.column("Id")
+    /// } catch {
+    ///     assert(error.description() == "there is no column 'Id': there is only 'id'")
+    /// }
+    /// ```
+    public fn column(_ name: String) throws(FrameError) -> Series {
+        if let at = schema.index(of: name) {
+            return columns[at]
+        }
+
+        throw .UnknownColumn(name: name, known: schema.names)
+    }
+
+    /// The row at the index. Traps for one past the rows.
+    public fn row(at index: Int) -> Row {
+        precondition(index >= 0 && index < rowCount, "row \(index) of \(rowCount)")
+        return Row(of: self, at: index)
+    }
+
+    /// Its rows, in order. Going through them finds each value by itself:
+    /// where every value of a column is wanted, go through the column.
+    ///
+    /// ```sable
+    /// let items = try! DataFrame([Series("price", [2, 5]), Series("count", [3, 4])])
+    /// var total = 0
+    /// for row in items.rows {
+    ///     total += row.value(in: "price", as: Int.self)! * row.value(in: "count", as: Int.self)!
+    /// }
+    /// assert(total == 26)
+    /// ```
+    public var rows: Rows => Rows(of: self)
+
+    /// The rows of the range, sharing the frame's memory. Traps for a range
+    /// past the rows.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("id", [1, 2, 3, 4])])
+    /// assert(frame.sliced(1..<3).columns[0].toArray(of: Int.self) == [2, 3])
+    /// ```
+    public fn sliced(_ range: Range<Int>) -> DataFrame {
+        precondition(range.lowerBound >= 0 && range.upperBound <= rowCount, "rows \(range.lowerBound) to \(range.upperBound) of \(rowCount)")
+        var parts: Series[>..] = []
+        parts.reserveCapacity(columns.count)
+        for column in columns {
+            parts.append(column.sliced(range))
+        }
+
+        return DataFrame(parts, schema: schema, rowCount: range.upperBound - range.lowerBound)
+    }
+
+    /// The first rows, or all where there are no more than that, sharing the
+    /// frame's memory.
+    public fn head(_ count: Int = 5) -> DataFrame {
+        return self.sliced(headRange(count, of: rowCount))
+    }
+
+    /// The last rows, or all where there are no more than that, sharing the
+    /// frame's memory.
+    public fn tail(_ count: Int = 5) -> DataFrame {
+        return self.sliced(tailRange(count, of: rowCount))
+    }
+}

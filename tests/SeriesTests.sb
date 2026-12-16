@@ -1,0 +1,37 @@
+module SeriesTests
+
+import DataFrame
+import Sable.Math
+import Sable.Testing
+
+@test
+fn itIsItsColumnNamed() {
+    let series = Series("age", [31, none, 27])
+    expect(series.name == "age" && series.field == Field("age", .I64))
+    expect(series.count == 3 && series.nullCount == 1 && series.isNull(at: 1) && !series.isNull(at: 0))
+    expect(series.value(at: 2, as: Int.self) == 27 && series.value(at: 1, as: Int.self) == none)
+    expect(series.toArray(of: Int.self) == [31, none, 27])
+    expect(series.renamed("years").field == Field("years", .I64) && series.renamed("years").count == 3)
+}
+
+@test
+fn theTypeAskedForIsUsed() {
+    expect(Series("a", ["x", "y"], type: .Categorical).type == .Categorical)
+    expect(Series("a", ["x", none], type: .Categorical).type == .Categorical)
+    expectThrows(ColumnError.OutOfRange(value: "1234", type: .Decimal(precision: 3, scale: 0))) {
+        _ = try Series("a", [Decimal(1234)], type: .Decimal(precision: 3, scale: 0))
+    }
+}
+
+@test
+fn headAndTailStopAtTheEnds() {
+    let series = Series("n", [1, 2, 3, 4, 5, 6, 7])
+    expect(series.head().toArray(of: Int.self) == [1, 2, 3, 4, 5])
+    expect(series.tail().toArray(of: Int.self) == [3, 4, 5, 6, 7])
+    expect(series.head(2).toArray(of: Int.self) == [1, 2] && series.tail(2).toArray(of: Int.self) == [6, 7])
+    expect(series.head(100).count == 7 && series.tail(100).count == 7)
+    expect(series.head(0).count == 0 && series.tail(0).count == 0 && series.tail(0).type == .I64)
+    expect(series.sliced(2..<4).toArray(of: Int.self) == [3, 4] && series.sliced(2..<4).name == "n")
+    expectPanic("the first -1 of 7") { _ = series.head(-1) }
+    expectPanic("the last -1 of 7") { _ = series.tail(-1) }
+}

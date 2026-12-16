@@ -1,0 +1,86 @@
+module DataFrameTests
+
+import DataFrame
+import Sable.Testing
+
+fn people() -> DataFrame {
+    return try! DataFrame([
+        Series("name", ["ann", "bob", "cyd"]),
+        Series("age", [31, none, 27]),
+        Series("member", [true, false, none]),
+    ])
+}
+
+@test
+fn columnsAreFoundByNameAndPosition() throws {
+    let frame = people()
+    expect(frame.rowCount == 3 && frame.columnCount == 3)
+    expect(frame.schema == try Schema([Field("name", .String), Field("age", .I64), Field("member", .Bool)]))
+    expect(try frame.column("age").toArray(of: Int.self) == [31, none, 27])
+    expect(frame.columns[2].name == "member")
+    expectThrows(FrameError.UnknownColumn(name: "Age", known: ["name", "age", "member"])) { _ = try frame.column("Age") }
+}
+
+@test
+fn invalidFramesAreRefused() {
+    expectThrows(FrameError.UnequalLengths(name: "c", count: 1, other: "a", otherCount: 2)) {
+        _ = try DataFrame([Series("a", [1, 2]), Series("b", [3, 4]), Series("c", [5])])
+    }
+
+    expectThrows(FrameError.RepeatedName(name: "a", first: 0, second: 1)) {
+        _ = try DataFrame([Series("a", [1, 2]), Series("a", [true, false])])
+    }
+}
+
+@test
+fn emptyFramesKeepTheirSchema() throws {
+    let nothing = try DataFrame([])
+    expect(nothing.rowCount == 0 && nothing.columnCount == 0 && nothing.rows.isEmpty && nothing.head().rowCount == 0)
+
+    let schema = people().schema
+    let empty = DataFrame(schema: schema)
+    expect(empty.rowCount == 0 && empty.schema == schema && empty.columns[1].type == .I64)
+
+    let cut = people().sliced(1..<1)
+    expect(cut.rowCount == 0 && cut.schema == schema && cut.columns[0].type == .String)
+    expect(try DataFrame(cut.columns).schema == schema)
+}
+
+@test
+fn slicesHaveTheirRows() throws {
+    let frame = people()
+    expect(try frame.head(2).column("name").toArray(of: String.self) == ["ann", "bob"])
+    expect(try frame.tail(2).column("age").toArray(of: Int.self) == [none, 27])
+    expect(try frame.sliced(1..<2).column("member").toArray(of: Bool.self) == [false])
+    expect(try frame.sliced(1..<3).sliced(1..<2).column("name").toArray(of: String.self) == ["cyd"])
+    expect(frame.head().rowCount == 3 && frame.tail().rowCount == 3 && frame.head(0).rowCount == 0)
+    expectPanic("rows 0 to 4 of 3") { _ = frame.sliced(0..<4) }
+    expectPanic("rows -1 to 2 of 3") { _ = frame.sliced(-1..<2) }
+    expectPanic("the first -1 of 3") { _ = frame.head(-1) }
+}
+
+@test
+fn columnsOfOtherChunksMakeOneFrame() throws {
+    let halves = try Column([1, 2]).appending(Column([3, 4]))
+    let frame = try DataFrame([Series("a", halves), Series("b", ["w", "x", "y", "z"])])
+    let middle = frame.sliced(1..<3)
+    expect(middle.columns[0].column.chunks.count == 2 && middle.columns[1].column.chunks.count == 1)
+    expect(middle.row(at: 1).value(in: "a", as: Int.self) == 3 && middle.row(at: 1).value(in: "b", as: String.self) == "y")
+}
+
+@test
+fn framesAndSlicesShareTheirColumnsMemory() throws {
+    let values: I64[>..] = [1, 2, 3, 4]
+    let frame = try DataFrame([Series("n", Column(sharing: values, type: .I64))])
+    let ours = unsafe {
+        values.withPointer { $0.address }
+    }
+
+    for (slice, skipped) in [(frame, 0), (frame.head(2), 0), (frame.tail(3), 1), (frame.sliced(2..<3), 2)] {
+        let its = unsafe {
+            slice.columns[0].column.chunks[0].values(as: I64.self).withPointer { $0.address }
+        }
+
+        expect(its == ours + skipped * 8)
+    }
+}
