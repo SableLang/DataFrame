@@ -1,0 +1,157 @@
+module DataFrame
+
+import Sable.Text
+
+// The loops of expressions over text.
+
+/// The operation on a chunk of text.
+fn texted(_ operation: TextOperation, _ chunk: ColumnChunk, _ type: DataType) throws(RowFailure) -> ColumnChunk {
+    if chunk.type == .Categorical {
+        return try textedCategories(operation, chunk, type)
+    }
+
+    fn forEach(_ body: (Int, String) -> Void) throws(RowFailure) {
+        for at in 0..<chunk.count where !chunk.isNull(at: at) {
+            body(at, .load(from: chunk, at: at))
+            if let regex = operation.regex, regex.exceededStepLimit {
+                throw RowFailure { row: at, reason: "the search took more than the \(regex.stepLimit!) steps that the regex allows" }
+            }
+        }
+    }
+
+    /// A chunk built of what the body adds for each text.
+    fn built(_ type: DataType, _ add: (String, inout ColumnBuilder) -> Void) throws(RowFailure) -> ColumnChunk {
+        var builder = ColumnBuilder(type)
+        try forEach { at, text in
+            while builder.count < at {
+                builder.appendNull()
+            }
+
+            add(text, &builder)
+        }
+
+        while builder.count < chunk.count {
+            builder.appendNull()
+        }
+
+        return builder.finish()
+    }
+
+    match operation.function {
+        case .Test(let test) => {
+            var bytes = U8[>..](repeating: 0, count: (chunk.count + 7) / 8)
+            try forEach { at, text in
+                if test(text) {
+                    bytes[at >> 3] |= 1 << (at & 7)
+                }
+            }
+
+            return bools(Bitmap(bytes: bytes, count: chunk.count), chunk.validity)
+        }
+        case .Count(let count) => {
+            var counts = I64[>..](repeating: 0, count: chunk.count)
+            try forEach { counts[$0] = I64(count($1)) }
+            return numbers(type, counts, chunk.validity)
+        }
+        case .Text(let make) => {
+            return try built(type) { $1.append(make($0)) }
+        }
+        case .Bytes(let make) => {
+            return try built(type) { text, builder in
+                let bytes: U8[:] = make(text)
+                builder.append(bytes)
+            }
+        }
+        case .Texts(let make) => {
+            var parts = ColumnBuilder(.String)
+            var ends = I64[>..](repeating: 0, count: chunk.count + 1)
+            var row = 0
+            try forEach { at, text in
+                // Those passed by are null, and have none.
+                while row < at {
+                    row += 1
+                    ends[row] = I64(parts.count)
+                }
+
+                for part in make(text) {
+                    parts.append(part)
+                }
+            }
+
+            while row < chunk.count {
+                row += 1
+                ends[row] = I64(parts.count)
+            }
+
+            return listChunk(type, ends, parts.finish(), chunk.validity)
+        }
+        case .Captures(let regex) => {
+            return try captured(regex, chunk, type) { try forEach($0) }
+        }
+    }
+}
+
+fn captured(_ regex: Regex, _ chunk: ColumnChunk, _ type: DataType, _ forEach: ((Int, String) -> Void) throws(RowFailure) -> Void) throws(RowFailure) -> ColumnChunk {
+    var groups = (0..<regex.groupCount).map { _ in ColumnBuilder(.String) }
+    var found = U8[>..](repeating: 0, count: (chunk.count + 7) / 8)
+    fn fill(to row: Int) {
+        for group in 0..<groups.count {
+            while groups[group].count < row {
+                groups[group].appendNull()
+            }
+        }
+    }
+
+    try forEach { at, text in
+        guard let captures = regex.captures(in: text) else {
+            return
+        }
+
+        fill(to: at)
+        found[at >> 3] |= 1 << (at & 7)
+        for group in 0..<groups.count {
+            groups[group].append(captures[group + 1]?.toString())
+        }
+    }
+
+    fill(to: chunk.count)
+    var children: ColumnChunk[>..] = []
+    for group in 0..<groups.count {
+        children.append(groups[group].finish())
+    }
+
+    let validity = Bitmap(bytes: found, count: chunk.count)
+    return ColumnChunk(type: type, count: chunk.count, validity: validity, data: [], bits: Bitmap(bytes: [], count: 0), offsets: [], children: children)
+}
+
+/// The operation on each category that a row has, once, and its result for the
+/// rows of it.
+fn textedCategories(_ operation: TextOperation, _ chunk: ColumnChunk, _ type: DataType) throws(RowFailure) -> ColumnChunk {
+    let codes = chunk.values(as: I32.self)
+    var places = Int[>..](repeating: -1, count: chunk.children[0].count)
+    var used: Int[>..] = []
+    var firsts: Int[>..] = []
+    var rows: Int[>..] = []
+    rows.reserveCapacity(chunk.count)
+    for row in 0..<chunk.count {
+        if chunk.isNull(at: row) {
+            rows.append(-1)
+            continue
+        }
+
+        let code = Int(codes[row])
+        if places[code] < 0 {
+            places[code] = used.count
+            used.append(code)
+            firsts.append(row)
+        }
+
+        rows.append(places[code])
+    }
+
+    do {
+        return picked(try texted(operation, chunk.children[0].taking(used), type), rows)
+    } catch {
+        throw RowFailure { row: firsts[error.row], reason: error.reason }
+    }
+}

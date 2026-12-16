@@ -1,0 +1,23 @@
+module DataFrame
+
+/// What `Expr.length` counts in a text: "né😀", its é written as an e and an
+/// accent, has
+///
+/// | Unit | Count |
+/// |---|---|
+/// | `Bytes` | 8 |
+/// | `Scalars` | 4 |
+/// | `Graphemes` | 3 |
+@derive(Equatable, Hashable, Debug)
+public enum TextUnit: Sendable {
+    /// Those of its UTF-8, which takes no counting: `len_bytes` of Polars.
+    Bytes
+
+    /// Unicode scalars, as `String.count` of Sable, `len` of pandas and
+    /// `len_chars` of Polars.
+    Scalars
+
+    /// What a reader takes for one character: a letter with its accents, an
+    /// emoji of several scalars.
+    Graphemes
+}

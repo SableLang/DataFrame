@@ -88,7 +88,8 @@ public struct Expr {
     /// - Times: to a coarser unit or a Date they are rounded down, a Duration
     ///   toward zero. A Datetime without a zone becomes a Date and back. A
     ///   Date's days and the others' counts of their unit are read as and made
-    ///   of integers. Nothing changes a zone: that is #14.
+    ///   of integers. Nothing changes a zone: that is for
+    ///   `withZone`, `local` and `zoned`.
     /// - Lists and Structs: to one of other elements, or of the same fields of
     ///   other types, each value as by itself; and to text as they are printed,
     ///   but not from it.

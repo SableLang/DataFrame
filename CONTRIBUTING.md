@@ -28,6 +28,7 @@ the module `DataFrame`.
 | `Grouping` | `GroupedFrame`, the aggregates, pivot |
 | `Joins` | joins by equal keys and by the nearest |
 | `Windows` | partitions, rolling and cumulative windows, rank |
+| `Text` | searches, changes and measures of text |
 | `Time` | parts of dates and times, zones, windows of time |
 
 ## The commands

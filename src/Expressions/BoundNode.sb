@@ -31,6 +31,9 @@ union BoundNode {
     @indirect
     Temporal(TimeOperation, BoundExpr, TimeZone?)
 
+    @indirect
+    Text(TextOperation, BoundExpr)
+
     Structure(BoundExpr[>..])
 
     @indirect

@@ -1,0 +1,33 @@
+module DataFrame
+
+import Sable.Text
+
+/// What is worked out from one text, by what it gives.
+union TextFunction {
+    Test((String) -> Bool)
+    Count((String) -> Int)
+
+    /// A none is a null.
+    Text((String) -> String?)
+    Texts((String) -> String[>..])
+    Bytes((String) -> U8[>..])
+
+    /// A Struct of what the regex's groups matched first.
+    Captures(Regex)
+
+    var type: DataType {
+        get {
+            return match self {
+                case .Test(_)  => .Bool
+                case .Count(_) => .I64
+                case .Text(_)  => .String
+                case .Texts(_) => .List(.String)
+                case .Bytes(_) => .Binary
+                case .Captures(let regex) => .Struct((1...regex.groupCount).map {
+                    let name = regex.groupNames[$0]
+                    return Field(name.isEmpty ? "\($0)" : name, .String)
+                })
+            }
+        }
+    }
+}

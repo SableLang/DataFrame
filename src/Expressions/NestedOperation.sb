@@ -1,12 +1,11 @@
 module DataFrame
 
-/// What an expression does with a List's or a Struct's values, or to make them.
+/// What an expression does with a List's or a Struct's values.
 @derive(Equatable)
 union NestedOperation {
     FieldNamed(String)
     ElementAt(Int)
     ElementCount
-    Split(separator: String)
 
     /// The call as it is written.
     var text: String {
@@ -15,7 +14,6 @@ union NestedOperation {
                 case .FieldNamed(let name) => "field(\"\(name)\")"
                 case .ElementAt(let index) => "element(at: \(index))"
                 case .ElementCount         => "elementCount()"
-                case .Split(let separator) => "split(by: \"\(separator)\")"
             }
         }
     }
@@ -26,7 +24,6 @@ union NestedOperation {
             case (.FieldNamed(let name), .Struct(let fields)) => fields.first(where: { $0.name == name })?.type
             case (.ElementAt(_), .List(let element))          => element
             case (.ElementCount, .List(_))                    => .I64
-            case (.Split(_), _)                               => isText(type) ? .List(.String) : none
             default                                           => none
         }
     }

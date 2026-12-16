@@ -31,22 +31,6 @@ extension Expr {
     /// assert(try! frame.select([col("a").elementCount()]).columns[0].toArray(of: Int.self) == [2, none])
     /// ```
     public fn elementCount() -> Expr => Expr(.Nested(.ElementCount, node))
-
-    /// The parts of each text between the separators, as a List: one more than
-    /// there are separators, the empty ones too; null for a null. Traps for a
-    /// separator without characters.
-    ///
-    /// ```sable
-    /// let frame = try! DataFrame([Series("tags", ["a,b", "", "c,"])])
-    /// let parts = try! frame.select([col("tags").split(by: ",")])
-    /// assert(parts.columns[0].type == .List(.String))
-    /// assert(parts.columns[0].value(at: 2, as: Column.self)!.toArray(of: String.self) == ["c", ""])
-    /// assert(try! parts.select([col("tags").elementCount()]).columns[0].toArray(of: Int.self) == [2, 1, 2])
-    /// ```
-    public fn split(by separator: String) -> Expr {
-        precondition(!separator.isEmpty, "a separator without characters")
-        return Expr(.Nested(.Split(separator: separator), node))
-    }
 }
 
 /// A Struct of the expressions' values, each a field of the name that it would

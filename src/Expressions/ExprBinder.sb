@@ -92,6 +92,14 @@ struct ExprBinder {
                 let zone = try self.zone(operation.zone(for: operand.type), node)
                 return BoundExpr { node: .Temporal(operation, operand, zone), type: type, source: node, shape: operand.shape }
             }
+            case .Text(let operation, let inner) => {
+                let operand = try self.bind(inner)
+                if !isText(operand.type) {
+                    throw .UnsupportedOperation(expression: node.text, types: [operand.type])
+                }
+
+                return BoundExpr { node: .Text(operation, operand), type: operation.function.type, source: node, shape: operand.shape }
+            }
             case .Structure(let nodes) => {
                 var operands: BoundExpr[>..] = []
                 var fields: Field[>..] = []

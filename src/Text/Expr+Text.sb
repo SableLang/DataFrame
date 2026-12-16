@@ -1,0 +1,346 @@
+module DataFrame
+
+// Expressions over String and Categorical columns. They are named as String's
+// own methods are, and do what those do with each text. What they give is never
+// Categorical, and null for a null.
+//
+// A pattern is anything that Sable searches a String for: a text, a character, a
+// `CharSet`, a `Regex`, or a text as a `Collator` compares it.
+
+import Sable.Globalization
+import Sable.Text
+
+extension Expr {
+    /// Whether each text has the pattern in it. Text is searched for as it is:
+    /// only a `Regex` is one, where Polars and pandas read any text as a regex.
+    ///
+    /// ```sable
+    /// import Sable.Globalization
+    /// import Sable.Text
+    ///
+    /// let frame = try! DataFrame([Series("dish", ["Crème brûlée", "a.b", none])])
+    /// fn has(_ pattern: any Pattern) -> Bool?[>..] {
+    ///     return try! frame.select([col("dish").contains(pattern)]).columns[0].toArray(of: Bool.self)
+    /// }
+    ///
+    /// assert(has(".") == [false, true, none])
+    /// assert(has(try! Regex(#"\w\.\w"#)) == [false, true, none])
+    /// assert(has(Collator(.invariant, strength: .Primary).pattern("BRULEE")) == [true, false, none])
+    /// ```
+    public fn contains(_ pattern: any Pattern) -> Expr {
+        return self.text("contains(\(patternText(pattern)))", .Test({ $0.contains(pattern) }), pattern)
+    }
+
+    /// Whether each text starts with the pattern.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", ["über", "unter", none])])
+    /// assert(try! frame.select([col("a").hasPrefix("ü")]).columns[0].toArray(of: Bool.self) == [true, false, none])
+    /// ```
+    public fn hasPrefix(_ pattern: any Pattern) -> Expr {
+        return self.text("hasPrefix(\(patternText(pattern)))", .Test({ $0.hasPrefix(pattern) }), pattern)
+    }
+
+    /// Whether each text ends with the pattern.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", ["x.csv", "x.json", none])])
+    /// assert(try! frame.select([col("a").hasSuffix(".csv")]).columns[0].toArray(of: Bool.self) == [true, false, none])
+    /// ```
+    public fn hasSuffix(_ pattern: any Pattern) -> Expr {
+        return self.text("hasSuffix(\(patternText(pattern)))", .Test({ $0.hasSuffix(pattern) }), pattern)
+    }
+
+    /// How many times each text has the pattern, none over another.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", ["banana", "", none])])
+    /// assert(try! frame.select([col("a").matchCount(of: "an")]).columns[0].toArray(of: Int.self) == [2, 0, none])
+    /// ```
+    public fn matchCount(of pattern: any Pattern) -> Expr {
+        return self.text("matchCount(of: \(patternText(pattern)))", .Count({ $0.count(of: pattern) }), pattern)
+    }
+
+    /// What the regex, or one of its groups, matches first in each text; null
+    /// where it does not match, or the group has no part in it. Group 0 is the
+    /// whole match, where `extract` of Polars starts with group 1. Traps for a
+    /// group that the regex has not.
+    ///
+    /// ```sable
+    /// import Sable.Text
+    ///
+    /// let frame = try! DataFrame([Series("a", ["id 12", "none", none])])
+    /// let id = col("a").firstMatch(of: try! Regex(#"id (\d+)"#), group: 1)
+    /// assert(try! frame.select([id.cast(to: .I64)]).columns[0].toArray(of: Int.self) == [12, none, none])
+    /// ```
+    public fn firstMatch(of regex: Regex, group: Int = 0) -> Expr {
+        precondition(group >= 0 && group <= regex.groupCount, "group \(group) of a regex of \(regex.groupCount)")
+        let call = "firstMatch(of: \(patternText(regex))\(group == 0 ? "" : ", group: \(group)"))"
+        if group == 0 {
+            return self.text(call, .Text({ regex.firstMatch(in: $0)?.text.toString() }), regex)
+        }
+
+        return self.text(call, .Text({ text in
+            guard let captures = regex.captures(in: text) else {
+                return none
+            }
+
+            return captures[group]?.toString()
+        }), regex)
+    }
+
+    /// All that the regex matches in each text, as a List, which is empty where
+    /// there is nothing.
+    ///
+    /// ```sable
+    /// import Sable.Text
+    ///
+    /// let frame = try! DataFrame([Series("a", ["#red and #blue", "none"])])
+    /// let tags = try! frame.select([col("a").matches(of: try! Regex(#"#\w+"#))])
+    /// assert(tags.columns[0].value(at: 0, as: Column.self)!.toArray(of: String.self) == ["#red", "#blue"])
+    /// assert(try! tags.select([col("a").elementCount()]).columns[0].toArray(of: Int.self) == [2, 0])
+    /// ```
+    public fn matches(of regex: Regex) -> Expr {
+        return self.text("matches(of: \(patternText(regex)))", .Texts({ regex.matches(in: $0).map { $0.text.toString() } }), regex)
+    }
+
+    /// What the regex's groups match first in each text, as a Struct of a field
+    /// for each, named as the group is or by its number; null where the regex
+    /// does not match. `DataFrame.unnested` makes columns of the fields. Traps
+    /// for a regex without groups.
+    ///
+    /// ```sable
+    /// import Sable.Text
+    ///
+    /// let frame = try! DataFrame([Series("a", ["2026-12", "soon"])])
+    /// let parts = try! frame.select([col("a").captures(of: try! Regex(#"(?<year>\d+)-(\d+)"#))])
+    /// assert(parts.columns[0].type == .Struct([Field("year", .String), Field("2", .String)]))
+    /// assert(try! parts.select([col("a").field("year")]).columns[0].toArray(of: String.self) == ["2026", none])
+    /// ```
+    public fn captures(of regex: Regex) -> Expr {
+        precondition(regex.groupCount > 0, "a regex without groups")
+        return self.text("captures(of: \(patternText(regex)))", .Captures(regex), regex)
+    }
+
+    /// Each text with the pattern's matches replaced, from the left, at most
+    /// `maxCount` of them. For a `Regex` the replacement may name its groups, as
+    /// `$1` or `${name}`, and `$$` is a `$`; for others it is as it is.
+    ///
+    /// ```sable
+    /// import Sable.Text
+    ///
+    /// let frame = try! DataFrame([Series("a", ["ann lee", "bo", none])])
+    /// let swapped = col("a").replacing(try! Regex(#"(\w+) (\w+)"#), with: "$2, $1")
+    /// assert(try! frame.select([swapped]).columns[0].toArray(of: String.self) == ["lee, ann", "bo", none])
+    /// assert(try! frame.select([col("a").replacing("n", with: "$", maxCount: 1)]).columns[0].value(at: 0, as: String.self) == "a$n lee")
+    /// ```
+    public fn replacing(_ pattern: any Pattern, with replacement: String, maxCount: Int = .max) -> Expr {
+        let call = "replacing(\(patternText(pattern)), with: \"\(replacement)\"\(maxCount == .max ? "" : ", maxCount: \(maxCount)"))"
+        if let regex = pattern as? Regex {
+            return self.text(call, .Text({ $0.replacing(regex, with: replacement, maxCount: maxCount) }), regex)
+        }
+
+        return self.text(call, .Text({ $0.replacing(pattern, with: replacement, maxCount: maxCount) }), pattern)
+    }
+
+    /// The parts of each text between the separators, as a List: one more than
+    /// there are separators, the empty ones too. Traps for a text without
+    /// characters.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("tags", ["a,b", "", "c,"])])
+    /// let parts = try! frame.select([col("tags").split(by: ",")])
+    /// assert(parts.columns[0].type == .List(.String))
+    /// assert(parts.columns[0].value(at: 2, as: Column.self)!.toArray(of: String.self) == ["c", ""])
+    /// assert(try! parts.select([col("tags").elementCount()]).columns[0].toArray(of: Int.self) == [2, 1, 2])
+    /// ```
+    public fn split(by separator: any Pattern) -> Expr {
+        precondition((separator as? String)?.isEmpty != true, "a separator without characters")
+        return self.text("split(by: \(patternText(separator)))", .Texts({ $0.split(separator) }), separator)
+    }
+
+    /// Each text without the white space at both ends, or without the characters
+    /// of the set.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", ["\u{3000}né ", "--x-", none])])
+    /// assert(try! frame.select([col("a").trimmed()]).columns[0].toArray(of: String.self) == ["né", "--x-", none])
+    /// assert(try! frame.select([col("a").trimmed(CharSet("-"))]).columns[0].value(at: 1, as: String.self) == "x")
+    /// ```
+    public fn trimmed(_ characters: CharSet? = none) -> Expr {
+        guard let characters else {
+            return self.text("trimmed()", .Text({ $0.trimmed() }))
+        }
+
+        return self.text("trimmed(…)", .Text({ $0.trimmed(where: { characters.contains($0) }) }))
+    }
+
+    /// Each text without the white space, or the set's characters, that it starts
+    /// with.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", ["007", "0"])])
+    /// assert(try! frame.select([col("a").trimmedStart(CharSet("0"))]).columns[0].toArray(of: String.self) == ["7", ""])
+    /// ```
+    public fn trimmedStart(_ characters: CharSet? = none) -> Expr {
+        guard let characters else {
+            return self.text("trimmedStart()", .Text({ $0.trimmedStart() }))
+        }
+
+        return self.text("trimmedStart(…)", .Text({ $0.trimmedStart(where: { characters.contains($0) }) }))
+    }
+
+    /// Each text without the white space, or the set's characters, that it ends
+    /// with.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", ["end. ", "\n"])])
+    /// assert(try! frame.select([col("a").trimmedEnd()]).columns[0].toArray(of: String.self) == ["end.", ""])
+    /// ```
+    public fn trimmedEnd(_ characters: CharSet? = none) -> Expr {
+        guard let characters else {
+            return self.text("trimmedEnd()", .Text({ $0.trimmedEnd() }))
+        }
+
+        return self.text("trimmedEnd(…)", .Text({ $0.trimmedEnd(where: { characters.contains($0) }) }))
+    }
+
+    /// Each text without the pattern that it starts with, once; as it is where it
+    /// does not.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", ["www.www.org", "org"])])
+    /// assert(try! frame.select([col("a").trimmingPrefix("www.")]).columns[0].toArray(of: String.self) == ["www.org", "org"])
+    /// ```
+    public fn trimmingPrefix(_ pattern: any Pattern) -> Expr {
+        return self.text("trimmingPrefix(\(patternText(pattern)))", .Text({ $0.trimmingPrefix(pattern) }), pattern)
+    }
+
+    /// Each text without the pattern that it ends with, once; as it is where it
+    /// does not.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", ["5 €", "5"])])
+    /// assert(try! frame.select([col("a").trimmingSuffix(" €")]).columns[0].toArray(of: String.self) == ["5", "5"])
+    /// ```
+    public fn trimmingSuffix(_ pattern: any Pattern) -> Expr {
+        return self.text("trimmingSuffix(\(patternText(pattern)))", .Text({ $0.trimmingSuffix(pattern) }), pattern)
+    }
+
+    /// Each text in upper case, by Unicode's rules or by a language's.
+    ///
+    /// ```sable
+    /// import Sable.Globalization
+    ///
+    /// let frame = try! DataFrame([Series("a", ["straße", "iyi"])])
+    /// assert(try! frame.select([col("a").uppercased()]).columns[0].toArray(of: String.self) == ["STRASSE", "IYI"])
+    /// let turkish = col("a").uppercased(locale: Locale.of("tr")!)
+    /// assert(try! frame.select([turkish]).columns[0].value(at: 1, as: String.self) == "İYİ")
+    /// ```
+    public fn uppercased(locale: Locale? = none) -> Expr {
+        guard let locale else {
+            return self.text("uppercased()", .Text({ $0.uppercased() }))
+        }
+
+        return self.text("uppercased(locale: \(locale.tag))", .Text({ $0.uppercased(locale: locale) }))
+    }
+
+    /// Each text in lower case, by Unicode's rules or by a language's.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", ["ΟΔΟΣ", none])])
+    /// assert(try! frame.select([col("a").lowercased()]).columns[0].toArray(of: String.self) == ["οδος", none])
+    /// ```
+    public fn lowercased(locale: Locale? = none) -> Expr {
+        guard let locale else {
+            return self.text("lowercased()", .Text({ $0.lowercased() }))
+        }
+
+        return self.text("lowercased(locale: \(locale.tag))", .Text({ $0.lowercased(locale: locale) }))
+    }
+
+    /// Each text with every word's first letter in title case and the others in
+    /// lower case, by Unicode's rules or by a language's.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", ["émile ZOLA"])])
+    /// assert(try! frame.select([col("a").titlecased()]).columns[0].toArray(of: String.self) == ["Émile Zola"])
+    /// ```
+    public fn titlecased(locale: Locale? = none) -> Expr {
+        guard let locale else {
+            return self.text("titlecased()", .Text({ $0.titlecased() }))
+        }
+
+        return self.text("titlecased(locale: \(locale.tag))", .Text({ $0.titlecased(locale: locale) }))
+    }
+
+    /// Each text so that two which differ only in case are the same: to compare,
+    /// group and join by, not to show.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", ["Straße", "STRASSE"])])
+    /// assert(try! frame.grouped(by: [col("a").caseFolded()]).groupCount == 1)
+    /// ```
+    public fn caseFolded() -> Expr => self.text("caseFolded()", .Text({ $0.caseFolded() }))
+
+    /// Each text in a normalization form of Unicode: texts that look the same
+    /// but are written with other scalars are equal only in one form.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", ["e\u{301}", "\u{E9}"])])
+    /// assert(try! frame.select([col("a").uniqueCount()]).columns[0].toArray(of: Int.self) == [2])
+    /// assert(try! frame.select([col("a").normalized(.NFC).uniqueCount()]).columns[0].toArray(of: Int.self) == [1])
+    /// ```
+    public fn normalized(_ form: NormalizationForm) -> Expr {
+        return self.text("normalized(.\(formName(form)))", .Text({ $0.normalized(form) }))
+    }
+
+    /// How long each text is, in the unit asked for.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", ["ne\u{301}😀", none])])
+    /// fn length(_ unit: TextUnit) -> Int?[>..] {
+    ///     return try! frame.select([col("a").length(in: unit)]).columns[0].toArray(of: Int.self)
+    /// }
+    ///
+    /// assert(length(.Bytes) == [8, none] && length(.Scalars) == [4, none] && length(.Graphemes) == [3, none])
+    /// ```
+    public fn length(in unit: TextUnit) -> Expr {
+        return self.text("length(in: .\(unit))", .Count({ text in
+            return match unit {
+                case .Bytes     => text.utf8Count
+                case .Scalars   => text.count
+                case .Graphemes => text.graphemeCount
+            }
+        }))
+    }
+
+    /// Bytes for each text that are in the order the collator puts the texts in:
+    /// to sort as a language does, and to group and join what it holds equal.
+    /// Without it text is in the order of its scalars.
+    ///
+    /// ```sable
+    /// import Sable.Globalization
+    ///
+    /// let frame = try! DataFrame([Series("a", ["zon", "ärm", "arm"])])
+    /// let german = Collator(Locale.of("de")!)
+    /// let sorted = try! frame.sorted(by: [col("a").collationKey(german).ascending()])
+    /// assert(sorted.columns[0].toArray(of: String.self) == ["arm", "ärm", "zon"])
+    /// ```
+    public fn collationKey(_ collator: Collator) -> Expr {
+        return self.text("collationKey(\(collator.locale.tag))", .Bytes({ collator.sortKey($0).bytes }))
+    }
+
+    fn text(_ call: String, _ function: TextFunction, _ pattern: (any Pattern)? = none) -> Expr {
+        return Expr(.Text(TextOperation(call, function, searching: pattern), node))
+    }
+}
+
+fn formName(_ form: NormalizationForm) -> String {
+    return match form {
+        case .NFC  => "NFC"
+        case .NFD  => "NFD"
+        case .NFKC => "NFKC"
+        case .NFKD => "NFKD"
+    }
+}

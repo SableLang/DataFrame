@@ -39,17 +39,16 @@ struct ExprEvaluator {
                 return Column(bound.type, ofChecked: column.chunks.map { nested(operation, $0, bound.type) })
             }
             case .Temporal(let operation, let operand, let zone) => {
-                let column = try self.evaluate(operand)
-                var chunks: ColumnChunk[>..] = []
-                for (at, chunk) in column.chunks.enumerated() {
+                return try self.eachChunk(bound, operand) { chunk, row throws(RowFailure) in try timed(operation, chunk, zone, bound.type, row: row) }
+            }
+            case .Text(let operation, let operand) => {
+                return try self.eachChunk(bound, operand) { chunk, row throws(RowFailure) in
                     do {
-                        chunks.append(try timed(operation, chunk, zone, bound.type, row: column.starts[at]))
+                        return try texted(operation, chunk, bound.type)
                     } catch {
-                        throw self.failure(error, bound)
+                        throw RowFailure { row: row + error.row, reason: error.reason }
                     }
                 }
-
-                return Column(bound.type, ofChecked: chunks)
             }
             case .Structure(let operands) => {
                 var columns: Column[>..] = []
@@ -102,6 +101,21 @@ struct ExprEvaluator {
                 }
             }
         }
+    }
+
+    /// What is made of each chunk of the operand, given its first row too.
+    fn eachChunk(_ bound: BoundExpr, _ operand: BoundExpr, _ made: (ColumnChunk, Int) throws(RowFailure) -> ColumnChunk) throws(FrameError) -> Column {
+        let column = try self.evaluate(operand)
+        var chunks: ColumnChunk[>..] = []
+        for (at, chunk) in column.chunks.enumerated() {
+            do {
+                chunks.append(try made(chunk, column.starts[at]))
+            } catch {
+                throw self.failure(error, bound)
+            }
+        }
+
+        return Column(bound.type, ofChecked: chunks)
     }
 
     fn each(_ bound: BoundExpr, _ operands: BoundExpr[:], _ columns: Column[:], _ made: (ChunkGroup) throws(RowFailure) -> ColumnChunk) throws(FrameError) -> Column {

@@ -14,10 +14,10 @@ chunks, with builders and slices that share storage. So are frames: a
 of rows of a `Serializable` struct and read back as them. Numeric columns share
 their memory with `Tensor`. Expressions are in: select, filter, columns added
 or replaced, rename and cast; and so are sorting, joins, group-by with its
-aggregates, pivot, unpivot, concat, explode, window functions, and the parts,
-zones and windows of time. Columns may hold Lists and Structs, one in the other
-too. Text and the rest of the operations, and everything after them, are not
-there yet.
+aggregates, pivot, unpivot, concat, explode, window functions, the parts, zones
+and windows of time, and text. Columns may hold Lists and Structs, one in the
+other too. The rest of the operations, and everything after them, are not there
+yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -249,6 +249,35 @@ Datetime, and `truncated` cuts it to a step of time. `withZone` shows moments on
 another zone's clocks, `local` drops the zone, and `zoned` gives one to times
 without. `grouped(inWindowsOf:every:)` resamples: in windows side by side,
 overlapping or apart, of each key by itself.
+
+## Text
+
+```sable
+import DataFrame
+import Sable.Globalization
+import Sable.Text
+
+let people = try! DataFrame([Series("name", ["  Zoë Ärlig", "ann lee", none]), Series("mail", ["zoe@a.org", "ann@b.com", "x"])])
+let host = try! Regex(#"@(.+)$"#)
+let made = try! people.select([
+    col("name").trimmed().titlecased(),
+    col("mail").firstMatch(of: host, group: 1).renamed("host"),
+    col("name").trimmed().length(in: .Graphemes).renamed("length"),
+])
+assert(made.columns[0].toArray(of: String.self) == ["Zoë Ärlig", "Ann Lee", none])
+assert(made.columns[1].toArray(of: String.self) == ["a.org", "b.com", none])
+assert(made.columns[2].toArray(of: Int.self) == [9, 7, none])
+
+// As a language orders names, and whatever their case and accents.
+let swedish = Collator(Locale.of("sv")!, strength: .Primary)
+assert(try! people.filter(col("name").contains(swedish.pattern("ZOE"))).rowCount == 1)
+let sorted = try! made.sorted(by: [col("name").collationKey(swedish).ascending()])
+```
+
+Expressions have String's own methods, for String and Categorical columns: to
+search, take out, replace, split, trim, change case and normalize. A pattern is
+a text, a character, a `CharSet`, a `Regex` or a `Collator`'s; only a `Regex` is
+read as one. `length` says what it counts: bytes, scalars or graphemes.
 
 ## Lists and Structs
 

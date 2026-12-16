@@ -21,26 +21,7 @@ fn nested(_ operation: NestedOperation, _ chunk: ColumnChunk, _ type: DataType) 
         case .ElementCount => {
             return numbers(type, (0..<chunk.count).map { I64(chunk.run(at: $0).count) }, chunk.validity)
         }
-        case .Split(let separator) => {
-            return split(chunk, by: separator, type)
-        }
     }
-}
-
-fn split(_ chunk: ColumnChunk, by separator: String, _ type: DataType) -> ColumnChunk {
-    var parts = ColumnBuilder(.String)
-    var ends: I64[>..] = [0]
-    for at in 0..<chunk.count {
-        if !chunk.isNull(at: at) {
-            for part in String.load(from: chunk, at: at).split(separator, omittingEmpty: false) {
-                parts.append(part)
-            }
-        }
-
-        ends.append(I64(parts.count))
-    }
-
-    return listChunk(type, ends, parts.finish(), chunk.validity)
 }
 
 fn structure(_ group: ChunkGroup, _ type: DataType) -> ColumnChunk {

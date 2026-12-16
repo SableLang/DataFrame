@@ -1,0 +1,230 @@
+module ExprTextTests
+
+import DataFrame
+import Sable.Globalization
+import Sable.Testing
+import Sable.Text
+
+let t: Expr = col("t")
+
+/// Text in four scripts, marks of their own, white space, nothing, and nulls.
+let texts: String?[>..] = [
+    "Crème brûlée", none, "", "  né\u{3000}", "straße STRASSE", "e\u{301}e\u{301}", "👩‍👩‍👧 family", "日本語 テスト", none, "ΟΔΟΣ a1b22c333", "a,b,,c", "Crème brûlée", "İstanbul",
+]
+
+/// The texts as String, as Categorical, and of several chunks, the first of
+/// which starts within another's storage.
+fn frames() -> (String, DataFrame)[>..] {
+    let whole = try! DataFrame([Series("t", texts)])
+    let parts = try! DataFrame.concatenated([whole.sliced(0..<3), whole.sliced(3..<9), whole.sliced(9..<9), whole.sliced(9..<texts.count)])
+    return [("String", whole), ("Categorical", try! whole.select([t.cast(to: .Categorical)])), ("chunks", parts), ("chunks of Categorical", try! parts.select([t.cast(to: .Categorical)]))]
+}
+
+/// That the expression is for each text as String's own method.
+fn expectEach<T: ColumnElement & Equatable>(_ expression: Expr, _ type: DataType, _ own: (String) -> T?) {
+    let wanted = texts.map { text in text == none ? none : own(text!) }
+    for (name, frame) in frames() {
+        let made = try! frame.select([expression]).columns[0]
+        expect(made.type == type && made.toArray(of: T.self) == wanted, "\(expression) of \(name)")
+        // A part of it, from within.
+        let part = try! frame.sliced(2..<11).select([expression]).columns[0]
+        expect(part.toArray(of: T.self) == wanted[2..<11].toArray(), "\(expression) of a part of \(name)")
+    }
+}
+
+fn expectLists(_ expression: Expr, _ own: (String) -> String[>..]) {
+    for (name, frame) in frames() {
+        let made = try! frame.select([expression]).columns[0]
+        expect(made.type == .List(.String), "\(expression)")
+        for (row, text) in texts.enumerated() {
+            let parts = made.value(at: row, as: Column.self)?.toArray(of: String.self)
+            expect(text == none ? parts == none : parts! == own(text!).map { $0 as String? }, "\(expression) of \(name), row \(row)")
+        }
+    }
+}
+
+fn error(_ body: () throws(FrameError) -> Void) -> String {
+    do {
+        try body()
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+@test
+fn patternsAreFound() {
+    let loose = Collator(.invariant, strength: .Primary).pattern("BRULEE")
+    for pattern in ["é", "", "日本", 'a', CharSet("0123456789"), try! Regex(#"\p{Lu}\w+"#), try! Regex("^$"), loose] as (any Pattern)[>..] {
+        expectEach(t.contains(pattern), .Bool) { $0.contains(pattern) }
+        expectEach(t.hasPrefix(pattern), .Bool) { $0.hasPrefix(pattern) }
+        expectEach(t.hasSuffix(pattern), .Bool) { $0.hasSuffix(pattern) }
+        expectEach(t.matchCount(of: pattern), .I64) { $0.count(of: pattern) }
+        expectEach(t.trimmingPrefix(pattern), .String) { $0.trimmingPrefix(pattern) }
+        expectEach(t.trimmingSuffix(pattern), .String) { $0.trimmingSuffix(pattern) }
+    }
+}
+
+@test
+fn textIsNoRegex() throws {
+    let frame = try DataFrame([Series("t", ["a.b", "axb", "$1"])])
+    expect(try frame.select([t.contains("a.b")]).columns[0].toArray(of: Bool.self) == [true, false, false])
+    expect(try frame.select([t.replacing("a", with: "$1")]).columns[0].toArray(of: String.self) == ["$1.b", "$1xb", "$1"])
+}
+
+@test
+fn matchesAreTakenOut() throws {
+    let digits = try Regex(#"(?<letter>[a-z])(\d+)(x)?"#)
+    expectEach(t.firstMatch(of: digits), .String) { digits.firstMatch(in: $0)?.text.toString() }
+    expectEach(t.firstMatch(of: digits, group: 2), .String) { digits.captures(in: $0)?[2]?.toString() }
+    expectEach(t.firstMatch(of: digits, group: 3), .String) { _ in none as String? }
+    expectLists(t.matches(of: digits)) { $0.contains("a1") ? ["a1", "b22", "c333"] : [] }
+    expectLists(t.matches(of: try Regex(#"\w+"#))) { text in
+        let words = try! Regex(#"\w+"#)
+        return words.matches(in: text).map { $0.text.toString() }
+    }
+
+    for (name, frame) in frames() {
+        let made = try frame.select([t.captures(of: digits)])
+        expect(made.columns[0].type == .Struct([Field("letter", .String), Field("2", .String), Field("3", .String)]), name)
+        expect(made.columns[0].nullCount == texts.count - 1, name)
+        let parts = try made.unnested("t")
+        expect(parts.columns[0].value(at: 9, as: String.self) == "a" && parts.columns[1].value(at: 9, as: String.self) == "1" && parts.columns[2].nullCount == texts.count, name)
+    }
+
+    expectPanic { _ = t.firstMatch(of: try! Regex("a"), group: 1) }
+    expectPanic { _ = t.captures(of: try! Regex("a")) }
+}
+
+@test
+fn matchesAreReplacedAndSplit() throws {
+    let digits = try Regex(#"(?<letter>[a-z])(\d+)"#)
+    for count in [0, 1, Int.max] {
+        expectEach(t.replacing("e", with: "é", maxCount: count), .String) { $0.replacing("e", with: "é", maxCount: count) }
+        expectEach(t.replacing('é', with: "", maxCount: count), .String) { $0.replacing('é', with: "", maxCount: count) }
+        expectEach(t.replacing(digits, with: "$2${letter}$$", maxCount: count), .String) { $0.replacing(digits, with: "$2${letter}$$", maxCount: count) }
+    }
+
+    expectLists(t.split(by: ",")) { $0.split(",") }
+    expectLists(t.split(by: "é")) { $0.split("é") }
+    expectLists(t.split(by: try Regex(#"\s+"#))) { $0.split(try! Regex(#"\s+"#)) }
+}
+
+@test
+fn endsAreTrimmed() {
+    let marks = CharSet("Cé \u{3000}👩")
+    expectEach(t.trimmed(), .String) { $0.trimmed() }
+    expectEach(t.trimmedStart(), .String) { $0.trimmedStart() }
+    expectEach(t.trimmedEnd(), .String) { $0.trimmedEnd() }
+    expectEach(t.trimmed(marks), .String) { $0.trimmed(where: { marks.contains($0) }) }
+    expectEach(t.trimmedStart(marks), .String) { $0.trimmedStart(where: { marks.contains($0) }) }
+    expectEach(t.trimmedEnd(marks), .String) { $0.trimmedEnd(where: { marks.contains($0) }) }
+}
+
+@test
+fn caseAndFormChange() {
+    let turkish = Locale.of("tr")!
+    expectEach(t.uppercased(), .String) { $0.uppercased() }
+    expectEach(t.lowercased(), .String) { $0.lowercased() }
+    expectEach(t.titlecased(), .String) { $0.titlecased() }
+    expectEach(t.uppercased(locale: turkish), .String) { $0.uppercased(locale: turkish) }
+    expectEach(t.lowercased(locale: turkish), .String) { $0.lowercased(locale: turkish) }
+    expectEach(t.titlecased(locale: turkish), .String) { $0.titlecased(locale: turkish) }
+    expectEach(t.caseFolded(), .String) { $0.caseFolded() }
+    for form in [NormalizationForm.NFC, .NFD, .NFKC, .NFKD] {
+        expectEach(t.normalized(form), .String) { $0.normalized(form) }
+    }
+}
+
+@test
+fn lengthIsInTheUnitAsked() {
+    expectEach(t.length(in: .Bytes), .I64) { $0.utf8Count }
+    expectEach(t.length(in: .Scalars), .I64) { $0.count }
+    expectEach(t.length(in: .Graphemes), .I64) { $0.graphemeCount }
+    let family = try! DataFrame([Series("t", ["👩‍👩‍👧"])])
+    for (unit, count) in [(TextUnit.Bytes, 18), (.Scalars, 5), (.Graphemes, 1)] {
+        expect(try! family.select([t.length(in: unit)]).columns[0].value(at: 0, as: Int.self) == count, "\(unit)")
+    }
+}
+
+@test
+fn aLanguageSaysTheOrder() throws {
+    let frame = try DataFrame([Series("t", ["zon", "ärm", none, "arm", "ål", "Arm"])])
+    for type in [DataType.String, .Categorical] {
+        let typed = try frame.select([t.cast(to: type)])
+        for (locale, order) in [("sv", ["arm", "Arm", "zon", "ål", "ärm"]), ("de", ["ål", "arm", "Arm", "ärm", "zon"])] {
+            let key = t.collationKey(Collator(Locale.of(locale)!))
+            expect(try typed.select([key]).columns[0].type == .Binary)
+            let sorted = try typed.sorted(by: [key.ascending(nulls: .Last)]).columns[0].toArray(of: String.self)
+            expect(sorted.sliceFirst(5) == order.map { $0 as String? } && sorted[5] == none, "\(locale) of \(type)")
+        }
+
+        // Equal but for case and accents.
+        let loose = t.collationKey(Collator(.invariant, strength: .Primary))
+        expect(try typed.grouped(by: [loose]).groupCount == 4)
+    }
+}
+
+extension String?[>..] {
+    fn sliceFirst(_ count: Int) -> String?[>..] => self[0..<count].toArray()
+}
+
+@test
+fn aSearchMayRunOutOfSteps() throws {
+    let slow = try Regex("(a+)+b", options: .Backtracking, stepLimit: 10_000)
+    let frame = try DataFrame([Series("t", ["aab", none, "a".repeated(30), "x"])])
+    let reason = "the search took more than the 10000 steps that the regex allows"
+    for expression in [t.contains(slow), t.firstMatch(of: slow), t.matches(of: slow), t.captures(of: slow), t.replacing(slow, with: ""), t.split(by: slow), t.matchCount(of: slow)] {
+        for made in [frame, try frame.select([t.cast(to: .Categorical)]), try DataFrame.concatenated([frame.head(1), frame.sliced(1..<4)])] {
+            expect(error { _ = try made.select([expression]) } == "\(expression), row 2: \(reason)")
+            // Nothing is worked out for a category that no row has.
+            expect(try made.sliced(3..<4).select([expression]).rowCount == 1)
+        }
+    }
+}
+
+@test
+fn textGoesWithOtherExpressions() throws {
+    for (name, frame) in frames() {
+        expect(try frame.filter(t.length(in: .Scalars) > 10 & t.contains("ß")).rowCount == 1, name)
+        expect(try frame.select([(t.uppercased() + "!").renamed("loud")]).columns[0].value(at: 0, as: String.self) == "CRÈME BRÛLÉE!", name)
+        expect(try frame.select([t.length(in: .Bytes).max()]).columns[0].value(at: 0, as: Int.self) == texts.map { $0?.utf8Count ?? 0 }.max(), name)
+        expect(try frame.head(0).select([t.trimmed(), t.contains("a").renamed("b"), t.split(by: ",").renamed("c")]).rowCount == 0, name)
+        expect(try frame.select([lit("né").length(in: .Bytes)]).columns[0].toArray(of: Int.self) == [3], name)
+    }
+
+    let nulls = try DataFrame([Series("t", [none, none] as String?[>..])])
+    for expression in [t.trimmed(), t.contains("a"), t.split(by: ","), t.captures(of: try Regex("(a)")), t.length(in: .Bytes)] {
+        expect(try nulls.select([expression]).columns[0].nullCount == 2 && nulls.select([t.cast(to: .Categorical)]).select([expression]).columns[0].nullCount == 2, "\(expression)")
+    }
+}
+
+@test
+fn whatIsNoTextIsRefused() throws {
+    let frame = try DataFrame([Series("t", [1])])
+    expect(error { _ = try frame.select([t.contains("1")]) } == "col(\"t\").contains(\"1\"): there is no such operation on I64")
+    expect(error { _ = try frame.select([t.cast(to: .String).cast(to: .Binary).lowercased()]) }.hasSuffix("on Binary"))
+    expectPanic { _ = t.split(by: "") }
+}
+
+@test
+fn eachIsWrittenAsItsSource() throws {
+    let regex = try Regex(#"(\d+)"#)
+    for (expression, text) in [
+        (t.contains("a"), "contains(\"a\")"),
+        (t.contains(CharSet("a")), "contains(…)"),
+        (t.hasPrefix('a'), "hasPrefix('a')"),
+        (t.hasSuffix(regex), "hasSuffix(Regex(\"(\\d+)\"))"),
+        (t.firstMatch(of: regex), "firstMatch(of: Regex(\"(\\d+)\"))"),
+        (t.firstMatch(of: regex, group: 1), "firstMatch(of: Regex(\"(\\d+)\"), group: 1)"),
+        (t.replacing("a", with: "b"), "replacing(\"a\", with: \"b\")"),
+        (t.replacing("a", with: "b", maxCount: 2), "replacing(\"a\", with: \"b\", maxCount: 2)"),
+        (t.length(in: .Graphemes), "length(in: .Graphemes)"),
+        (t.normalized(.NFKD), "normalized(.NFKD)"),
+        (t.uppercased(locale: Locale.of("tr")!), "uppercased(locale: tr)"),
+        (t.collationKey(Collator(Locale.of("sv")!)), "collationKey(sv)"),
+        (t.trimmed().split(by: ","), "trimmed().split(by: \",\")"),
+    ] {
+        expect("\(expression)" == "col(\"t\").\(text)")
+    }
+}

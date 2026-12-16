@@ -1,0 +1,29 @@
+module DataFrame
+
+import Sable.Text
+
+/// What an expression does with each text.
+struct TextOperation {
+    /// The call as it is written.
+    let text: String
+    let function: TextFunction
+
+    /// The regex it searches with, which may have a limit to its steps.
+    let regex: Regex?
+
+    init(_ text: String, _ function: TextFunction, searching pattern: (any Pattern)? = none) {
+        self.text = text
+        self.function = function
+        regex = pattern as? Regex
+    }
+}
+
+/// A pattern as source writes it, as far as it says what it is.
+fn patternText(_ pattern: any Pattern) -> String {
+    return match pattern {
+        case let text as String    => "\"\(text)\""
+        case let character as Char => "'\(character)'"
+        case let regex as Regex    => "Regex(\"\(regex.pattern)\")"
+        default                    => "…"
+    }
+}
