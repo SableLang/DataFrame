@@ -28,7 +28,10 @@ fn error(_ body: () throws(FrameError) -> Void) -> String {
 let text: String = "shop,price,note,date\na,2,,x\nb,5,late,x\na,4,,y\nc,,x,z\n"
 
 /// The steps without the path, which is another on each machine.
-fn steps(_ query: LazyFrame, _ path: String) throws -> String => try query.explain().replacing(path, with: "sales.csv")
+/// A path on Windows has backslashes, which are escaped there.
+fn steps(_ query: LazyFrame, _ path: String) throws -> String {
+    return try query.explain().replacing(path.replacing("\\", with: "\\\\"), with: "sales.csv")
+}
 
 @test
 fn onlyWhatIsUsedIsRead() throws {
