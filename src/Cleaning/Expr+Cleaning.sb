@@ -1,0 +1,80 @@
+module DataFrame
+
+// Expressions that fill nulls in, and find values that are there before.
+//
+// NaN is a value and no null: nothing here fills or drops it. Make it null first
+// where it stands for what is missing: `when(a.isNaN, then: Expr.null, otherwise: a)`.
+
+extension Expr {
+    /// The values, with the other's in place of the nulls; null where that is
+    /// null too. The other may be a value, an aggregate or any other expression,
+    /// and goes together with this as the two values of `when` do.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, none, none]), Series("b", [7, 8, none])])
+    /// let made = try! frame.select([
+    ///     col("a").filled(with: 0).renamed("zero"),
+    ///     col("a").filled(with: col("b")).filled(with: col("b").max()).renamed("other"),
+    /// ])
+    /// assert(made.columns[0].toArray(of: Int.self) == [1, 0, 0])
+    /// assert(made.columns[1].toArray(of: Int.self) == [1, 8, 8])
+    /// ```
+    public fn filled(with other: any ExprOperand) -> Expr => Expr(.Binary(.Fill, node, other.toExpr().node))
+
+    /// The values, with the last one before in place of each null, for at most
+    /// 'limit' nulls in a row. The nulls before the first value stay. With
+    /// `over` each partition is filled from itself, in its order. Traps for a
+    /// limit below 1.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [none, 1, none, none, 4])])
+    /// assert(try! frame.select([col("a").filledForward()]).columns[0].toArray(of: Int.self) == [none, 1, 1, 1, 4])
+    /// assert(try! frame.select([col("a").filledForward(limit: 1)]).columns[0].toArray(of: Int.self) == [none, 1, 1, none, 4])
+    /// ```
+    public fn filledForward(limit: Int? = none) -> Expr {
+        precondition((limit ?? 1) >= 1, "a limit of \(limit ?? 1) nulls")
+        return Expr(.Windowed(.Fill(isForward: true, limit: limit), node))
+    }
+
+    /// The values, with the next one after in place of each null, as
+    /// `filledForward` does with the last one before.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [none, 1, none, none, 4])])
+    /// assert(try! frame.select([col("a").filledBackward()]).columns[0].toArray(of: Int.self) == [1, 1, 4, 4, 4])
+    /// ```
+    public fn filledBackward(limit: Int? = none) -> Expr {
+        precondition((limit ?? 1) >= 1, "a limit of \(limit ?? 1) nulls")
+        return Expr(.Windowed(.Fill(isForward: false, limit: limit), node))
+    }
+
+    /// The values, with those on the line between the two about them in place of
+    /// nulls, every row as far from the next. The nulls before the first value
+    /// and after the last stay, as in Polars.
+    ///
+    /// Integers become F64. The others keep their type: a Decimal is rounded to
+    /// its scale, half to even, and dates and times down to their unit. There is
+    /// no line between texts, Bools, Lists or Structs.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [none, 1, none, none, 4, none])])
+    /// assert(try! frame.select([col("a").interpolated()]).columns[0].toArray(of: F64.self) == [none, 1, 2, 3, 4, none])
+    /// ```
+    public fn interpolated() -> Expr => Expr(.Windowed(.Interpolate, node))
+
+    /// Whether each value is there in another row too, but not for the one that
+    /// is kept of them: the first, unless 'keeping' says otherwise. With `.None`
+    /// it is so for each of them, as `is_duplicated` of Polars has it.
+    ///
+    /// Values are equal as `DataFrame.grouped` has them: null is one as any
+    /// other, every NaN is the same, and 0 is -0. The result is never null.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [5, 7, 5, none, none])])
+    /// assert(try! frame.select([col("a").isDuplicated()]).columns[0].toArray(of: Bool.self) == [false, false, true, false, true])
+    ///
+    /// // Those that are there once.
+    /// assert(try! frame.filter(!col("a").isDuplicated(keeping: .None)).columns[0].toArray(of: Int.self) == [7])
+    /// ```
+    public fn isDuplicated(keeping kept: KeptDuplicate = .First) -> Expr => Expr(.Windowed(.Duplicated(kept), node))
+}

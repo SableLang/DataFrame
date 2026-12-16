@@ -49,6 +49,11 @@ extension DataFrame {
             }
         }
 
+        return self.taking(ascending: rows)
+    }
+
+    /// The rows given, which only ascend.
+    fn taking(ascending rows: Int[>..]) -> DataFrame {
         if rows.count == rowCount {
             return self
         }

@@ -1,0 +1,270 @@
+module ExprCleaningTests
+
+import DataFrame
+import Sable.Testing
+import Sable.Time
+
+let a: Expr = col("a")
+
+fn error(_ body: () throws(FrameError) -> Void) -> String {
+    do {
+        try body()
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+/// Every kind of type, of the numbers 1, null, null, 3, 1, null.
+fn everyType() -> DataFrame[>..] {
+    let whole = try! DataFrame([Series("a", [1, none, none, 3, 1, none])])
+    let numbers: DataType[>..] = [
+        .I8, .I16, .I32, .I64, .U8, .U16, .U32, .U64, .F32, .F64, .Decimal(precision: 9, scale: 2), .String, .Date, .Duration(unit: .Second), .Datetime(unit: .Millisecond, zone: none),
+        .Datetime(unit: .Nanosecond, zone: "Europe/Prague"),
+    ]
+    var frames: DataFrame[>..] = []
+    for type in numbers {
+        frames.append(try! whole.select([a.cast(to: type)]))
+    }
+
+    let text = a.cast(to: .String)
+    frames.append(try! whole.select([text.cast(to: .Categorical)]))
+    frames.append(try! whole.select([text.cast(to: .Binary)]))
+    frames.append(try! whole.select([(a == 3).renamed("a")]))
+    frames.append(try! whole.select([text.split(by: ",")]))
+    frames.append(try! whole.select([when(a.isNull, then: Expr.null, otherwise: structOf([a, text.renamed("t")])).renamed("a")]))
+    return frames
+}
+
+/// The same rows, whole and in three chunks of which one is empty.
+fn chunkings(_ frame: DataFrame) -> DataFrame[>..] {
+    let parts = [frame.sliced(0..<2), frame.sliced(2..<2), frame.sliced(2..<frame.rowCount)]
+    return [frame, try! DataFrame.concatenated(parts)]
+}
+
+/// Which row's value each is, by equality; -1 for a null.
+fn sources(_ frame: DataFrame, _ expression: Expr) -> Int[>..] {
+    let made = try! frame.withColumns([expression.renamed("made")])
+    expect(made.columns[1].type == frame.columns[0].type, "\(frame.columns[0].type)")
+    return (0..<frame.rowCount).map { row in
+        let own = made.sliced(row..<row + 1).columns[1]
+        if own.isNull(at: 0) {
+            return -1
+        }
+
+        for other in [0, 3] {
+            let both = try! DataFrame([own.renamed("x"), frame.columns[0].sliced(other..<other + 1).renamed("y")])
+            if try! both.filter(col("x") == col("y")).rowCount == 1 {
+                return other
+            }
+        }
+
+        return -2
+    }
+}
+
+@test
+fn everyTypeIsFilled() {
+    for whole in everyType() {
+        for frame in chunkings(whole) {
+            let type = "\(frame.columns[0].type)"
+            expect(sources(frame, a.filledForward()) == [0, 0, 0, 3, 0, 0], type)
+            expect(sources(frame, a.filledForward(limit: 1)) == [0, 0, -1, 3, 0, 0], type)
+            expect(sources(frame, a.filledBackward()) == [0, 3, 3, 3, 0, -1], type)
+            expect(sources(frame, a.filledBackward(limit: 1)) == [0, -1, 3, 3, 0, -1], type)
+            expect(sources(frame, a.filled(with: a.shifted(by: -1))) == [0, -1, 3, 3, 0, -1], type)
+            expect(sources(frame, a.filled(with: a.first())) == [0, 0, 0, 3, 0, 0], type)
+            expect(sources(frame, a.filled(with: Expr.null)) == [0, -1, -1, 3, 0, -1], type)
+            expect(sources(frame, a.filledForward().over([lit(1)])) == [0, 0, 0, 3, 0, 0], type)
+        }
+    }
+}
+
+@test
+fn everyTypeHasDuplicates() throws {
+    for whole in everyType() {
+        for frame in chunkings(whole) {
+            let type = "\(frame.columns[0].type)"
+            for (kept, wanted) in [
+                (KeptDuplicate.First, [false, false, true, false, true, true]),
+                (.Last, [true, true, true, false, false, false]),
+                (.None, [true, true, true, false, true, true]),
+            ] {
+                let made = try frame.select([a.isDuplicated(keeping: kept)]).columns[0]
+                expect(made.type == .Bool && made.nullCount == 0 && made.toArray(of: Bool.self) == wanted.map { $0 as Bool? }, "\(type) \(kept)")
+                expect(try frame.unique(keeping: kept).rowCount == wanted.filter { !$0 }.count, "\(type) \(kept)")
+            }
+
+            let counts = try frame.valueCounts(of: [a])
+            expect(counts.columns[1].toArray(of: Int.self) == [3, 2, 1] && counts.columns[0].isNull(at: 0), type)
+            expect(try frame.droppingNulls().rowCount == 3 && frame.droppingNulls().columns[0].nullCount == 0, type)
+        }
+    }
+}
+
+@test
+fn valuesGoWithTheOther() throws {
+    let frame = try DataFrame([
+        Series("a", [1, none]),
+        Series("f", [none, 2.5]),
+        Series("s", ["x", none]),
+    ])
+    let made = try frame.select([
+        a.filled(with: 0.5),
+        a.filled(with: col("f")).renamed("b"),
+        a.cast(to: .I8).filled(with: 7).renamed("c"),
+        a.filled(with: a.mean()).renamed("d"),
+        lit(1).filled(with: a).renamed("e"),
+        Expr.null.cast(to: .I64).filled(with: a).renamed("g"),
+        Expr.null.filled(with: a).renamed("h"),
+        col("s").cast(to: .Categorical).filled(with: "new").renamed("i"),
+    ])
+    expect(made.schema.fields.map { $0.type } == [.F64, .F64, .I8, .F64, .I64, .I64, .I64, .Categorical])
+    expect(made.columns[0].toArray(of: F64.self) == [1, 0.5])
+    expect(made.columns[1].toArray(of: F64.self) == [1, 2.5])
+    expect(made.columns[2].toArray(of: I8.self) == [1, 7])
+    expect(made.columns[3].toArray(of: F64.self) == [1, 1])
+    expect(made.columns[4].toArray(of: Int.self) == [1, 1])
+    expect(made.columns[5].toArray(of: Int.self) == [1, none])
+    expect(made.columns[6].toArray(of: Int.self) == [1, none])
+    expect(made.columns[7].toArray(of: String.self) == ["x", "new"])
+
+    // One value for all is one value still.
+    expect(try frame.select([a.max().filled(with: 0)]).rowCount == 1)
+    let groups = try frame.grouped(by: [col("s")]).aggregated([a.max().filled(with: a.count())])
+    expect(groups.columns[1].toArray(of: Int.self) == [1, 0])
+    expect(error { _ = try frame.select([a.filled(with: "x")]) } == "col(\"a\").filled(with: \"x\"): there is no such operation on I64 and String")
+    expect(error { _ = try frame.select([Expr.null.filled(with: Expr.null)]) }.contains("nothing says what type"))
+}
+
+@test
+fn nanIsAValue() throws {
+    for type in [DataType.F32, .F64] {
+        let frame = try DataFrame([Series("a", [F64.nan, none, 1, none, -F64.nan, 0, -0.0])]).select([a.cast(to: type)])
+        fn isNaN(_ expression: Expr) -> Bool?[>..] => try! frame.select([expression.cast(to: .F64).isNaN]).columns[0].toArray(of: Bool.self)
+
+        expect(try frame.select([a.isNaN]).columns[0].toArray(of: Bool.self) == [true, none, false, none, true, false, false])
+        expect(isNaN(a.filled(with: 0)) == [true, false, false, false, true, false, false])
+        expect(isNaN(a.filledForward()) == [true, true, false, false, true, false, false])
+        expect(isNaN(a.filledBackward(limit: 1)) == [true, false, false, true, true, false, false])
+        // There is no line to or from it.
+        expect(isNaN(a.interpolated()) == [true, true, false, true, true, false, false])
+        expect(try frame.droppingNulls().rowCount == 5)
+        expect(try frame.unique().rowCount == 4)
+        expect(try frame.select([a.isDuplicated()]).columns[0].toArray(of: Bool.self) == [false, false, false, true, true, false, true])
+        let counts = try frame.valueCounts(of: [a])
+        expect(counts.columns[1].toArray(of: Int.self) == [2, 2, 2, 1] && counts.columns[0].isNull(at: 1))
+        expect(try frame.droppingNulls(in: [when(a.isNaN, then: Expr.null, otherwise: a)]).rowCount == 3)
+    }
+
+    let frame = try DataFrame([Series("a", [1])])
+    expect(error { _ = try frame.select([a.isNaN]) } == "col(\"a\").isNaN: there is no such operation on I64")
+}
+
+@test
+fn linesAreDrawnBetweenNumbers() throws {
+    let frame = try DataFrame([Series("a", [none, 0, none, none, none, 10, none, -5, none])])
+    for type in [DataType.I8, .I16, .I32, .I64, .F32, .F64] {
+        for frame in chunkings(try frame.select([a.cast(to: type)])) {
+            let made = try frame.select([a.interpolated()]).columns[0]
+            expect(made.type == (type == .F32 ? .F32 : .F64), "\(type)")
+            let values = try frame.select([a.interpolated().cast(to: .F64)]).columns[0].toArray(of: F64.self)
+            expect(values == [none, 0, 2.5, 5, 7.5, 10, 2.5, -5, none], "\(type)")
+        }
+    }
+
+    let unsigned = try DataFrame([Series("a", [U64.max, none, 0])])
+    expect(try unsigned.select([a.interpolated()]).columns[0].value(at: 1, as: F64.self) == 9223372036854775808.0)
+
+    let most = F64.greatestFiniteMagnitude
+    let great = try DataFrame([Series("a", [most, none, most, none, -most, none, F64.infinity, none, F64.infinity])])
+    expect(try great.select([a.interpolated()]).columns[0].toArray(of: F64.self) == [most, most, most, 0, -most, F64.infinity, F64.infinity, F64.infinity, F64.infinity])
+}
+
+@test
+fn linesAreRoundedToTheType() throws {
+    let text = try DataFrame([Series("a", ["0.01", none, "0.02", none, "0.05", none, none, "-0.05", none, "-0.02"])])
+    let decimals = try text.select([a.cast(to: .Decimal(precision: 5, scale: 2)).interpolated().cast(to: .String)])
+    // 0.015 and 0.035 to even, 0.0167, -0.0167 and -0.035.
+    expect(decimals.columns[0].toArray(of: String.self) == ["0.01", "0.02", "0.02", "0.04", "0.05", "0.02", "-0.02", "-0.05", "-0.04", "-0.02"])
+
+    // As far apart as two can be.
+    let nines = "9".repeated(38)
+    let most = try DataFrame([Series("a", [nines, none, "-" + nines, none, "-" + nines])])
+    let between = try most.select([a.cast(to: .Decimal(precision: 38, scale: 0)).interpolated().cast(to: .String)])
+    expect(between.columns[0].toArray(of: String.self) == [nines, "0", "-" + nines, "-" + nines, "-" + nines])
+
+    let days = try DataFrame([Series("a", ["2024-02-28", none, none, "2024-03-01", none, "2024-03-02", none])])
+    let dates = try days.select([a.cast(to: .Date).interpolated().cast(to: .String)])
+    expect(dates.columns[0].toArray(of: String.self) == ["2024-02-28", "2024-02-28", "2024-02-29", "2024-03-01", "2024-03-01", "2024-03-02", none])
+
+    let spans = try DataFrame([Series("a", [-3, none, 0, none, 5])])
+    for type in [DataType.Duration(unit: .Second), .Datetime(unit: .Second, zone: "UTC")] {
+        let made = try spans.select([a.cast(to: type).interpolated()])
+        expect(made.columns[0].type == type)
+        expect(try made.select([a.cast(to: .I64)]).columns[0].toArray(of: Int.self) == [-3, -2, 0, 2, 5], "\(type)")
+    }
+}
+
+@test
+fn partitionsAreFilledFromThemselves() throws {
+    let frame = try DataFrame([
+        Series("k", ["x", "y", "x", "y", "x", "y"]),
+        Series("at", [3, 1, 2, 2, 1, 3]),
+        Series("a", [5, none, none, none, 1, 8]),
+    ])
+    let k = [col("k")]
+    let at = [col("at").ascending()]
+    fn made(_ expression: Expr) -> Int?[>..] => try! frame.select([expression.cast(to: .I64)]).columns[0].toArray(of: Int.self)
+
+    expect(made(a.filledForward().over(k)) == [5, none, 5, none, 1, 8])
+    expect(made(a.filledForward().over(k, orderedBy: at)) == [5, none, 1, none, 1, 8])
+    expect(made(a.filledBackward(limit: 1).over(k, orderedBy: at)) == [5, none, 5, 8, 1, 8])
+    expect(made(a.interpolated().over(k)) == [5, none, 3, none, 1, 8])
+    expect(made(a.interpolated().over(k, orderedBy: at)) == [5, none, 3, none, 1, 8])
+    expect(made(a.filled(with: a.max()).over(k)) == [5, 8, 5, 8, 1, 8])
+
+    let same = try DataFrame([Series("k", ["x", "y", "y", "x"]), Series("at", [2, 1, 2, 1]), Series("a", [1, 1, 1, 1])])
+    expect(try same.select([a.isDuplicated().over(k)]).columns[0].toArray(of: Bool.self) == [false, false, true, true])
+    expect(try same.select([a.isDuplicated().over(k, orderedBy: at)]).columns[0].toArray(of: Bool.self) == [true, false, true, false])
+}
+
+@test
+fn emptyAndAllNullStaySo() throws {
+    let nulls = try DataFrame([Series("a", [none, none] as F64?[>..])])
+    for expression in [a.filledForward(), a.filledBackward(), a.interpolated(), a.filled(with: a), a.isNaN] {
+        expect(try nulls.select([expression]).columns[0].nullCount == 2, "\(expression)")
+        expect(try nulls.head(0).select([expression]).rowCount == 0, "\(expression)")
+    }
+
+    expect(try nulls.head(0).select([a.isDuplicated()]).rowCount == 0)
+}
+
+@test
+fn whatHasNoLineIsRefused() throws {
+    for frame in everyType() {
+        let type = frame.columns[0].type
+        let isRefused = type == .String || type == .Categorical || type == .Binary || type == .Bool || "\(type)".hasPrefix("List") || "\(type)".hasPrefix("Struct")
+        expect(error { _ = try frame.select([a.interpolated()]) } == (isRefused ? "col(\"a\").interpolated(): there is no such operation on \(type)" : "nothing"), "\(type)")
+    }
+
+    expectPanic { _ = a.filledForward(limit: 0) }
+    expectPanic { _ = a.filledBackward(limit: -1) }
+}
+
+@test
+fn eachIsWrittenAsItsSource() {
+    for (expression, text) in [
+        (a.filled(with: 0), "filled(with: 0)"),
+        (a.filledForward(), "filledForward()"),
+        (a.filledBackward(limit: 2), "filledBackward(limit: 2)"),
+        (a.interpolated(), "interpolated()"),
+        (a.isDuplicated(), "isDuplicated()"),
+        (a.isDuplicated(keeping: .None), "isDuplicated(keeping: .None)"),
+        (a.filled(with: 0).isNaN, "filled(with: 0).isNaN"),
+    ] {
+        expect("\(expression)" == "col(\"a\").\(text)")
+    }
+
+    expect("\((a + 1).filled(with: a * 2) > 3)" == "(col(\"a\") + 1).filled(with: col(\"a\") * 2) > 3")
+}

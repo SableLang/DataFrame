@@ -1,0 +1,18 @@
+module DataFrame
+
+/// Which of several equal rows or values is the one to keep, so that the others
+/// are its duplicates.
+///
+/// | Kept | Of 5, 7, 5, 5 stay |
+/// |---|---|
+/// | `First` | 5, 7 |
+/// | `Last` | 7, 5 |
+/// | `None` | 7 |
+@derive(Equatable, Hashable, Debug)
+public enum KeptDuplicate: Sendable {
+    First
+    Last
+
+    /// What is there more than once is not kept at all.
+    None
+}

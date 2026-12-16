@@ -7,4 +7,5 @@ enum UnaryOperation {
     Not
     IsNull
     IsNotNull
+    IsNaN
 }

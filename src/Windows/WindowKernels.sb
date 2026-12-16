@@ -248,6 +248,9 @@ fn windowed(_ function: WindowFunction, _ chunk: ColumnChunk, _ partitions: RowP
     return match function {
         case .Shift(let count)                   => shifted(chunk, partitions, by: count)
         case .Rank(let method, let isDescending) => ranked(chunk, partitions, method, isDescending)
+        case .Fill(let isForward, let limit)     => filledAlong(chunk, partitions, isForward: isForward, limit ?? .max)
+        case .Interpolate                        => interpolated(chunk, partitions)
+        case .Duplicated(let kept)               => duplicated(chunk, partitions, kept)
     }
 }
 
@@ -266,14 +269,8 @@ fn shifted(_ chunk: ColumnChunk, _ partitions: RowPartitions, by count: Int) -> 
 }
 
 fn ranked(_ chunk: ColumnChunk, _ partitions: RowPartitions, _ method: RankMethod, _ isDescending: Bool) -> ColumnChunk {
-    // Which partition each row is in, and how far each is filled.
-    var owners = Int[>..](repeating: 0, count: chunk.count)
-    for partition in 0..<partitions.starts.count - 1 {
-        for place in partitions.starts[partition]..<partitions.starts[partition + 1] {
-            owners[partitions.row(at: place)] = partition
-        }
-    }
-
+    // How far each partition is filled.
+    let owners = partitions.owners()
     var ends = partitions.starts
     var sorted = Int[>..](repeating: 0, count: chunk.count)
     for row in sortedRows((0..<chunk.count).filter { !chunk.isNull(at: $0) }, by: chunk, isDescending: isDescending) {

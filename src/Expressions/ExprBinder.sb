@@ -128,7 +128,9 @@ struct ExprBinder {
                     throw .UnsupportedOperation(expression: node.text, types: [operand.type])
                 }
 
-                return BoundExpr { node: .Windowed(function, operand), type: type, source: node, shape: .Rows }
+                let values = cast(operand, function.operand(of: operand.type))
+                let own = type == .F32 ? values.type : type
+                return cast(BoundExpr { node: .Windowed(function, values), type: own, source: node, shape: .Rows }, type)
             }
             case .Over(let inner, let keys, let order) => {
                 let own = ExprBinder(schema, isGrouped: isGrouped)
@@ -247,6 +249,8 @@ struct ExprBinder {
             }
         } else if operation == .Not {
             isKnown = operand.type == .Bool
+        } else if operation == .IsNaN {
+            isKnown = isFloat(operand.type)
         }
 
         if !isKnown {
@@ -266,6 +270,14 @@ struct ExprBinder {
                 source: node,
                 shape: left.shape.with(right.shape),
             }
+        }
+
+        if operation == .Fill {
+            guard let type = commonType(left.type, right.type) else {
+                return none
+            }
+
+            return made(cast(left, type), cast(right, type), type)
         }
 
         if operation.isLogic {

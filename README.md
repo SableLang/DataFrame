@@ -15,9 +15,9 @@ of rows of a `Serializable` struct and read back as them. Numeric columns share
 their memory with `Tensor`. Expressions are in: select, filter, columns added
 or replaced, rename and cast; and so are sorting, joins, group-by with its
 aggregates, pivot, unpivot, concat, explode, window functions, the parts, zones
-and windows of time, and text. Columns may hold Lists and Structs, one in the
-other too. The rest of the operations, and everything after them, are not there
-yet.
+and windows of time, text, and what cleans data of nulls and duplicates.
+Columns may hold Lists and Structs, one in the other too. The rest of the
+operations, and everything after them, are not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -278,6 +278,33 @@ Expressions have String's own methods, for String and Categorical columns: to
 search, take out, replace, split, trim, change case and normalize. A pattern is
 a text, a character, a `CharSet`, a `Regex` or a `Collator`'s; only a `Regex` is
 read as one. `length` says what it counts: bytes, scalars or graphemes.
+
+## Nulls and duplicates
+
+```sable
+import DataFrame
+
+let readings = try! DataFrame([
+    Series("sensor", ["a", "a", "a", "b", "b", "b"]),
+    Series("hour", [1, 2, 3, 1, 1, 2]),
+    Series("heat", [10, none, 14, none, none, 8]),
+])
+let (heat, sensor) = (col("heat"), [col("sensor")])
+let made = try! readings.unique(by: [col("sensor"), col("hour")]).select([
+    heat.interpolated().over(sensor).renamed("line"),
+    heat.filledForward().over(sensor).renamed("last"),
+    heat.filled(with: heat.mean().over(sensor)).renamed("mean"),
+])
+assert(made.columns[0].toArray(of: F64.self) == [10, 12, 14, none, 8])
+assert(made.columns[1].toArray(of: Int.self) == [10, 10, 14, none, 8])
+assert(made.columns[2].toArray(of: F64.self) == [10, 12, 14, 8, 8])
+assert(try! readings.droppingNulls(in: [heat]).rowCount == 3)
+assert(try! readings.valueCounts(of: sensor).columns[1].toArray(of: Int.self) == [3, 3])
+```
+
+NaN is a value, not a null: nothing fills or drops it unless it is made null
+first, by `when(heat.isNaN, then: Expr.null, otherwise: heat)`. Null is equal to
+null where duplicates are looked for and values counted.
 
 ## Lists and Structs
 

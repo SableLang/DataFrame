@@ -6,6 +6,9 @@ module DataFrame
 union WindowFunction {
     Shift(by: Int)
     Rank(RankMethod, isDescending: Bool)
+    Fill(isForward: Bool, limit: Int?)
+    Interpolate
+    Duplicated(KeptDuplicate)
 
     /// The call as it is written.
     var text: String {
@@ -13,6 +16,10 @@ union WindowFunction {
             return match self {
                 case .Shift(let count)                   => "shifted(by: \(count))"
                 case .Rank(let method, let isDescending) => "ranked(.\(method)\(isDescending ? ", isDescending: true" : ""))"
+                case .Fill(let isForward, let limit) =>
+                    "filled\(isForward ? "Forward" : "Backward")(\(limit == none ? "" : "limit: \(limit!)"))"
+                case .Interpolate          => "interpolated()"
+                case .Duplicated(let kept) => "isDuplicated(\(kept == .First ? "" : "keeping: .\(kept)"))"
             }
         }
     }
@@ -20,8 +27,13 @@ union WindowFunction {
     /// The type of the result for values of a type; none where there is none.
     fn result(of type: DataType) -> DataType? {
         return match self {
-            case .Shift(_)            => type
-            case .Rank(let method, _) => isNested(type) ? none : method == .Average ? .F64 : .I64
+            case .Shift(_) | .Fill(_, _) => type
+            case .Interpolate            => isInteger(type) ? .F64 : isFloat(type) || isDecimal(type) || isTime(type) ? type : none
+            case .Duplicated(_)          => .Bool
+            case .Rank(let method, _)    => isNested(type) ? none : method == .Average ? .F64 : .I64
         }
     }
+
+    /// The type its values are cast to first.
+    fn operand(of type: DataType) -> DataType => self == .Interpolate && (isInteger(type) || type == .F32) ? .F64 : type
 }

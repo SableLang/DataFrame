@@ -1,0 +1,120 @@
+module DataFrame
+
+// The loops that fill nulls in and find duplicates.
+
+/// Whether each row has the group of another, and is not the one that is kept of
+/// them.
+fn repeated(_ rowCount: Int, _ groupCount: Int, _ kept: KeptDuplicate, _ group: (Int) -> Int) -> Bool[>..] {
+    var counts = Int[>..](repeating: 0, count: groupCount)
+    var isRepeated = Bool[>..](repeating: false, count: rowCount)
+    for at in 0..<rowCount {
+        let row = kept == .Last ? rowCount - 1 - at : at
+        let own = group(row)
+        isRepeated[row] = counts[own] > 0
+        counts[own] += 1
+    }
+
+    return kept == .None ? (0..<rowCount).map { counts[group($0)] > 1 } : isRepeated
+}
+
+fn duplicated(_ chunk: ColumnChunk, _ partitions: RowPartitions, _ kept: KeptDuplicate) -> ColumnChunk {
+    var groups = byValue(chunk)
+    if partitions.rows != none {
+        let (values, owners) = (groups, partitions.owners())
+        groups = distinct(chunk.count) { owners[$0] * values.count + values.ids[$0] }
+    }
+
+    let isRepeated = repeated(chunk.count, groups.count, kept) { groups.ids[$0] }
+    return bools(packed(chunk.count) { isRepeated[$0] }, none)
+}
+
+/// The values with the nearest before or after in the partition for each null,
+/// as far as the limit.
+fn filledAlong(_ chunk: ColumnChunk, _ partitions: RowPartitions, isForward: Bool, _ limit: Int) -> ColumnChunk {
+    if chunk.validity == none {
+        return chunk
+    }
+
+    var rows = Int[>..](repeating: -1, count: chunk.count)
+    for partition in 0..<partitions.starts.count - 1 {
+        let (start, end) = (partitions.starts[partition], partitions.starts[partition + 1])
+        var last = -1
+        var passed = 0
+        for at in 0..<end - start {
+            let row = partitions.row(at: isForward ? start + at : end - 1 - at)
+            if chunk.isNull(at: row) {
+                passed += 1
+            } else {
+                last = row
+                passed = 0
+            }
+
+            rows[row] = passed <= limit ? last : -1
+        }
+    }
+
+    return picked(chunk, rows)
+}
+
+/// The values with those on the line between their neighbours for nulls: of F64,
+/// Decimals and times.
+fn interpolated(_ chunk: ColumnChunk, _ partitions: RowPartitions) -> ColumnChunk {
+    if chunk.validity == none {
+        return chunk
+    }
+
+    /// 'between' is given the values about a gap, how far into it the null is, and
+    /// how far apart they are.
+    fn filled<T: FixedWidthElement>(_ type: T.Type, _ between: (T, T, Int, Int) -> T) -> ColumnChunk {
+        var values = chunk.values(as: T.self).toArray()
+        var isKnown = (0..<chunk.count).map { !chunk.isNull(at: $0) }
+        for partition in 0..<partitions.starts.count - 1 {
+            var last = -1
+            for place in partitions.starts[partition]..<partitions.starts[partition + 1] {
+                if chunk.isNull(at: partitions.row(at: place)) {
+                    continue
+                }
+
+                if last >= 0 {
+                    let (before, after) = (values[partitions.row(at: last)], values[partitions.row(at: place)])
+                    for gap in last + 1..<place {
+                        values[partitions.row(at: gap)] = between(before, after, gap - last, place - last)
+                        isKnown[partitions.row(at: gap)] = true
+                    }
+                }
+
+                last = place
+            }
+        }
+
+        return numbers(chunk.type, values, packed(chunk.count) { isKnown[$0] })
+    }
+
+    return match chunk.type.physical {
+        case .F64 => filled(F64.self) { floatBetween($0, $1, $2, $3) }
+        case .I32 => filled(I32.self) { .truncating(integerBetween(I128($0), I128($1), $2, $3, isRounded: false)) }
+        case .I64 => filled(I64.self) { .truncating(integerBetween(I128($0), I128($1), $2, $3, isRounded: false)) }
+        default   => filled(I128.self) { integerBetween($0, $1, $2, $3, isRounded: true) }
+    }
+}
+
+fn floatBetween(_ a: F64, _ b: F64, _ step: Int, _ steps: Int) -> F64 {
+    let (before, after, all) = (F64.converting(steps - step), F64.converting(step), F64.converting(steps))
+    if a == b {
+        return a
+    }
+
+    // Integers are exact this way; what is too great for it is divided first.
+    let made = (a * before + b * after) / all
+    return made.isFinite ? made : a / all * before + b / all * after
+}
+
+/// Rounded half to even, or down. Both values are divided first, so that nothing
+/// is past an I128.
+fn integerBetween(_ a: I128, _ b: I128, _ step: Int, _ steps: Int, isRounded: Bool) -> I128 {
+    let (before, after, all) = (I128(steps - step), I128(step), I128(steps))
+    let rest = floorRemainder(a, all).0 * before + floorRemainder(b, all).0 * after
+    let made = floorQuotient(a, all).0 * before + floorQuotient(b, all).0 * after + rest / all
+    let twice = rest % all * 2
+    return isRounded && (twice > all || (twice == all && made % 2 != 0)) ? made + 1 : made
+}

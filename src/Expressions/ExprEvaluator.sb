@@ -223,6 +223,16 @@ fn unary(_ operation: UnaryOperation, _ group: ChunkGroup, _ type: DataType) thr
         return bools(packed(group.count) { operand.isNull(at: $0) == (operation == .IsNull) }, none)
     }
 
+    if operation == .IsNaN {
+        if operand.type == .F32 {
+            let values = operand.values(as: F32.self)
+            return bools(packed(group.count) { values[$0].isNaN }, operand.validity)
+        }
+
+        let values = operand.values(as: F64.self)
+        return bools(packed(group.count) { values[$0].isNaN }, operand.validity)
+    }
+
     if operation == .Not {
         return bools(packed(group.count) { !operand.bits[$0] }, operand.validity)
     }
@@ -250,6 +260,16 @@ fn unary(_ operation: UnaryOperation, _ group: ChunkGroup, _ type: DataType) thr
 fn binary(_ operation: BinaryOperation, _ group: ChunkGroup, _ type: DataType) throws(RowFailure) -> ColumnChunk {
     let own = group.chunks[0].type
     let other = group.chunks[1].type
+    if operation == .Fill {
+        let (value, step) = (group.chunks[0], group.steps[0])
+        if step == 1 && value.validity == none {
+            return value
+        }
+
+        let isThere = bools(packed(step == 1 ? group.count : 1) { !value.isNull(at: $0) }, none)
+        return chosen(ChunkGroup { chunks: [isThere, value, group.chunks[1]], steps: [step, step, group.steps[1]], row: group.row, count: group.count }, type)
+    }
+
     if operation.isLogic {
         return logic(operation, group)
     }

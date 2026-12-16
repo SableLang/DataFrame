@@ -72,9 +72,14 @@ union ExprNode {
                     case .Not       => "!\(node.operandText)"
                     case .IsNull    => "\(node.operandText).isNull"
                     case .IsNotNull => "\(node.operandText).isNotNull"
+                    case .IsNaN     => "\(node.operandText).isNaN"
                 }
                 case .Binary(let operation, let left, let right) =>
-                    operation == .FloorDivide ? "\(left.operandText).floorDivided(by: \(right.text))" : "\(left.operandText) \(operation.symbol) \(right.operandText)"
+                    operation == .FloorDivide
+                    ? "\(left.operandText).floorDivided(by: \(right.text))"
+                    : operation == .Fill
+                    ? "\(left.operandText).filled(with: \(right.text))"
+                    : "\(left.operandText) \(operation.symbol) \(right.operandText)"
                 case .Conditional(let condition, let value, let other) =>
                     "when(\(condition.text), then: \(value.text), otherwise: \(other.text))"
                 case .Cast(let node, let type, let orNull) => "\(node.operandText).cast(to: \(type)\(orNull ? ", orNull: true" : ""))"
@@ -152,7 +157,7 @@ union ExprNode {
     var operandText: String {
         get {
             return match self {
-                case .Binary(let operation, _, _) => operation == .FloorDivide ? text : "(\(text))"
+                case .Binary(let operation, _, _) => operation.isMethod ? text : "(\(text))"
                 case .Unary(let operation, _)     => operation == .Negate || operation == .Not ? "(\(text))" : text
                 default                           => text
             }

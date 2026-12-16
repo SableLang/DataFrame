@@ -1,0 +1,75 @@
+module DataFrameCleaningTests
+
+import DataFrame
+import Sable.Testing
+
+fn error(_ body: () throws(FrameError) -> Void) -> String {
+    do {
+        try body()
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+/// In two chunks, with nulls.
+fn frame() -> DataFrame {
+    let whole = try! DataFrame([
+        Series("k", ["a", none, "b", "a", none, "a"]),
+        Series("n", [1, 2, 2, 1, 2, none]),
+        Series("row", [0, 1, 2, 3, 4, 5]),
+    ])
+    return try! DataFrame.concatenated([whole.sliced(0..<3), whole.sliced(3..<6)])
+}
+
+fn rows(_ frame: DataFrame) -> Int[>..] => frame.columns[2].toArray(of: Int.self).map { $0! }
+
+@test
+fn rowsWithNullsAreDropped() throws {
+    expect(rows(try frame().droppingNulls()) == [0, 2, 3])
+    expect(rows(try frame().droppingNulls(in: [col("k")])) == [0, 2, 3, 5])
+    expect(rows(try frame().droppingNulls(in: [col("n")])) == [0, 1, 2, 3, 4])
+    expect(rows(try frame().droppingNulls(in: [])) == [0, 1, 2, 3, 4, 5])
+    // What is worked out may be null, and an aggregate's one value too.
+    expect(rows(try frame().droppingNulls(in: [col("row") % col("row")])) == [1, 2, 3, 4, 5])
+    expect(rows(try frame().droppingNulls(in: [col("n").sum()])) == [0, 1, 2, 3, 4, 5])
+    expect(rows(try frame().droppingNulls(in: [lit(1) / 0 + Expr.null])) == [])
+    expect(try frame().head(0).droppingNulls().schema == frame().schema)
+    expect(error { _ = try frame().droppingNulls(in: [col("x")]) }.hasPrefix("there is no column 'x'"))
+    expect(try DataFrame([]).droppingNulls().rowCount == 0)
+}
+
+@test
+fn oneOfEqualRowsIsKept() throws {
+    let keys = [col("k"), col("n")]
+    expect(rows(try frame().unique(by: keys)) == [0, 1, 2, 5])
+    expect(rows(try frame().unique(by: keys, keeping: .Last)) == [2, 3, 4, 5])
+    expect(rows(try frame().unique(by: keys, keeping: .None)) == [2, 5])
+    expect(rows(try frame().unique()) == [0, 1, 2, 3, 4, 5])
+    expect(try frame().select(keys).unique().rowCount == 4)
+    // By what is worked out, and as the expression says of several together.
+    expect(rows(try frame().unique(by: [col("row") % 2])) == [0, 1])
+    expect(rows(try frame().filter(!structOf(keys).isDuplicated())) == [0, 1, 2, 5])
+    // Without keys every row is equal.
+    expect(rows(try frame().unique(by: [])) == [0] && rows(try frame().unique(by: [], keeping: .None)) == [])
+    expect(try frame().head(0).unique().rowCount == 0)
+    expect(try DataFrame([]).unique().rowCount == 0)
+    expect(error { _ = try frame().unique(by: [col("x")]) }.hasPrefix("there is no column 'x'"))
+}
+
+@test
+fn valuesAreCounted() throws {
+    let counts = try frame().valueCounts(of: [col("k")])
+    expect(counts.schema.names == ["k", "count"])
+    expect(counts.columns[0].toArray(of: String.self) == ["a", none, "b"])
+    expect(counts.columns[1].toArray(of: Int.self) == [3, 2, 1])
+
+    let both = try frame().valueCounts(of: [col("k"), col("n")], named: "rows")
+    expect(both.schema.names == ["k", "n", "rows"])
+    expect(both.columns[0].toArray(of: String.self) == ["a", none, "b", "a"])
+    expect(both.columns[1].toArray(of: Int.self) == [1, 2, 2, none])
+    expect(both.columns[2].toArray(of: Int.self) == [2, 2, 1, 1])
+
+    expect(try frame().head(0).valueCounts(of: [col("k")]).rowCount == 0)
+    expect(error { _ = try frame().renamed(["k": "count"]).valueCounts(of: [col("count")]) }.contains("both named 'count'"))
+}

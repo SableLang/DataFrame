@@ -1,0 +1,73 @@
+module DataFrame
+
+// Frames without the rows that lack something or are there before.
+
+extension DataFrame {
+    /// The rows where none of the expressions is null: no column, where none are
+    /// given. NaN is no null, so its row stays. Throws as `select` does.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1, none, 3]), Series("b", [0.5, 1, none])])
+    /// assert(try! frame.droppingNulls().columns[0].toArray(of: Int.self) == [1])
+    /// assert(try! frame.droppingNulls(in: [col("a")]).columns[0].toArray(of: Int.self) == [1, 3])
+    /// ```
+    public fn droppingNulls(in expressions: Expr[:]? = none) throws(FrameError) -> DataFrame {
+        let binder = ExprBinder(schema)
+        let evaluator = ExprEvaluator(self)
+        var isKept = Bool[>..](repeating: true, count: rowCount)
+        for expression in expressions?.toArray() ?? self.everyColumn {
+            let column = try evaluator.rows(of: try binder.bind(expression.node))
+            for (at, chunk) in column.chunks.enumerated() where chunk.validity != none {
+                for index in 0..<chunk.count where chunk.isNull(at: index) {
+                    isKept[column.starts[at] + index] = false
+                }
+            }
+        }
+
+        return self.taking(ascending: (0..<rowCount).filter { isKept[$0] })
+    }
+
+    /// One row of those that are equal in every key, or in every column where no
+    /// keys are given: the first, unless 'keeping' says otherwise. The rows stay
+    /// in their order, where `unique` of Polars leaves them in any.
+    ///
+    /// Values are equal as `grouped` has them: null is one as any other, every
+    /// NaN is the same, and 0 is -0. Throws as `grouped` does.
+    ///
+    /// ```sable
+    /// let visits = try! DataFrame([Series("name", ["ann", "bob", "ann"]), Series("day", [1, 1, 2])])
+    /// assert(try! visits.unique().rowCount == 3)
+    /// assert(try! visits.unique(by: [col("name")]).columns[1].toArray(of: Int.self) == [1, 1])
+    /// assert(try! visits.unique(by: [col("name")], keeping: .Last).columns[1].toArray(of: Int.self) == [1, 2])
+    /// assert(try! visits.unique(by: [col("name")], keeping: .None).columns[0].toArray(of: String.self) == ["bob"])
+    /// ```
+    public fn unique(by keys: Expr[:]? = none, keeping kept: KeptDuplicate = .First) throws(FrameError) -> DataFrame {
+        let groups = try self.grouped(by: keys?.toArray() ?? self.everyColumn).groups
+        let isRepeated = repeated(rowCount, groups.count, kept) { groups.group(of: $0) }
+        return self.taking(ascending: (0..<rowCount).filter { !isRepeated[$0] })
+    }
+
+    /// A row for each value that the key has, or each that several have together,
+    /// with how many rows have it: the most frequent first, and those as frequent
+    /// in the order they first came in.
+    ///
+    /// A null is counted as a value, where pandas leaves it out: `droppingNulls`
+    /// first does that. 'named' is the name of the counts, for where a key is
+    /// called `count`. Throws as `grouped` does.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", ["x", "y", none, "y"])])
+    /// let counts = try! frame.valueCounts(of: [col("a")])
+    /// assert(counts.columns[0].toArray(of: String.self) == ["y", "x", none])
+    /// assert(counts.columns[1].toArray(of: Int.self) == [2, 1, 1])
+    ///
+    /// let shares = try! counts.select([col("a"), col("count") / col("count").sum()])
+    /// assert(shares.columns[1].toArray(of: F64.self) == [0.5, 0.25, 0.25])
+    /// ```
+    public fn valueCounts(of keys: Expr[:], named name: String = "count") throws(FrameError) -> DataFrame {
+        let counts = try self.grouped(by: keys).aggregated([Expr.rowCount.renamed(name)])
+        return try counts.sorted(by: [col(name).descending()])
+    }
+
+    private var everyColumn: Expr[>..] => schema.names.map { col($0) }
+}

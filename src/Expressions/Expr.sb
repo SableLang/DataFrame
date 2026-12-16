@@ -17,7 +17,7 @@ module DataFrame
 /// assert(dear.columns[1].toArray(of: F64.self) == [24, none])
 /// ```
 ///
-/// A null in is a null out, but for `isNull`, `&`, `|` and `when`, which say
+/// A null in is a null out, but for `isNull`, `&`, `|`, `when` and `filled`, which say
 /// otherwise.
 ///
 /// Two columns of unlike types are both made the type that holds either:
@@ -61,6 +61,17 @@ public struct Expr {
 
     /// Whether the value is not null; never null itself.
     public var isNotNull: Expr => Expr(.Unary(.IsNotNull, node))
+
+    /// Whether a float is NaN, which is a value and no null; null for a null.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [1.5, F64.nan, none])])
+    /// let a = col("a")
+    /// assert(try! frame.select([a.isNaN]).columns[0].toArray(of: Bool.self) == [false, true, none])
+    /// let known = when(a.isNaN, then: Expr.null, otherwise: a)
+    /// assert(try! frame.select([known]).columns[0].toArray(of: F64.self) == [1.5, none, none])
+    /// ```
+    public var isNaN: Expr => Expr(.Unary(.IsNaN, node))
 
     /// The quotient rounded down: -7 by 2 is -4. Of integers it is an integer,
     /// null by zero; of two Durations an I64; of a Duration and an integer a
