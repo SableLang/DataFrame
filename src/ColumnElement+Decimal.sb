@@ -1,0 +1,51 @@
+module DataFrame
+
+// Decimal as a column's element: Arrow's Decimal128 is the coefficient at the
+// column's scale. Sable's Decimal has 96 bits and a scale of up to 28, so a
+// column another program wrote may hold what it cannot: reading such a value
+// traps, and `values(as: I128.self)` has the coefficients.
+
+import Sable.Math
+
+extension Decimal: ColumnElement {
+    public alias Failure = ColumnError
+
+    /// 38 digits, 18 of them after the point, as Spark takes a decimal of no
+    /// stated type to be.
+    public static var defaultType: DataType => .Decimal(precision: 38, scale: 18)
+
+    public static fn isStored(in type: DataType) -> Bool {
+        return match type {
+            case .Decimal(_, _) => true
+            default             => false
+        }
+    }
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> Decimal {
+        if case .Decimal(_, let scale) = chunk.type {
+            return Decimal(chunk.data.readI128(at: index * 16, endian: .Little), scale: scale)
+        }
+
+        preconditionFailure("a Decimal of a column of \(chunk.type)")
+    }
+
+    public fn store(in builder: inout ColumnBuilder) throws(ColumnError) {
+        guard case .Decimal(let precision, let places) = builder.type else {
+            preconditionFailure("a Decimal in a column of \(builder.type)")
+        }
+
+        // Zeros after the last digit are no part of the value.
+        let value = self.scale > places ? self.normalized() : self
+        if value.scale > places {
+            throw .Inexact(value: "\(self)", type: builder.type)
+        }
+
+        let ten: I128 = 10
+        let limit = ten.pow(precision)
+        guard let scaled = value.coefficient.checkedMul(ten.pow(places - value.scale)), scaled < limit && scaled > -limit else {
+            throw .OutOfRange(value: "\(self)", type: builder.type)
+        }
+
+        builder.data.writeI128(scaled)
+    }
+}

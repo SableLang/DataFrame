@@ -1,0 +1,67 @@
+module BitmapBuilderTests
+
+import DataFrame
+import Sable.Testing
+
+@test
+fn finishingEmptiesIt() {
+    var builder = BitmapBuilder()
+    builder.append(true)
+    expect(builder.finish().count == 1)
+    expect(builder.count == 0 && builder.finish().bytes.isEmpty)
+}
+
+@test
+fn bitsPastTheEndAreZero() {
+    var builder = BitmapBuilder()
+    builder.append(repeating: true, count: 3)
+    expect(builder.finish().bytes == [0b111])
+    builder.append(contentsOf: Bitmap(bytes: [0xFF], count: 3))
+    expect(builder.finish().bytes == [0b111])
+}
+
+@test
+fn anyMixOfAppendsIsTheBitsInOrder() {
+    forAll(Gen<Int>.number(in: 0...1_000_000)) { (seed: Int) in
+        var random = SeededRandomNumberGenerator(seed: U64(seed))
+        var model: Bool[>..] = []
+        var builder = BitmapBuilder()
+        for _ in 0..<12 {
+            let bit = Bool.random(using: &random)
+            let count = Int.random(in: 0...20, using: &random)
+            match Int.random(in: 0...2, using: &random) {
+                case 0 => {
+                    builder.append(bit)
+                    model.append(bit)
+                }
+                case 1 => {
+                    builder.append(repeating: bit, count: count)
+                    model.append(repeating: bit, count: count)
+                }
+                default => {
+                    let bytes: U8[>..] = [U8.random(in: 0...255, using: &random), U8.random(in: 0...255, using: &random), 0xA5]
+                    let from = Int.random(in: 0...4, using: &random)
+                    let added = Bitmap(bytes: bytes, count: 24).sliced(from..<(from + count))
+                    builder.append(contentsOf: added)
+                    for at in 0..<added.count {
+                        model.append(added[at])
+                    }
+                }
+            }
+        }
+
+        expect(builder.count == model.count)
+        let bits = builder.finish()
+        for at in 0..<model.count {
+            expect(bits[at] == model[at])
+        }
+    }
+}
+
+@test
+fn aNegativeCountTraps() {
+    expectPanic("adding -1 bits") {
+        var builder = BitmapBuilder()
+        builder.append(repeating: true, count: -1)
+    }
+}

@@ -1,0 +1,45 @@
+module DataFrame
+
+/// How a column's values lie in memory, whatever they mean: a Date column is
+/// I32 values, a Datetime one I64 values. It says which buffers a chunk has
+/// (`ColumnChunk.buffers`), so code over the values is written once for each
+/// of these rather than for each DataType.
+///
+/// ```sable
+/// assert(DataType.Date.physical == .I32)
+/// assert(PhysicalType.I128.byteWidth == 16 && PhysicalType.Binary.byteWidth == none)
+/// ```
+@derive(Equatable, Hashable, Debug)
+public enum PhysicalType {
+    I8
+    I16
+    I32
+    I64
+    I128
+    U8
+    U16
+    U32
+    U64
+    F32
+    F64
+
+    /// A bit a value, least significant first.
+    Bool
+
+    /// Runs of bytes, one after another, and the 64-bit offsets they start at.
+    Binary
+
+    /// How many bytes a value takes; none where values are bits or runs.
+    public var byteWidth: Int? {
+        get {
+            return match self {
+                case .I8 | .U8          => 1
+                case .I16 | .U16        => 2
+                case .I32 | .U32 | .F32 => 4
+                case .I64 | .U64 | .F64 => 8
+                case .I128              => 16
+                case .Bool | .Binary    => none
+            }
+        }
+    }
+}

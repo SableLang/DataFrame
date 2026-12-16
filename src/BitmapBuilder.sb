@@ -1,0 +1,86 @@
+module DataFrame
+
+/// Bits added one after another, to make a Bitmap of.
+///
+/// ```sable
+/// var builder = BitmapBuilder()
+/// builder.append(true)
+/// builder.append(repeating: false, count: 3)
+/// let bits = builder.finish()
+/// assert(bits.count == 4 && bits.setCount == 1 && bits[0])
+/// ```
+public struct BitmapBuilder {
+    // The bits past 'count' in the last byte are always zero.
+    var bytes: U8[>..] = []
+
+    /// How many bits have been added.
+    public private(set) var count: Int = 0
+
+    /// No bits yet.
+    public init() { }
+
+    /// Adds a bit.
+    public mutating fn append(_ bit: Bool) {
+        if count % 8 == 0 {
+            bytes.append(bit ? 1 : 0)
+        } else if bit {
+            bytes[count >> 3] |= 1 << (count & 7)
+        }
+
+        count += 1
+    }
+
+    /// Adds the bit so many times.
+    public mutating fn append(repeating bit: Bool, count added: Int) {
+        precondition(added >= 0, "adding \(added) bits")
+        let byte: U8 = bit ? 0xFF : 0
+        if count % 8 != 0 {
+            bytes[count >> 3] |= byte << U8(count & 7)
+        }
+
+        count += added
+        let needed = (count + 7) / 8
+        if needed > bytes.count {
+            bytes.append(repeating: byte, count: needed - bytes.count)
+        }
+
+        self.clearPastEnd()
+    }
+
+    /// Adds the bits of another run.
+    public mutating fn append(contentsOf bits: Bitmap) {
+        if bits.count == 0 {
+            return
+        }
+
+        let used = count & 7
+        let added = bits.bytes
+        if used == 0 {
+            bytes.append(contentsOf: added)
+        } else {
+            for byte in added {
+                bytes[bytes.count - 1] |= byte << U8(used)
+                bytes.append(byte >> U8(8 - used))
+            }
+        }
+
+        count += bits.count
+        bytes.removeLast(bytes.count - (count + 7) / 8)
+        self.clearPastEnd()
+    }
+
+    /// The bits added, taken out: the builder is empty after.
+    public mutating fn finish() -> Bitmap {
+        let made = Bitmap(bytes: bytes, count: count)
+        bytes = []
+        count = 0
+        return made
+    }
+
+    mutating fn clearPastEnd() {
+        let used = count & 7
+        if used != 0 {
+            bytes[bytes.count - 1] &= (1 << used) - 1
+        }
+    }
+}

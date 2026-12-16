@@ -1,0 +1,136 @@
+module ColumnElementTests
+
+import DataFrame
+import Sable.Math
+import Sable.Testing
+import Sable.Time
+
+// Each type built, read and sliced, with nulls and without.
+
+fn roundTrips<T: ColumnElement & Equatable>(_ a: T, _ b: T, as type: DataType? = none) throws {
+    let expected = type ?? T.defaultType
+    let full = try Column([a, b, a], type: type)
+    expect(full.type == expected && full.count == 3 && full.nullCount == 0)
+    expect(full.chunks[0].validity == none)
+    expect(full.toArray(of: T.self) == [a, b, a])
+    expect(full.sliced(1..<3).toArray(of: T.self) == [b, a])
+
+    let values: T?[>..] = [none, a, none, b]
+    let holed = try Column(values, type: type)
+    expect(holed.type == expected && holed.count == 4 && holed.nullCount == 2)
+    expect(holed.toArray(of: T.self) == values)
+    expect(holed.isNull(at: 0) && !holed.isNull(at: 3))
+    let slice = holed.sliced(1..<4)
+    expect(slice.nullCount == 1 && slice.toArray(of: T.self) == [a, none, b])
+    expect(try slice.appending(full).rechunked().toArray(of: T.self) == [a, none, b, a, b, a])
+
+    let empty = try Column([] as T?[>..], type: type)
+    expect(empty.type == expected && empty.count == 0 && empty.toArray(of: T.self).isEmpty)
+    var unused = ColumnBuilder(expected)
+    expect(unused.finish().buffers.count == full.chunks[0].buffers.count)
+}
+
+@test
+fn integers() throws {
+    try roundTrips(I8.min, I8.max)
+    try roundTrips(I16.min, I16.max)
+    try roundTrips(I32.min, I32.max)
+    try roundTrips(I64.min, I64.max)
+    try roundTrips(Int.min, Int.max)
+    try roundTrips(U8.min, U8.max)
+    try roundTrips(U16.min, U16.max)
+    try roundTrips(U32.min, U32.max)
+    try roundTrips(U64.min, U64.max)
+}
+
+@test
+fn floats() throws {
+    try roundTrips(F32(-1.5), F32.infinity)
+    try roundTrips(F64(0.1), -F64.infinity)
+    expect(Column([F64.nan]).value(at: 0, as: F64.self)!.isNaN)
+}
+
+@test
+fn booleans() throws {
+    try roundTrips(true, false)
+}
+
+@test
+fn text() throws {
+    try roundTrips("", "žluťoučký 🐎")
+    try roundTrips("", "žluťoučký 🐎", as: .Categorical)
+}
+
+@test
+fn binary() throws {
+    let a: U8[:] = [0xFF, 0x00]
+    let b: U8[:] = []
+    try roundTrips(a, b)
+}
+
+@test
+fn decimals() throws {
+    try roundTrips(Decimal(-125, scale: 2), Decimal(3))
+    try roundTrips(Decimal(-99, scale: 2), Decimal(99, scale: 2), as: .Decimal(precision: 2, scale: 2))
+}
+
+@test
+fn dates() throws {
+    try roundTrips(Date.of(year: 1969, month: 12, day: 31)!, Date.of(year: 9999, month: 12, day: 31)!)
+}
+
+@test
+fn momentsInEveryUnit() throws {
+    let before = UtcDateTime.of(year: 1969, month: 12, day: 31, hour: 23, minute: 59, second: 59)!
+    let after = UtcDateTime.of(year: 2026, month: 12, day: 16, hour: 15, minute: 4, second: 5)!
+    for unit in [TimeUnit.Second, .Millisecond, .Microsecond, .Nanosecond] {
+        try roundTrips(before, after, as: .Datetime(unit: unit, zone: "Europe/Prague"))
+        try roundTrips(before.local, after.local, as: .Datetime(unit: unit, zone: none))
+        try roundTrips(Duration.seconds(-1), Duration.hours(3), as: .Duration(unit: unit))
+    }
+
+    let fine = UtcDateTime.of(year: 1969, month: 12, day: 31, hour: 23, minute: 59, second: 59, nanosecond: 999_999_999)!
+    try roundTrips(fine, after)
+    expect(try Column([fine]).chunks[0].values(as: I64.self) == [-1])
+}
+
+@test
+fn aTypeIsStoredOnlyInItsOwn() {
+    expect(!Int.isStored(in: .I32) && !Int.isStored(in: .Date))
+    expect(!Decimal.isStored(in: .F64) && !Duration.isStored(in: .Date))
+    expect(UtcDateTime.isStored(in: .Datetime(unit: .Second, zone: "UTC")) && !UtcDateTime.isStored(in: .Datetime(unit: .Second, zone: none)))
+    expect(LocalDateTime.isStored(in: .Datetime(unit: .Second, zone: none)) && !LocalDateTime.isStored(in: .Datetime(unit: .Second, zone: "UTC")))
+    expect(!UtcDateTime.isStored(in: .I64) && !LocalDateTime.isStored(in: .I64))
+}
+
+// ---- What does not fit ----
+
+@test
+fn aDecimalOfTooManyDigitsIsRefused() throws {
+    let type = DataType.Decimal(precision: 3, scale: 1)
+    expect(try Column([Decimal(999, scale: 1)], type: type).chunks[0].values(as: I128.self) == [999])
+    expectThrows(ColumnError.OutOfRange(value: "100", type: type)) { _ = try Column([Decimal(100)], type: type) }
+    expectThrows(ColumnError.OutOfRange(value: "-100", type: type)) { _ = try Column([Decimal(-100)], type: type) }
+    expectThrows(ColumnError.Inexact(value: "1.25", type: type)) { _ = try Column([Decimal(125, scale: 2)], type: type) }
+    // The zeros of 1.500 are no digits of the value.
+    expect(try Column([Decimal(1500, scale: 3)], type: type).value(at: 0, as: Decimal.self) == Decimal(15, scale: 1))
+    expectThrows(ColumnError.self) { _ = try Column([Decimal.max], type: .Decimal(precision: 38, scale: 38)) }
+}
+
+@test
+fn aTimeFinerThanTheUnitIsRefused() {
+    let moment = UtcDateTime.of(year: 2026, month: 1, day: 1, hour: 0, minute: 0, second: 0, nanosecond: 1)!
+    let type = DataType.Datetime(unit: .Microsecond, zone: "UTC")
+    expectThrows(ColumnError.Inexact(value: "\(moment)", type: type)) { _ = try Column([moment], type: type) }
+    let length = Duration.nanoseconds(1)
+    expectThrows(ColumnError.Inexact(value: "\(length)", type: .Duration(unit: .Second))) { _ = try Column([length], type: .Duration(unit: .Second)) }
+}
+
+@test
+fn aTimeItsIntegersCannotCountToIsRefused() throws {
+    let far = UtcDateTime.of(year: 2300, month: 1, day: 1, hour: 0, minute: 0, second: 0)!
+    expectThrows(ColumnError.OutOfRange(value: "\(far)", type: UtcDateTime.defaultType)) { _ = try Column([far]) }
+    expect(try Column([far], type: .Datetime(unit: .Microsecond, zone: "UTC")).value(at: 0, as: UtcDateTime.self) == far)
+    let date = Date.fromDaysSinceEpoch(Int(I32.max) + 1)
+    expectThrows(ColumnError.OutOfRange(value: "\(date)", type: .Date)) { _ = try Column([date]) }
+}

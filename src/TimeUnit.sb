@@ -1,0 +1,30 @@
+module DataFrame
+
+/// What a Datetime or Duration column counts in: Arrow's TimeUnit.
+///
+/// ```sable
+/// assert(TimeUnit.Millisecond.perSecond == 1000)
+/// assert(TimeUnit.Microsecond.nanoseconds == 1000)
+/// ```
+@derive(Equatable, Hashable, Debug)
+public enum TimeUnit {
+    Second
+    Millisecond
+    Microsecond
+    Nanosecond
+
+    /// How many of the unit a second has.
+    public var perSecond: Int {
+        get {
+            return match self {
+                case .Second      => 1
+                case .Millisecond => 1000
+                case .Microsecond => 1000000
+                case .Nanosecond  => 1000000000
+            }
+        }
+    }
+
+    /// How many nanoseconds the unit is.
+    public var nanoseconds: Int => 1000000000 / perSecond
+}

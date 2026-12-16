@@ -1,0 +1,38 @@
+module DataFrame
+
+/// Why values could not be made a column.
+///
+/// ```sable
+/// import Sable.Math
+///
+/// do {
+///     _ = try Column([Decimal(1234)], type: .Decimal(precision: 3, scale: 0))
+/// } catch {
+///     assert(error == .OutOfRange(value: "1234", type: .Decimal(precision: 3, scale: 0)))
+/// }
+/// ```
+@derive(Equatable, Debug)
+public union ColumnError: Error {
+    /// The value is past what the type holds.
+    OutOfRange(value: String, type: DataType)
+
+    /// The type would keep only part of the value: a Decimal of more places
+    /// than its scale, a time finer than its unit. Round it first.
+    Inexact(value: String, type: DataType)
+
+    /// Chunks of one type were given to a column of another.
+    TypeMismatch(expected: DataType, found: DataType)
+
+    /// Buffers that are not a chunk of the type, and what is wrong with them.
+    InvalidBuffers(reason: String)
+
+    /// What went wrong, for a person.
+    public fn description() -> String {
+        return match self {
+            case .OutOfRange(let value, let type)       => "\(value) is out of range for \(type)"
+            case .Inexact(let value, let type)          => "\(value) has more digits than \(type) keeps"
+            case .TypeMismatch(let expected, let found) => "a chunk of \(found) in a column of \(expected)"
+            case .InvalidBuffers(let reason)            => "invalid buffers: \(reason)"
+        }
+    }
+}

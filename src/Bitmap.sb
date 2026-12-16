@@ -1,0 +1,102 @@
+module DataFrame
+
+/// A run of bits, eight to a byte and the least significant first, as Arrow
+/// lays out validity (a set bit is a value, an unset one a null) and Bool
+/// values. A slice of it shares its bytes.
+///
+/// ```sable
+/// let bits = Bitmap(bytes: [0b0001_1101], count: 5)
+/// assert(bits[0] && !bits[1] && bits.setCount == 4)
+/// assert(bits.sliced(1..<3).setCount == 1)
+/// ```
+public struct Bitmap {
+    let storage: U8[:]
+
+    /// Where in the first byte the bits start: 0 to 7.
+    let offset: Int
+
+    /// How many bits there are.
+    public let count: Int
+
+    /// The first 'count' bits of the bytes; traps where they have fewer.
+    public init(bytes: U8[:], count: Int) {
+        precondition(count >= 0 && count <= bytes.count * 8, "\(count) bits of \(bytes.count) bytes")
+        self.init(bytes, from: 0, count: count)
+    }
+
+    init(_ bytes: U8[:], from start: Int, count: Int) {
+        storage = bytes[(start / 8)..<((start + count + 7) / 8)]
+        offset = start % 8
+        self.count = count
+    }
+
+    /// Whether the bit is set.
+    public subscript(index: Int) -> Bool {
+        get {
+            precondition(index >= 0 && index < count, "bit \(index) of \(count)")
+            let bit = offset + index
+            return ((storage[bit >> 3] >> U8(bit & 7)) & 1) == 1
+        }
+    }
+
+    /// How many bits are set, counted each time it is asked.
+    public var setCount: Int {
+        get {
+            if count == 0 {
+                return 0
+            }
+
+            // Whole words, then what is left by the byte; then what the first
+            // and last byte hold outside the run is taken off.
+            var total = 0
+            var at = 0
+            while at + 8 <= storage.count {
+                total += storage.readU64(at: at, endian: .Little).popCount
+                at += 8
+            }
+
+            while at < storage.count {
+                total += storage[at].popCount
+                at += 1
+            }
+
+            let before = storage[0] & ((1 << offset) - 1)
+            let used = (offset + count) % 8
+            let after = used == 0 ? 0 : storage[storage.count - 1] >> used
+            return total - before.popCount - after.popCount
+        }
+    }
+
+    /// The bits of the range, sharing the bytes.
+    public fn sliced(_ range: Range<Int>) -> Bitmap {
+        precondition(range.lowerBound >= 0 && range.upperBound <= count, "bits \(range.lowerBound) to \(range.upperBound) of \(count)")
+        return Bitmap(storage, from: offset + range.lowerBound, count: range.upperBound - range.lowerBound)
+    }
+
+    /// The bits from the first bit of a byte on, as an Arrow buffer starts:
+    /// its own bytes, or a copy where a slice starts within a byte. What
+    /// follows the last bit in its byte is not said to be zero.
+    ///
+    /// ```sable
+    /// let bits = Bitmap(bytes: [0b0001_1101], count: 5)
+    /// assert(bits.sliced(2..<5).bytes[0] == 0b111)
+    /// ```
+    public var bytes: U8[:] {
+        get {
+            if offset == 0 {
+                return storage
+            }
+
+            let needed = (count + 7) / 8
+            var packed: U8[>..] = []
+            packed.reserveCapacity(needed)
+            for at in 0..<needed {
+                let low = storage[at] >> U8(offset)
+                let high = at + 1 < storage.count ? storage[at + 1] << U8(8 - offset) : 0
+                packed.append(low | high)
+            }
+
+            return packed
+        }
+    }
+}

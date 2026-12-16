@@ -1,0 +1,231 @@
+module DataFrame
+
+import Sable.Text
+
+/// One contiguous array of a column, in Apache Arrow's memory layout: the
+/// values, each or none of them null. A slice of it shares its buffers, and
+/// `buffers` are what Arrow IPC writes, as they are.
+///
+/// ```sable
+/// let chunk = Column([1, none, 2, 4, 8]).chunks[0]
+/// assert(chunk.count == 5 && chunk.nullCount == 1)
+/// assert(chunk.value(at: 2, as: Int.self) == 2 && chunk.isNull(at: 1))
+/// assert(chunk.validity!.bytes[0] == 0b0001_1101)
+/// ```
+public struct ColumnChunk {
+    /// What its values are.
+    public let type: DataType
+
+    /// How many values it has, the nulls among them.
+    public let count: Int
+
+    /// A bit a value, set where there is one and unset for a null; none
+    /// where no value is null.
+    public let validity: Bitmap?
+
+    // The values, or the bytes the offsets are into. Empty for a Bool chunk.
+    let data: U8[:]
+
+    // A Bool chunk's values. Empty for any other.
+    let bits: Bitmap
+
+    // Where each run of a String or Binary chunk starts in the data, and
+    // where the last ends: count + 1 of them. Empty for any other.
+    let offsets: I64[:]
+
+    // A Categorical chunk's categories, the only element. Empty for any
+    // other. A slice, as a struct cannot hold itself.
+    let dictionary: ColumnChunk[:]
+
+    /// A chunk of buffers another program wrote or a file holds, sharing
+    /// them. They are Arrow's for the type, without the validity: the values;
+    /// for String and Binary the offsets, then the bytes; for Categorical the
+    /// codes, with the categories in 'categories', a String chunk without
+    /// nulls. They may be longer than the values need, as padded ones are.
+    ///
+    /// Everything a later read relies on is checked, so the buffers may be
+    /// anyone's: lengths, offsets, UTF-8 and codes. A buffer that is not
+    /// aligned for its values is copied.
+    ///
+    /// ```sable
+    /// let offsets: I64[>..] = [0, 3, 7]
+    /// let text: U8[>..] = [0x6A, 0x6F, 0x65, 0x6D, 0x61, 0x72, 0x6B]
+    /// let names = try! ColumnChunk(type: .String, count: 2, validity: none, buffers: [offsets.bytes, text])
+    /// assert(names.value(at: 1, as: String.self) == "mark")
+    /// ```
+    public init(type: DataType, count: Int, validity: Bitmap?, buffers: U8[:][:], categories: ColumnChunk? = none) throws(ColumnError) {
+        try check(type.isValid, "there is no type \(type)")
+        try check(count >= 0, "a count of \(count)")
+        if let validity {
+            try check(validity.count == count, "validity of \(validity.count) values for \(count)")
+        }
+
+        let physical = type.physical
+        let expected = physical == .Binary ? 2 : 1
+        try check(buffers.count == expected, "\(buffers.count) buffers for \(type), which has \(expected)")
+        try check((categories != none) == (type == .Categorical), "categories are a Categorical's, and it must have them")
+
+        var data: U8[:] = []
+        var bits = Bitmap(bytes: [], count: 0)
+        var offsets: I64[:] = []
+        var dictionary: ColumnChunk[:] = []
+        if let width = physical.byteWidth {
+            try check(buffers[0].count / width >= count, "\(buffers[0].count) bytes for \(count) values of \(type)")
+            data = aligned(buffers[0][0..<(count * width)], to: width)
+        } else if physical == .Bool {
+            try check(buffers[0].count >= count / 8 + (count % 8 == 0 ? 0 : 1), "\(buffers[0].count) bytes for \(count) bits")
+            bits = Bitmap(bytes: buffers[0], count: count)
+        } else {
+            try check(buffers[0].count / 8 > count, "\(buffers[0].count) bytes for the offsets of \(count) values")
+            data = buffers[1]
+            offsets = aligned(buffers[0][0..<((count + 1) * 8)], to: 8).reinterpreted(as: I64.self)
+            try check(offsets[0] >= 0 && offsets[count] <= I64(data.count), "offsets \(offsets[0]) to \(offsets[count]) of \(data.count) bytes")
+            for at in 0..<count {
+                try check(offsets[at] <= offsets[at + 1], "offset \(at + 1) is before offset \(at)")
+            }
+
+            if type == .String {
+                let start = Int(offsets[0])
+                let end = Int(offsets[count])
+                try check(Utf8.error(in: data[start..<end]) == none, "text that is not UTF-8")
+                for offset in offsets {
+                    // Well-formed as a whole, so a run is too if it starts
+                    // where a character does.
+                    let at = Int(offset)
+                    try check(at == end || (data[at] & 0xC0) != 0x80, "offset \(offset) is within a character")
+                }
+            }
+        }
+
+        if let categories {
+            try check(categories.type == .String && categories.nullCount == 0, "categories must be a String chunk without nulls")
+            dictionary = [categories]
+            let codes = data.reinterpreted(as: I32.self)
+            for at in 0..<count {
+                let isCode = codes[at] >= 0 && Int(codes[at]) < categories.count
+                try check(isCode || validity?[at] == false, "code \(codes[at]) of \(categories.count) categories")
+            }
+        }
+
+        self.init(type: type, count: count, validity: validity, data: data, bits: bits, offsets: offsets, dictionary: dictionary)
+    }
+
+    init(type: DataType, count: Int, validity: Bitmap?, data: U8[:], bits: Bitmap, offsets: I64[:], dictionary: ColumnChunk[:]) {
+        self.type = type
+        self.count = count
+        self.validity = validity
+        self.data = data
+        self.bits = bits
+        self.offsets = offsets
+        self.dictionary = dictionary
+    }
+
+    /// How many values are null, counted each time it is asked.
+    public var nullCount: Int {
+        get {
+            if let validity {
+                return count - validity.setCount
+            }
+
+            return 0
+        }
+    }
+
+    /// Whether the value at the index is null.
+    public fn isNull(at index: Int) -> Bool {
+        precondition(index >= 0 && index < count, "value \(index) of \(count)")
+        if let validity {
+            return !validity[index]
+        }
+
+        return false
+    }
+
+    /// The value at the index, none for a null. Traps for an index past the
+    /// values, and where the chunk's type is not read as a T
+    /// (`T.isStored(in:)`).
+    public fn value<T: ColumnElement>(at index: Int, as type: T.Type) -> T? {
+        precondition(T.isStored(in: self.type), "a column of \(self.type) is not read as \(T.self)")
+        return self.isNull(at: index) ? none : T.load(from: self, at: index)
+    }
+
+    /// The numbers as they lie, with nothing copied: the values, a Date's
+    /// days, a Datetime's or Duration's count of its unit, a Decimal's
+    /// coefficients, a Categorical's codes. What a null's place holds means
+    /// nothing. Traps where the layout is not T's.
+    ///
+    /// ```sable
+    /// import Sable.Time
+    ///
+    /// let chunk = try! Column([Duration.seconds(2)], type: .Duration(unit: .Millisecond)).chunks[0]
+    /// assert(chunk.values(as: I64.self) == [2000])
+    /// ```
+    public fn values<T: FixedWidthElement>(as type: T.Type) -> T[:] {
+        precondition(T.physicalType == self.type.physical, "a column of \(self.type) is not laid out as \(T.self)")
+        return data.reinterpreted(as: T.self)
+    }
+
+    /// A Categorical chunk's categories, a String chunk that its codes are
+    /// places in; none for any other type.
+    public var categories: ColumnChunk? => dictionary.isEmpty ? none : dictionary[0]
+
+    /// Its buffers as Arrow orders them, for Arrow IPC or another library:
+    /// the validity, none where nothing is null; then the values, or the
+    /// offsets and the bytes they are into. Nothing is copied but the bits
+    /// of a slice that starts within a byte. A slice's offsets start where
+    /// the slice does, which the format allows.
+    ///
+    /// ```sable
+    /// let buffers = Column(["joe", none, "mark"]).chunks[0].buffers
+    /// assert(buffers.count == 3 && buffers[0]![0] == 0b101)
+    /// assert(buffers[1]!.reinterpreted(as: I64.self) == [0, 3, 3, 7])
+    /// ```
+    public var buffers: U8[:]?[>..] {
+        get {
+            let first = validity?.bytes
+            return match type.physical {
+                case .Bool   => [first, bits.bytes]
+                case .Binary => [first, offsets.bytes, data]
+                default      => [first, data]
+            }
+        }
+    }
+
+    /// The values of the range, sharing the buffers.
+    public fn sliced(_ range: Range<Int>) -> ColumnChunk {
+        let start = range.lowerBound
+        let end = range.upperBound
+        precondition(start >= 0 && end <= count, "values \(start) to \(end) of \(count)")
+        let width = type.physical.byteWidth
+        return ColumnChunk(
+            type: type,
+            count: end - start,
+            validity: validity?.sliced(range),
+            data: width == none ? data : data[(start * width!)..<(end * width!)],
+            bits: type == .Bool ? bits.sliced(range) : bits,
+            offsets: offsets.isEmpty ? offsets : offsets[start...end],
+            dictionary: dictionary
+        )
+    }
+}
+
+/// The bytes, or a copy of them where they do not start at a multiple of the
+/// width, for `reinterpreted(as:)`.
+fn aligned(_ bytes: U8[:], to width: Int) -> U8[:] {
+    let isAligned = unsafe {
+        bytes.withPointer { $0.address % width == 0 }
+    }
+
+    return isAligned ? bytes : bytes.toArray()
+}
+
+/// Throws unless what a chunk's buffers must be holds. The reason is written
+/// only then: some of these are asked for every value.
+///
+/// For the initialiser alone, and at file level only until a local function can
+/// take an '@autoclosure' (Rikarin/Sable#1077, to undo in #30).
+private fn check(_ holds: Bool, _ reason: @autoclosure () -> String) throws(ColumnError) {
+    if !holds {
+        throw .InvalidBuffers(reason: reason())
+    }
+}

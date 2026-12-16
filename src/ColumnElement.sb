@@ -1,0 +1,28 @@
+module DataFrame
+
+/// A type a column's values are read and written as: the integers and floats,
+/// Bool, String, `U8[:]` for Binary, Sable.Math's Decimal, and Sable.Time's
+/// Date, LocalDateTime (a Datetime without a zone), UtcDateTime (one with a
+/// zone) and Duration.
+///
+/// ```sable
+/// assert(String.isStored(in: .Categorical) && !String.isStored(in: .Binary))
+/// assert(Int.defaultType == .I64)
+/// ```
+public protocol ColumnElement {
+    /// What storing a value throws: Never for a type whose every value fits,
+    /// so that adding one needs no `try`.
+    associatedtype Failure: Error
+
+    /// The type of a column made of these with none asked for.
+    static var defaultType: DataType { get }
+
+    /// Whether a column of the type is read and written as these.
+    static fn isStored(in type: DataType) -> Bool
+
+    /// The value at an index of a chunk of such a type, which is not null.
+    static fn load(from chunk: ColumnChunk, at index: Int) -> Self
+
+    /// Adds the value to a builder of such a type.
+    fn store(in builder: inout ColumnBuilder) throws(Failure)
+}

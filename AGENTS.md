@@ -15,11 +15,13 @@ is what to hold to while changing things.
   `Decimal`, `parallel`, the CSV and JSON readers, the Parquet page codecs,
   zip and XML, Regex and Collator, and Sable.Time are used, not copied (#1
   has the list).
+- **A bug found in Sable is reported there,** in Rikarin/Sable, once it is
+  reduced to a small program and no issue has it already.
 - **A gap in Sable is fixed in Sable.** Where the fix is too big for the
   change at hand, a workaround may stay only with an issue here that shows
   the gap, links the Sable issue, and names every place the workaround is
   used (file, line, what to undo), so it can be taken out when the gap
-  closes.
+  closes. Label it `blocked: sable`.
 - **Polars and pandas are the reference for results** (#28), and Polars for
   time and memory (#29). Where the two disagree, or this package differs on
   purpose, the choice is documented.
@@ -80,6 +82,10 @@ sable fmt --check
 - The type `DataFrame` (#4) hides the module of the same name: where both are
   in scope, `DataFrame.Series` looks in the type and is an error. Write
   `Series`.
+
+- A local function's parameters lose `@autoclosure`, `@escaping` and
+  `@Sendable` in Sable 0.17.0 (Rikarin/Sable#1077): declare a function that
+  needs one at file level (#30).
 
 ## Commits and issues
 

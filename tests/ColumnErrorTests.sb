@@ -1,0 +1,12 @@
+module ColumnErrorTests
+
+import DataFrame
+import Sable.Testing
+
+@test
+fn eachSaysWhatWentWrong() {
+    expect(ColumnError.OutOfRange(value: "1234", type: .Date).description().hasPrefix("1234 is out of range for "))
+    expect(ColumnError.Inexact(value: "1.5", type: .Date).description().hasPrefix("1.5 has more digits than "))
+    expect(ColumnError.TypeMismatch(expected: .I8, found: .Bool).description().contains(" in a column of "))
+    expect(ColumnError.InvalidBuffers(reason: "too short").description() == "invalid buffers: too short")
+}

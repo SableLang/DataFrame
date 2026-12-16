@@ -1,0 +1,17 @@
+module DataFrame
+
+/// A number as it lies in a column's values: what `ColumnChunk.values(as:)`
+/// sees them as, with nothing copied. I128 is one, a Decimal column's
+/// coefficients.
+///
+/// ```sable
+/// assert(F64.physicalType == .F64 && Int.physicalType == .I64)
+/// ```
+public protocol FixedWidthElement: PlainData {
+    /// The layout whose values are these.
+    static var physicalType: PhysicalType { get }
+}
+
+extension I128: FixedWidthElement {
+    public static var physicalType: PhysicalType => .I128
+}

@@ -1,0 +1,24 @@
+module FixedWidthElementTests
+
+import DataFrame
+import Sable.Testing
+
+fn isWideAsItsLayout<T: FixedWidthElement>(_ type: T.Type) {
+    expect(T.physicalType.byteWidth == MemoryLayout<T>.stride, "\(T.self)")
+}
+
+@test
+fn eachIsAsWideAsItsLayout() {
+    isWideAsItsLayout(I8.self)
+    isWideAsItsLayout(I16.self)
+    isWideAsItsLayout(I32.self)
+    isWideAsItsLayout(I64.self)
+    isWideAsItsLayout(Int.self)
+    isWideAsItsLayout(I128.self)
+    isWideAsItsLayout(U8.self)
+    isWideAsItsLayout(U16.self)
+    isWideAsItsLayout(U32.self)
+    isWideAsItsLayout(U64.self)
+    isWideAsItsLayout(F32.self)
+    isWideAsItsLayout(F64.self)
+}

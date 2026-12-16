@@ -1,0 +1,94 @@
+module DataFrame
+
+/// What a column's values are. Each is one of Apache Arrow's types, and is
+/// laid out in memory as Arrow's columnar format says:
+///
+/// | DataType | Arrow |
+/// |---|---|
+/// | `I8` to `I64`, `U8` to `U64` | Int, signed or not |
+/// | `F32`, `F64` | FloatingPoint |
+/// | `Bool` | Bool, a bit a value |
+/// | `String`, `Binary` | LargeUtf8, LargeBinary: 64-bit offsets |
+/// | `Decimal` | Decimal128 |
+/// | `Date` | Date32, days since 1970-01-01 |
+/// | `Datetime` | Timestamp, 64 bits |
+/// | `Duration` | Duration, 64 bits |
+/// | `Categorical` | Dictionary of I32 codes to LargeUtf8 |
+///
+/// ```sable
+/// let price = DataType.Decimal(precision: 10, scale: 2)
+/// assert(price.physical == .I128 && price != .Decimal(precision: 10, scale: 3))
+/// ```
+@derive(Equatable, Hashable, Debug)
+public union DataType {
+    I8
+    I16
+    I32
+    I64
+    U8
+    U16
+    U32
+    U64
+    F32
+    F64
+    Bool
+    String
+    Binary
+
+    /// Base-10 numbers of up to 'precision' digits, 1 to 38, 'scale' of
+    /// them after the point.
+    Decimal(precision: Int, scale: Int)
+
+    /// A day of the calendar.
+    Date
+
+    /// With a zone, moments, counted from 1970-01-01T00:00:00Z and to be
+    /// shown in the time zone of that name (`"Europe/Prague"`, `"UTC"`).
+    /// Without one, the date and time a clock on some wall showed, counted
+    /// as though it were UTC's.
+    Datetime(unit: TimeUnit, zone: Sable.Core.String?)
+
+    /// A length of time.
+    Duration(unit: TimeUnit)
+
+    /// Text of few distinct values: each is kept once, and a row is the
+    /// number of its own.
+    Categorical
+
+    /// How its values lie in memory.
+    public var physical: PhysicalType {
+        get {
+            return match self {
+                case .I8                                   => .I8
+                case .I16                                  => .I16
+                case .I32 | .Date | .Categorical           => .I32
+                case .I64 | .Datetime(_, _) | .Duration(_) => .I64
+                case .U8                                   => .U8
+                case .U16                                  => .U16
+                case .U32                                  => .U32
+                case .U64                                  => .U64
+                case .F32                                  => .F32
+                case .F64                                  => .F64
+                case .Bool                                 => .Bool
+                case .String | .Binary                     => .Binary
+                case .Decimal(_, _)                        => .I128
+            }
+        }
+    }
+
+    /// Whether Arrow has the type: a Decimal's precision is from 1 to 38,
+    /// and its scale from 0 to the precision. Every other type is valid.
+    ///
+    /// ```sable
+    /// assert(!DataType.Decimal(precision: 39, scale: 0).isValid)
+    /// ```
+    public var isValid: Sable.Core.Bool {
+        get {
+            return match self {
+                case .Decimal(let precision, let scale) =>
+                    precision >= 1 && precision <= 38 && scale >= 0 && scale <= precision
+                default => true
+            }
+        }
+    }
+}

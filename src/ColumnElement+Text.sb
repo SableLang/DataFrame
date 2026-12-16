@@ -1,0 +1,65 @@
+module DataFrame
+
+// Bool, text and bytes as a column's elements.
+
+import Sable.Text
+
+extension Bool: ColumnElement {
+    public alias Failure = Never
+
+    public static var defaultType: DataType => .Bool
+
+    public static fn isStored(in type: DataType) -> Bool => type == .Bool
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> Bool => chunk.bits[index]
+
+    public fn store(in builder: inout ColumnBuilder) {
+        builder.bits.append(self)
+    }
+}
+
+extension String: ColumnElement {
+    public alias Failure = Never
+
+    public static var defaultType: DataType => .String
+
+    public static fn isStored(in type: DataType) -> Bool => type == .String || type == .Categorical
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> String {
+        if chunk.type == .Categorical {
+            let code = Int(I32.load(from: chunk, at: index))
+            return .load(from: chunk.dictionary[0], at: code)
+        }
+
+        // A chunk's text was checked to be UTF-8 when it was made.
+        unsafe {
+            return .fromUtf8Unchecked(U8[:].load(from: chunk, at: index))
+        }
+    }
+
+    public fn store(in builder: inout ColumnBuilder) {
+        if builder.type == .Categorical {
+            builder.data.writeI32(builder.code(of: self))
+        } else {
+            builder.data.writeUtf8(self)
+            builder.endRun()
+        }
+    }
+}
+
+extension U8[:]: ColumnElement {
+    public alias Failure = Never
+
+    public static var defaultType: DataType => .Binary
+
+    public static fn isStored(in type: DataType) -> Bool => type == .Binary
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> U8[:] {
+        return chunk.data[Int(chunk.offsets[index])..<Int(chunk.offsets[index + 1])]
+    }
+
+    public fn store(in builder: inout ColumnBuilder) {
+        builder.data.write(bytes: self)
+        builder.endRun()
+    }
+}

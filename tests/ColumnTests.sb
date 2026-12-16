@@ -1,0 +1,80 @@
+module ColumnTests
+
+import DataFrame
+import Sable.Testing
+
+@test
+fn emptyChunksAreDropped() throws {
+    var unused = ColumnBuilder(.I64)
+    let column = try Column(type: .I64, chunks: [unused.finish(), Column([1]).chunks[0]])
+    expect(column.chunks.count == 1 && column.count == 1)
+    let empty = try Column(type: .String, chunks: [])
+    expect(empty.count == 0 && empty.nullCount == 0 && empty.type == .String)
+    expect(empty.rechunked().count == 0 && empty.sliced(0..<0).count == 0)
+}
+
+@test
+fn chunksOfAnotherTypeAreRefused() {
+    expectThrows(ColumnError.TypeMismatch(expected: .I64, found: .Bool)) { _ = try Column(type: .I64, chunks: Column([true]).chunks) }
+    expectThrows(ColumnError.TypeMismatch(expected: .I64, found: .Bool)) { _ = try Column([1]).appending(Column([true])) }
+}
+
+@test
+fn anySliceOfAnyChunksIsTheSameValues() {
+    forAll(Gen<Int>.number(in: 0...1_000_000)) { (seed: Int) in
+        var random = SeededRandomNumberGenerator(seed: U64(seed))
+        var model: String?[>..] = []
+        for type in [DataType.String, .Categorical] {
+            model = []
+            var column = try Column(type: type, chunks: [])
+            for _ in 0..<Int.random(in: 0...5, using: &random) {
+                var values: String?[>..] = []
+                for _ in 0..<Int.random(in: 0...12, using: &random) {
+                    values.append(Int.random(in: 0...3, using: &random) == 0 ? none : "v\(Int.random(in: 0...6, using: &random))")
+                }
+
+                model.append(contentsOf: values)
+                column = try column.appending(Column(values, type: type))
+            }
+
+            let start = Int.random(in: 0...model.count, using: &random)
+            let end = Int.random(in: start...model.count, using: &random)
+            let slice = column.sliced(start..<end)
+            let expected = model[start..<end].toArray()
+            expect(slice.count == expected.count && slice.toArray(of: String.self) == expected)
+            expect(slice.nullCount == expected.count { $0 == none })
+            for at in 0..<expected.count {
+                expect(slice.value(at: at, as: String.self) == expected[at] && slice.isNull(at: at) == (expected[at] == none))
+            }
+
+            let one = slice.rechunked()
+            expect(one.chunks.count <= 1 && one.toArray(of: String.self) == expected)
+        }
+    }
+}
+
+@test
+fn sharedNumbersAreNotCopied() {
+    let values: F64[>..] = [1, 2, 3]
+    let column = Column(sharing: values, type: .F64)
+    let ours = unsafe {
+        values.withPointer { $0.address }
+    }
+
+    let its = unsafe {
+        column.chunks[0].values(as: F64.self).withPointer { $0.address }
+    }
+
+    expect(ours == its && column.toArray(of: F64.self) == [1, 2, 3])
+}
+
+@test
+fn whatIsNotThereTraps() {
+    let column = Column([1, 2])
+    expectPanic("value 2 of 2") { _ = column.value(at: 2, as: Int.self) }
+    expectPanic("value -1 of 2") { _ = column.isNull(at: -1) }
+    expectPanic("values 0 to 3 of 2") { _ = column.sliced(0..<3) }
+    expectPanic("is not read as") { _ = column.toArray(of: Bool.self) }
+    expectPanic("is not laid out as") { _ = Column(sharing: [1 as I32], type: .I64) }
+    expectPanic("needs its categories") { _ = Column(sharing: [1 as I32], type: .Categorical) }
+}

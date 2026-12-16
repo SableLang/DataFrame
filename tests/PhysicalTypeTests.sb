@@ -1,0 +1,15 @@
+module PhysicalTypeTests
+
+import DataFrame
+import Sable.Testing
+
+@test
+fn widthsAreTheirBytes() {
+    let widths: (PhysicalType, Int?)[>..] = [
+        (.I8, 1), (.U8, 1), (.I16, 2), (.U16, 2), (.I32, 4), (.U32, 4), (.F32, 4),
+        (.I64, 8), (.U64, 8), (.F64, 8), (.I128, 16), (.Bool, none), (.Binary, none),
+    ]
+    for (type, width) in widths {
+        expect(type.byteWidth == width, "\(type)")
+    }
+}

@@ -1,0 +1,191 @@
+module DataFrame
+
+// The integers and floats as a column's elements: each is stored in the type
+// of its name, as it is. Int is an I64.
+
+extension I8: FixedWidthElement, ColumnElement {
+    public alias Failure = Never
+
+    public static var physicalType: PhysicalType => .I8
+    public static var defaultType: DataType => .I8
+
+    public static fn isStored(in type: DataType) -> Bool => type == .I8
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> I8 {
+        return chunk.data[index] unchecked as I8
+    }
+
+    public fn store(in builder: inout ColumnBuilder) {
+        builder.data.writeI8(self)
+    }
+}
+
+extension I16: FixedWidthElement, ColumnElement {
+    public alias Failure = Never
+
+    public static var physicalType: PhysicalType => .I16
+    public static var defaultType: DataType => .I16
+
+    public static fn isStored(in type: DataType) -> Bool => type == .I16
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> I16 {
+        return chunk.data.readI16(at: index * 2, endian: .Little)
+    }
+
+    public fn store(in builder: inout ColumnBuilder) {
+        builder.data.writeI16(self)
+    }
+}
+
+extension I32: FixedWidthElement, ColumnElement {
+    public alias Failure = Never
+
+    public static var physicalType: PhysicalType => .I32
+    public static var defaultType: DataType => .I32
+
+    public static fn isStored(in type: DataType) -> Bool => type == .I32
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> I32 {
+        return chunk.data.readI32(at: index * 4, endian: .Little)
+    }
+
+    public fn store(in builder: inout ColumnBuilder) {
+        builder.data.writeI32(self)
+    }
+}
+
+extension I64: FixedWidthElement, ColumnElement {
+    public alias Failure = Never
+
+    public static var physicalType: PhysicalType => .I64
+    public static var defaultType: DataType => .I64
+
+    public static fn isStored(in type: DataType) -> Bool => type == .I64
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> I64 {
+        return chunk.data.readI64(at: index * 8, endian: .Little)
+    }
+
+    public fn store(in builder: inout ColumnBuilder) {
+        builder.data.writeI64(self)
+    }
+}
+
+extension Int: FixedWidthElement, ColumnElement {
+    public alias Failure = Never
+
+    public static var physicalType: PhysicalType => .I64
+    public static var defaultType: DataType => .I64
+
+    public static fn isStored(in type: DataType) -> Bool => type == .I64
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> Int {
+        return Int(chunk.data.readI64(at: index * 8, endian: .Little))
+    }
+
+    public fn store(in builder: inout ColumnBuilder) {
+        builder.data.writeI64(I64(self))
+    }
+}
+
+extension U8: FixedWidthElement, ColumnElement {
+    public alias Failure = Never
+
+    public static var physicalType: PhysicalType => .U8
+    public static var defaultType: DataType => .U8
+
+    public static fn isStored(in type: DataType) -> Bool => type == .U8
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> U8 {
+        return chunk.data[index]
+    }
+
+    public fn store(in builder: inout ColumnBuilder) {
+        builder.data.writeU8(self)
+    }
+}
+
+extension U16: FixedWidthElement, ColumnElement {
+    public alias Failure = Never
+
+    public static var physicalType: PhysicalType => .U16
+    public static var defaultType: DataType => .U16
+
+    public static fn isStored(in type: DataType) -> Bool => type == .U16
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> U16 {
+        return chunk.data.readU16(at: index * 2, endian: .Little)
+    }
+
+    public fn store(in builder: inout ColumnBuilder) {
+        builder.data.writeU16(self)
+    }
+}
+
+extension U32: FixedWidthElement, ColumnElement {
+    public alias Failure = Never
+
+    public static var physicalType: PhysicalType => .U32
+    public static var defaultType: DataType => .U32
+
+    public static fn isStored(in type: DataType) -> Bool => type == .U32
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> U32 {
+        return chunk.data.readU32(at: index * 4, endian: .Little)
+    }
+
+    public fn store(in builder: inout ColumnBuilder) {
+        builder.data.writeU32(self)
+    }
+}
+
+extension U64: FixedWidthElement, ColumnElement {
+    public alias Failure = Never
+
+    public static var physicalType: PhysicalType => .U64
+    public static var defaultType: DataType => .U64
+
+    public static fn isStored(in type: DataType) -> Bool => type == .U64
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> U64 {
+        return chunk.data.readU64(at: index * 8, endian: .Little)
+    }
+
+    public fn store(in builder: inout ColumnBuilder) {
+        builder.data.writeU64(self)
+    }
+}
+
+extension F32: FixedWidthElement, ColumnElement {
+    public alias Failure = Never
+
+    public static var physicalType: PhysicalType => .F32
+    public static var defaultType: DataType => .F32
+
+    public static fn isStored(in type: DataType) -> Bool => type == .F32
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> F32 {
+        return chunk.data.readF32(at: index * 4, endian: .Little)
+    }
+
+    public fn store(in builder: inout ColumnBuilder) {
+        builder.data.writeF32(self)
+    }
+}
+
+extension F64: FixedWidthElement, ColumnElement {
+    public alias Failure = Never
+
+    public static var physicalType: PhysicalType => .F64
+    public static var defaultType: DataType => .F64
+
+    public static fn isStored(in type: DataType) -> Bool => type == .F64
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> F64 {
+        return chunk.data.readF64(at: index * 8, endian: .Little)
+    }
+
+    public fn store(in builder: inout ColumnBuilder) {
+        builder.data.writeF64(self)
+    }
+}

@@ -1,0 +1,128 @@
+module DataFrame
+
+// Sable.Time's types as a column's elements. A value finer than the column's
+// unit is refused rather than cut short, and so is one its integers cannot
+// count to.
+
+import Sable.Time
+
+extension Date: ColumnElement {
+    public alias Failure = ColumnError
+
+    public static var defaultType: DataType => .Date
+
+    public static fn isStored(in type: DataType) -> Bool => type == .Date
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> Date {
+        return .fromDaysSinceEpoch(Int(I32.load(from: chunk, at: index)))
+    }
+
+    public fn store(in builder: inout ColumnBuilder) throws(ColumnError) {
+        guard let days = I32.exactly(daysSinceEpoch) else {
+            throw .OutOfRange(value: "\(self)", type: builder.type)
+        }
+
+        builder.data.writeI32(days)
+    }
+}
+
+extension UtcDateTime: ColumnElement {
+    public alias Failure = ColumnError
+
+    public static var defaultType: DataType => .Datetime(unit: .Nanosecond, zone: "UTC")
+
+    public static fn isStored(in type: DataType) -> Bool {
+        return match type {
+            case .Datetime(_, let zone) => zone != none
+            default                     => false
+        }
+    }
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> UtcDateTime => moment(in: chunk, at: index)
+
+    public fn store(in builder: inout ColumnBuilder) throws(ColumnError) {
+        try storeMoment(self, in: &builder)
+    }
+}
+
+extension LocalDateTime: ColumnElement {
+    public alias Failure = ColumnError
+
+    public static var defaultType: DataType => .Datetime(unit: .Nanosecond, zone: none)
+
+    public static fn isStored(in type: DataType) -> Bool {
+        return match type {
+            case .Datetime(_, let zone) => zone == none
+            default                     => false
+        }
+    }
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> LocalDateTime => moment(in: chunk, at: index).local
+
+    public fn store(in builder: inout ColumnBuilder) throws(ColumnError) {
+        try storeMoment(self.assumingUtc(), in: &builder)
+    }
+}
+
+extension Duration: ColumnElement {
+    public alias Failure = ColumnError
+
+    public static var defaultType: DataType => .Duration(unit: .Nanosecond)
+
+    public static fn isStored(in type: DataType) -> Bool {
+        return match type {
+            case .Duration(_) => true
+            default           => false
+        }
+    }
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> Duration {
+        return .nanoseconds(Int.load(from: chunk, at: index) * unit(of: chunk.type).nanoseconds)
+    }
+
+    public fn store(in builder: inout ColumnBuilder) throws(ColumnError) {
+        let each = unit(of: builder.type).nanoseconds
+        if totalNanoseconds % each != 0 {
+            throw .Inexact(value: "\(self)", type: builder.type)
+        }
+
+        builder.data.writeI64(I64(totalNanoseconds / each))
+    }
+}
+
+fn unit(of type: DataType) -> TimeUnit {
+    return match type {
+        case .Datetime(let unit, _) => unit
+        case .Duration(let unit)    => unit
+        default                     => preconditionFailure("\(type) has no unit of time")
+    }
+}
+
+fn moment(in chunk: ColumnChunk, at index: Int) -> UtcDateTime {
+    let unit = unit(of: chunk.type)
+    let ticks = Int.load(from: chunk, at: index)
+    // Rounded down, so that what is left over is never negative.
+    var seconds = ticks / unit.perSecond
+    var rest = ticks % unit.perSecond
+    if rest < 0 {
+        seconds -= 1
+        rest += unit.perSecond
+    }
+
+    return UtcDateTime { secondsSinceEpoch: seconds, nanosecond: rest * unit.nanoseconds }
+}
+
+fn storeMoment(_ moment: UtcDateTime, in builder: inout ColumnBuilder) throws(ColumnError) {
+    let unit = unit(of: builder.type)
+    if moment.nanosecond % unit.nanoseconds != 0 {
+        throw .Inexact(value: "\(moment)", type: builder.type)
+    }
+
+    // Wide enough for any seconds; the least I64 is reached only so.
+    let ticks = I128(moment.secondsSinceEpoch) * I128(unit.perSecond) + I128(moment.nanosecond / unit.nanoseconds)
+    guard let fitting = I64.exactly(ticks) else {
+        throw .OutOfRange(value: "\(moment)", type: builder.type)
+    }
+
+    builder.data.writeI64(fitting)
+}

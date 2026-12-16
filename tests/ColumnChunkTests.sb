@@ -1,0 +1,200 @@
+module ColumnChunkTests
+
+import DataFrame
+import Sable.Math
+import Sable.Testing
+import Sable.Time
+
+// ---- The layouts, as the examples of Arrow's columnar format have them ----
+
+@test
+fn numbersAreLaidOutAsArrows() {
+    // "Example Layout: Int32 Array", [1, null, 2, 4, 8].
+    let buffers = Column([1 as I32, none, 2, 4, 8]).chunks[0].buffers
+    expect(buffers.count == 2 && buffers[0]! == [0b0001_1101])
+    expect(buffers[1]! == [1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 4, 0, 0, 0, 8, 0, 0, 0])
+}
+
+@test
+fn textIsLaidOutAsArrows() {
+    // "Example Layout: VarBinary Array", ['joe', null, null, 'mark'].
+    let buffers = Column(["joe", none, none, "mark"]).chunks[0].buffers
+    expect(buffers.count == 3 && buffers[0]! == [0b0000_1001])
+    expect(buffers[1]!.reinterpreted(as: I64.self) == [0, 3, 3, 3, 7])
+    expect(buffers[2]! == [0x6A, 0x6F, 0x65, 0x6D, 0x61, 0x72, 0x6B])
+}
+
+@test
+fn categoriesAreLaidOutAsArrows() {
+    // "Dictionary-encoded Layout", ['foo', 'bar', 'foo', 'bar', null, 'baz'].
+    let chunk = Column(["foo", "bar", "foo", "bar", none, "baz"], type: .Categorical).chunks[0]
+    expect(chunk.validity!.bytes == [0b0010_1111])
+    expect(chunk.values(as: I32.self) == [0, 1, 0, 1, 0, 2])
+    let categories = Column(chunk.categories!)
+    expect(categories.type == .String && categories.toArray(of: String.self) == ["foo", "bar", "baz"])
+}
+
+@test
+fn otherTypesAreLaidOutAsArrows() throws {
+    let bools = Column([true, none, false, true]).chunks[0].buffers
+    expect(bools[0]! == [0b1101] && bools[1]! == [0b1001])
+    let decimal = try Column([Decimal(-1)], type: .Decimal(precision: 5, scale: 0)).chunks[0]
+    expect(decimal.buffers[1]! == U8[>..](repeating: 0xFF, count: 16))
+    expect(try Column([Date.of(year: 1970, month: 1, day: 2)!]).chunks[0].buffers[1]! == [1, 0, 0, 0])
+}
+
+@test
+fn withoutNullsThereIsNoBitmap() {
+    let chunk = Column([1, 2]).chunks[0]
+    expect(chunk.validity == none && chunk.buffers[0] == none && chunk.nullCount == 0)
+    expect(chunk.categories == none)
+}
+
+@test
+fn aSlicesBuffersAreItsOwnValues() throws {
+    let numbers = Column([1 as I16, none, 3]).chunks[0].sliced(1..<3)
+    expect(numbers.buffers[0]! == [0b10] && numbers.buffers[1]! == [0, 0, 3, 0])
+    let bools = Column([true, true, false]).chunks[0].sliced(1..<3)
+    expect((bools.buffers[1]![0] & 0b11) == 0b01)
+    let text = Column(["a", "bc", "d"]).chunks[0].sliced(1..<3)
+    expect(text.buffers[1]!.reinterpreted(as: I64.self) == [1, 3, 4])
+    let empty = text.sliced(1..<1)
+    expect(empty.count == 0 && empty.buffers[1]!.count == 8)
+}
+
+@test
+fn aSliceSharesTheMemory() {
+    let chunk = Column([1, 2, 3, 4]).chunks[0]
+    let start = unsafe {
+        chunk.values(as: Int.self).withPointer { $0.address }
+    }
+
+    let sliced = unsafe {
+        chunk.sliced(1..<3).values(as: Int.self).withPointer { $0.address }
+    }
+
+    expect(sliced == start + 8)
+}
+
+@test
+fn theWrongTypeTraps() {
+    let chunk = Column([1, 2]).chunks[0]
+    expectPanic("is not read as") { _ = chunk.value(at: 0, as: String.self) }
+    expectPanic("is not laid out as") { _ = chunk.values(as: F64.self) }
+    expectPanic("value 2 of 2") { _ = chunk.value(at: 2, as: Int.self) }
+    expectPanic("values 1 to 3 of 2") { _ = chunk.sliced(1..<3) }
+}
+
+// ---- Buffers from elsewhere ----
+
+fn made(_ type: DataType, _ count: Int, _ buffers: U8[:][:], validity: Bitmap? = none, categories: ColumnChunk? = none) throws -> ColumnChunk {
+    return try ColumnChunk(type: type, count: count, validity: validity, buffers: buffers, categories: categories)
+}
+
+fn isRefused(_ reason: String, _ body: () throws -> ColumnChunk) {
+    do {
+        _ = try body()
+        recordFailure("buffers were taken that should say: \(reason)")
+    } catch {
+        expect("\(error)".contains(reason), "\(error)")
+    }
+}
+
+@test
+fn aChunksOwnBuffersMakeItAgain() throws {
+    let moment = LocalDateTime.of(year: 2026, month: 12, day: 16)!
+    let columns = [
+        Column([1, none, 3]),
+        Column([true, none, false]),
+        Column(["a", none, "ž"]),
+        Column(["a", none, "a"], type: .Categorical),
+        try Column([Decimal(5), none, Decimal(7)]),
+        try Column([moment, none, moment]),
+    ]
+    for column in columns {
+        for range in [0..<3, 1..<3] {
+            let chunk = column.chunks[0].sliced(range)
+            let buffers = chunk.buffers
+            var given: U8[:][>..] = []
+            for buffer in buffers[1...] {
+                given.append(buffer!)
+            }
+
+            let again = try made(chunk.type, chunk.count, given, validity: Bitmap(bytes: buffers[0]!, count: chunk.count), categories: chunk.categories)
+            expect(again.nullCount == chunk.nullCount && again.count == chunk.count)
+            let at = chunk.count - 1
+            match chunk.type {
+                case .I64            => expect(again.value(at: at, as: Int.self) == 3)
+                case .Bool           => expect(again.value(at: at, as: Bool.self) == false)
+                case .String         => expect(again.value(at: at, as: String.self) == "ž")
+                case .Categorical    => expect(again.value(at: at, as: String.self) == "a")
+                case .Datetime(_, _) => expect(again.value(at: at, as: LocalDateTime.self) == moment)
+                default              => expect(again.value(at: at, as: Decimal.self) == Decimal(7))
+            }
+        }
+    }
+}
+
+@test
+fn paddingIsNoPartOfTheValues() throws {
+    let padded = try made(.I32, 1, [[7, 0, 0, 0, 0, 0, 0, 0]])
+    expect(padded.values(as: I32.self) == [7])
+}
+
+@test
+fn misalignedBuffersAreCopied() throws {
+    var bytes: U8[>..] = [0xEE]
+    bytes.append(contentsOf: ([1, 2] as I64[>..]).bytes)
+    let chunk = try made(.I64, 2, [bytes[1...]])
+    expect(chunk.values(as: I64.self) == [1, 2])
+    var offsets: U8[>..] = [0xEE]
+    offsets.append(contentsOf: ([0, 1] as I64[>..]).bytes)
+    expect(try made(.String, 1, [offsets[1...], [0x61]]).value(at: 0, as: String.self) == "a")
+}
+
+@test
+fn buffersThatAreNotTheTypesAreRefused() {
+    let none8: U8[:] = []
+    isRefused("there is no type") { try made(.Decimal(precision: 0, scale: 0), 0, [none8]) }
+    isRefused("a count of -1") { try made(.I8, -1, [none8]) }
+    isRefused("validity of 1 values for 2") { try made(.I8, 2, [[1, 2]], validity: Bitmap(bytes: [1], count: 1)) }
+    isRefused("2 buffers for") { try made(.I8, 1, [[1], [2]]) }
+    isRefused("1 buffers for") { try made(.Binary, 0, [none8]) }
+    isRefused("7 bytes for 2 values") { try made(.I32, 2, [[1, 2, 3, 4, 5, 6, 7]]) }
+    isRefused("bytes for") { try made(.I64, Int.max, [none8]) }
+    isRefused("1 bytes for 9 bits") { try made(.Bool, 9, [[1]]) }
+    isRefused("offsets of 0 values") { try made(.String, 0, [none8, none8]) }
+    isRefused("offsets of") { try made(.String, Int.max, [none8, none8]) }
+}
+
+@test
+fn offsetsAndTextAreChecked() {
+    fn text(_ offsets: I64[>..], _ bytes: U8[:], type: DataType = .String) throws -> ColumnChunk {
+        return try made(type, offsets.count - 1, [offsets.bytes, bytes])
+    }
+
+    isRefused("offsets -1 to 1") { try text([-1, 1], [0x61]) }
+    isRefused("offsets 0 to 2") { try text([0, 2], [0x61]) }
+    isRefused("offset 2 is before offset 1") { try text([0, 2, 1, 3], [0x61, 0x61, 0x61]) }
+    isRefused("not UTF-8") { try text([0, 1], [0xFF]) }
+    // "ž", cut in two.
+    isRefused("within a character") { try text([0, 1, 2], [0xC5, 0xBE]) }
+    expect((try? text([0, 1, 2], [0xC5, 0xBE], type: .Binary)) != none)
+    // What lies outside the offsets may be anything.
+    expect((try? text([1, 2], [0xFF, 0x61, 0xFF])) != none)
+}
+
+@test
+fn codesAreChecked() throws {
+    let categories = Column(["a", "b"]).chunks[0]
+    let codes: I32[>..] = [0, 2]
+    isRefused("code 2 of 2") { try made(.Categorical, 2, [codes.bytes], categories: categories) }
+    let negative: I32[>..] = [-1]
+    isRefused("code -1 of 2") { try made(.Categorical, 1, [negative.bytes], categories: categories) }
+    isRefused("without nulls") { try made(.Categorical, 1, [codes.bytes], categories: Column(["a", none]).chunks[0]) }
+    isRefused("categories are a Categorical's") { try made(.Categorical, 1, [codes.bytes]) }
+    isRefused("categories are a Categorical's") { try made(.I32, 1, [codes.bytes], categories: categories) }
+    // A null's code means nothing.
+    let holed = try made(.Categorical, 2, [codes.bytes], validity: Bitmap(bytes: [0b01], count: 2), categories: categories)
+    expect(Column(holed).toArray(of: String.self) == ["a", none])
+}

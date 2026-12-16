@@ -8,7 +8,9 @@ the Sable toolchain and its standard library.
 
 ## Status
 
-A skeleton: the package builds and is tested, and has no API yet.
+Columns are in: typed, nullable values in Arrow's memory layout, in one or more
+chunks, with builders and slices that share storage. Frames, expressions and
+everything after them are not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -21,6 +23,22 @@ A skeleton: the package builds and is tested, and has no API yet.
 
 Plotting, distributed execution, a SQL front end over frames and GPU execution
 are out of scope at first.
+
+## Columns
+
+```sable
+import DataFrame
+
+let ages = Column([31, none, 27])
+assert(ages.nullCount == 1 && ages.value(at: 2, as: Int.self) == 27)
+
+let sizes = Column(["S", "L", "S"], type: .Categorical)
+assert(sizes.chunks[0].values(as: I32.self) == [0, 1, 0])
+```
+
+A `Column` is a `DataType` and its `ColumnChunk`s, each one Arrow array whose
+`buffers` are the format's, ready for Arrow IPC. `ColumnBuilder` makes one
+value by value.
 
 ## Building
 

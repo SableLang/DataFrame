@@ -1,0 +1,70 @@
+module BitmapTests
+
+import DataFrame
+import Sable.Testing
+
+@test
+fn bitsAreLeastSignificantFirst() {
+    let bits = Bitmap(bytes: [0b0000_0010, 0b0000_0001], count: 9)
+    expect((0..<9).filter { bits[$0] } == [1, 8])
+    expect(bits.setCount == 2)
+}
+
+@test
+fn anEmptyOneHasNone() {
+    let bits = Bitmap(bytes: [], count: 0)
+    expect(bits.count == 0 && bits.setCount == 0 && bits.bytes.isEmpty)
+    expect(Bitmap(bytes: [0xFF], count: 8).sliced(3..<3).setCount == 0)
+}
+
+@test
+fn bitsPastTheEndAreNotCounted() {
+    expect(Bitmap(bytes: [0xFF, 0xFF], count: 9).setCount == 9)
+    expect(Bitmap(bytes: [0xFF], count: 8).sliced(2..<5).setCount == 3)
+}
+
+@test
+fn anySliceIsTheSameBits() {
+    forAll(Gen<Int>.number(in: 0...1_000_000)) { (seed: Int) in
+        var random = SeededRandomNumberGenerator(seed: U64(seed))
+        let count = Int.random(in: 0...300, using: &random)
+        var model: Bool[>..] = []
+        var builder = BitmapBuilder()
+        for _ in 0..<count {
+            let bit = Bool.random(using: &random)
+            model.append(bit)
+            builder.append(bit)
+        }
+
+        var bits = builder.finish()
+        var from = 0
+        // A slice of a slice, so that the second starts within a byte.
+        for _ in 0..<2 {
+            let start = Int.random(in: 0...bits.count, using: &random)
+            let end = Int.random(in: start...bits.count, using: &random)
+            bits = bits.sliced(start..<end)
+            from += start
+            let packed = Bitmap(bytes: bits.bytes, count: bits.count)
+            expect(bits.setCount == model[from..<(from + bits.count)].count { $0 })
+            expect(packed.setCount == bits.setCount)
+            for at in 0..<bits.count {
+                expect(bits[at] == model[from + at] && packed[at] == bits[at])
+            }
+        }
+    }
+}
+
+@test
+fn aWholeByteSliceIsNotCopied() {
+    let bits = Bitmap(bytes: [1, 2, 3], count: 24).sliced(8..<24)
+    expect(bits.bytes == [2, 3])
+}
+
+@test
+fn whatIsNotThereTraps() {
+    let bits = Bitmap(bytes: [1], count: 3)
+    expectPanic("bit 3 of 3") { _ = bits[3] }
+    expectPanic("bit -1 of 3") { _ = bits[-1] }
+    expectPanic("bits 1 to 4 of 3") { _ = bits.sliced(1..<4) }
+    expectPanic("9 bits of 1 bytes") { _ = Bitmap(bytes: [1], count: 9) }
+}

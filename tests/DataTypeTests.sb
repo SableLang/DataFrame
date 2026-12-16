@@ -1,0 +1,34 @@
+module DataTypeTests
+
+import DataFrame
+import Sable.Testing
+
+@test
+fn eachTypeHasArrowsLayout() {
+    let layouts: (DataType, PhysicalType)[>..] = [
+        (.I8, .I8), (.I16, .I16), (.I32, .I32), (.I64, .I64),
+        (.U8, .U8), (.U16, .U16), (.U32, .U32), (.U64, .U64),
+        (.F32, .F32), (.F64, .F64), (.Bool, .Bool), (.String, .Binary), (.Binary, .Binary),
+        (.Decimal(precision: 38, scale: 0), .I128), (.Date, .I32),
+        (.Datetime(unit: .Second, zone: none), .I64), (.Duration(unit: .Second), .I64), (.Categorical, .I32),
+    ]
+    for (type, physical) in layouts {
+        expect(type.physical == physical, "\(type)")
+        expect(type.isValid, "\(type)")
+    }
+}
+
+@test
+fn aDecimalsDigitsAreBounded() {
+    expect(DataType.Decimal(precision: 1, scale: 1).isValid)
+    expect(!DataType.Decimal(precision: 0, scale: 0).isValid)
+    expect(!DataType.Decimal(precision: 39, scale: 0).isValid)
+    expect(!DataType.Decimal(precision: 5, scale: 6).isValid)
+    expect(!DataType.Decimal(precision: 5, scale: -1).isValid)
+}
+
+@test
+fn parametersTellTypesApart() {
+    expect(DataType.Datetime(unit: .Second, zone: "UTC") != .Datetime(unit: .Second, zone: none))
+    expect(DataType.Duration(unit: .Second) != .Duration(unit: .Millisecond))
+}
