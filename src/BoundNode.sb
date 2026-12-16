@@ -23,5 +23,10 @@ union BoundNode {
     Cast(BoundExpr, orNull: Bool)
 
     @indirect
+    Nested(NestedOperation, BoundExpr)
+
+    Structure(BoundExpr[>..])
+
+    @indirect
     Aggregate(Aggregation, BoundExpr)
 }

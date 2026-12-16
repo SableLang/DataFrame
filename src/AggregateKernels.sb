@@ -15,6 +15,7 @@ fn aggregated(_ aggregation: Aggregation, _ chunk: ColumnChunk, _ groups: Groupi
         case .UniqueCount                 => numbers(type, uniqueCounts(chunk, groups), none)
         case .First                       => picked(chunk, endRows(chunk, groups, isFirst: true))
         case .Last                        => picked(chunk, endRows(chunk, groups, isFirst: false))
+        case .List                        => lists(chunk, groups, type)
         case .Quantile(let share)         => quantiles(chunk, groups, share)
         case .Variance(let kind)          => spreads(chunk, groups, kind) { $0.variance(kind) }
         case .StandardDeviation(let kind) => spreads(chunk, groups, kind) { $0.standardDeviation(kind) }
@@ -207,7 +208,7 @@ fn bestRows(_ chunk: ColumnChunk, _ groups: Grouping, isLeast: Bool) -> Int[>..]
 
     if chunk.type == .Categorical {
         let codes = chunk.values(as: I32.self)
-        let ranks = ranks(of: chunk.dictionary[0])
+        let ranks = ranks(of: chunk.children[0])
         return ordered({ ranks[Int(codes[$0])] }) { $0 < $1 }
     }
 
@@ -225,6 +226,7 @@ fn bestRows(_ chunk: ColumnChunk, _ groups: Grouping, isLeast: Bool) -> Int[>..]
         case .F64    => floats(F64.self)
         case .Bool   => ordered({ chunk.bits[$0] }) { !$0 && $1 }
         case .Binary => ordered({ U8[:].load(from: chunk, at: $0) }) { precedes($0, $1) }
+        default      => preconditionFailure("\(chunk.type) has no order")
     }
 }
 
@@ -259,7 +261,47 @@ fn picked(_ chunk: ColumnChunk, _ rows: Int[:]) -> ColumnChunk {
         data: taken.data,
         bits: taken.bits,
         offsets: taken.offsets,
-        dictionary: taken.dictionary
+        children: taken.children
+    )
+}
+
+/// Each group's values, nulls among them, in the order of their rows.
+fn lists(_ chunk: ColumnChunk, _ groups: Grouping, _ type: DataType) -> ColumnChunk {
+    var ends = I64[>..](repeating: 0, count: groups.count + 1)
+    for row in 0..<chunk.count {
+        ends[groups.group(of: row) + 1] += 1
+    }
+
+    for group in 0..<groups.count {
+        ends[group + 1] += ends[group]
+    }
+
+    var values = chunk
+    if groups.count > 1 {
+        var next = ends
+        var rows = Int[>..](repeating: 0, count: chunk.count)
+        for row in 0..<chunk.count {
+            let group = groups.group(of: row)
+            rows[Int(next[group])] = row
+            next[group] += 1
+        }
+
+        values = chunk.taking(rows)
+    }
+
+    return listChunk(type, ends, values, none)
+}
+
+/// A List chunk of the values, where each list ends and the next starts.
+fn listChunk(_ type: DataType, _ offsets: I64[>..], _ values: ColumnChunk, _ validity: Bitmap?) -> ColumnChunk {
+    return ColumnChunk(
+        type: type,
+        count: offsets.count - 1,
+        validity: validity,
+        data: [],
+        bits: Bitmap(bytes: [], count: 0),
+        offsets: offsets,
+        children: [values]
     )
 }
 

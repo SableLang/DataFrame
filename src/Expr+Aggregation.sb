@@ -36,7 +36,8 @@ extension Expr {
     /// Datetime in milliseconds.
     public fn mean() -> Expr => Expr(.Aggregate(.Mean, node))
 
-    /// The least value, as `<` orders them, null where all are. NaN is left
+    /// The least value, as `<` orders them, null where all are; Lists and
+    /// Structs have no order. NaN is left
     /// out unless there is nothing else.
     ///
     /// ```sable
@@ -65,6 +66,18 @@ extension Expr {
 
     /// The value in the last row, be it null; null where there are no rows.
     public fn last() -> Expr => Expr(.Aggregate(.Last, node))
+
+    /// All the values as one List, nulls among them, in the order of their rows;
+    /// an empty one where there are no rows. `DataFrame.exploded` goes the other
+    /// way.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("team", ["a", "b", "a"]), Series("name", ["ann", "bob", none])])
+    /// let teams = try! frame.grouped(by: [col("team")]).aggregated([col("name").list()])
+    /// assert(teams.columns[1].type == .List(.String))
+    /// assert(teams.columns[1].value(at: 0, as: Column.self)!.toArray(of: String.self) == ["ann", none])
+    /// ```
+    public fn list() -> Expr => Expr(.Aggregate(.List, node))
 
     /// The number that the share of the values, 0 to 1, is below: 0.5 gives
     /// the median. Between two values it is on the line from one to the other,

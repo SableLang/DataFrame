@@ -46,3 +46,13 @@ fn eachIsWrittenAsAPersonReadsIt() {
     expect("\(DataType.Datetime(unit: .Nanosecond, zone: none))" == "Datetime(ns)" && "\(DataType.Duration(unit: .Second))" == "Duration(s)")
     expect("[\(DataType.I8:>4)]" == "[  I8]")
 }
+
+@test
+fn nestedTypesAreOfValidOnes() {
+    let wrong = DataType.Decimal(precision: 0, scale: 0)
+    expect(DataType.List(.List(.Bool)).isValid && !DataType.List(.List(wrong)).isValid)
+    expect(DataType.Struct([Field("a", .I8)]).isValid && !DataType.Struct([]).isValid)
+    expect(!DataType.Struct([Field("a", .I8), Field("a", .I16)]).isValid)
+    expect(DataType.List(.I8) != .List(.I16) && DataType.List(.I8).physical == .List && DataType.Struct([Field("a", .I8)]).physical == .Struct)
+    expect(PhysicalType.List.byteWidth == none && PhysicalType.Struct.byteWidth == none)
+}

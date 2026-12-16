@@ -28,7 +28,7 @@ extension String: ColumnElement {
     public static fn load(from chunk: ColumnChunk, at index: Int) -> String {
         if chunk.type == .Categorical {
             let code = Int(I32.load(from: chunk, at: index))
-            return .load(from: chunk.dictionary[0], at: code)
+            return .load(from: chunk.children[0], at: code)
         }
 
         // A chunk's text was checked to be UTF-8 when it was made.
@@ -51,6 +51,10 @@ extension U8[:]: ColumnElement {
     public alias Failure = Never
 
     public static var defaultType: DataType => .Binary
+
+    // The protocol's default, written out until Sable reads one of an array
+    // (Rikarin/Sable#1017, to undo in #38).
+    public var columnType: DataType => .Binary
 
     public static fn isStored(in type: DataType) -> Bool => type == .Binary
 

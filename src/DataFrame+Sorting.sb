@@ -12,7 +12,8 @@ extension DataFrame {
     /// text, not its codes; false before true; and NaN after every number, so
     /// first where the key is descending.
     ///
-    /// Throws as `select` does, for a key that does not suit the columns.
+    /// Throws as `select` does, for a key that does not suit the columns; Lists
+    /// and Structs have no order.
     ///
     /// ```sable
     /// let people = try! DataFrame([
@@ -27,7 +28,12 @@ extension DataFrame {
         let binder = ExprBinder(schema)
         var bound: BoundExpr[>..] = []
         for key in keys {
-            bound.append(try binder.bind(key.expression.node))
+            let one = try binder.bind(key.expression.node)
+            if isNested(one.type) {
+                throw .UnsupportedOperation(expression: "\(key.expression.node.operandText).\(key.isDescending ? "descending" : "ascending")()", types: [one.type])
+            }
+
+            bound.append(one)
         }
 
         let evaluator = ExprEvaluator(self)

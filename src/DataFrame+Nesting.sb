@@ -1,0 +1,102 @@
+module DataFrame
+
+// Lists turned to rows, and Structs to columns.
+
+extension DataFrame {
+    /// A row for every value of the Lists in a column, with the row's other
+    /// values repeated beside it. A null List and an empty one make a row with a
+    /// null. Several columns go together: their Lists in a row must have as many
+    /// values each. `Expr.list` goes the other way.
+    ///
+    /// Throws `FrameError.UnknownColumn`, `.UnsupportedOperation` for a column
+    /// that is no List, and `.UnequalLists`, which names the row.
+    ///
+    /// ```sable
+    /// let posts = try! DataFrame([Series("id", [1, 2, 3]), Series("tags", ["a,b", none, "c"])])
+    /// let tags = try! posts.withColumns([col("tags").split(by: ",")]).exploded(["tags"])
+    /// assert(tags.columns[0].toArray(of: Int.self) == [1, 1, 2, 3])
+    /// assert(tags.columns[1].toArray(of: String.self) == ["a", "b", none, "c"])
+    /// ```
+    public fn exploded(_ names: String[:]) throws(FrameError) -> DataFrame {
+        if names.isEmpty {
+            return self
+        }
+
+        var lists: ColumnChunk[>..] = []
+        for name in names {
+            let series = try self.column(name)
+            if series.type.physical != .List {
+                throw .UnsupportedOperation(expression: "exploded([\"\(name)\"])", types: [series.type])
+            }
+
+            lists.append(series.column.whole)
+        }
+
+        // The row each new one is of, and for each List where its value is.
+        var rows: Int[>..] = []
+        var places = Int[>..][>..](repeating: [], count: lists.count)
+        for row in 0..<rowCount {
+            let count = lists[0].run(at: row).count
+            for (at, list) in lists.enumerated() {
+                let run = list.run(at: row)
+                if run.count != count {
+                    throw .UnequalLists(row: row, name: names[at], count: run.count, other: names[0], otherCount: count)
+                }
+
+                if run.isEmpty {
+                    places[at].append(-1)
+                }
+
+                for place in run {
+                    places[at].append(place)
+                }
+            }
+
+            for _ in 0..<larger(count, 1) {
+                rows.append(row)
+            }
+        }
+
+        var made: Series[>..] = []
+        for series in columns {
+            if let at = names.firstIndex(of: series.name) {
+                made.append(Series(series.name, Column(picked(lists[at].children[0], places[at]))))
+            } else {
+                made.append(Series(series.name, gathered(series.column, rows)))
+            }
+        }
+
+        return try DataFrame(made)
+    }
+
+    /// The frame with a Struct's fields as columns in its place, each named
+    /// after its field, and null where the Struct is. `structOf` goes the other
+    /// way.
+    ///
+    /// Throws `FrameError.UnknownColumn`, `.UnsupportedOperation` for a column
+    /// that is no Struct, and `.RepeatedName` where a field has another column's
+    /// name.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("x", [1, 2]), Series("y", [3, 4])])
+    /// let nested = try! frame.select([structOf([col("x"), col("y")]).renamed("point"), lit(0).renamed("z")])
+    /// assert(try! nested.unnested("point").schema.names == ["x", "y", "z"])
+    /// ```
+    public fn unnested(_ name: String) throws(FrameError) -> DataFrame {
+        let nested = try self.column(name)
+        if nested.type.physical != .Struct {
+            throw .UnsupportedOperation(expression: "unnested(\"\(name)\")", types: [nested.type])
+        }
+
+        var made: Series[>..] = []
+        for series in columns {
+            if series.name == name {
+                made.append(contentsOf: fieldFrame(series.column.whole).columns)
+            } else {
+                made.append(series)
+            }
+        }
+
+        return try DataFrame(made)
+    }
+}

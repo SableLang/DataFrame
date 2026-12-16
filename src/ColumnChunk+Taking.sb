@@ -11,6 +11,26 @@ extension ColumnChunk {
             return bools(packed(rows.count) { bits[rows[$0]] }, validity)
         }
 
+        if type.physical == .Struct {
+            let parts = children.map { $0.taking(rows) }
+            return ColumnChunk(type: type, count: rows.count, validity: validity, data: data, bits: bits, offsets: [], children: parts)
+        }
+
+        if type.physical == .List {
+            var elements: Int[>..] = []
+            var ends: I64[>..] = [0]
+            ends.reserveCapacity(rows.count + 1)
+            for row in rows {
+                for at in self.run(at: row) {
+                    elements.append(at)
+                }
+
+                ends.append(I64(elements.count))
+            }
+
+            return ColumnChunk(type: type, count: rows.count, validity: validity, data: data, bits: bits, offsets: ends, children: [children[0].taking(elements)])
+        }
+
         if type.physical == .Binary {
             var bytes = ByteBuffer(endian: .Little)
             var ends: I64[>..] = [0]
@@ -20,7 +40,7 @@ extension ColumnChunk {
                 ends.append(I64(bytes.count))
             }
 
-            return ColumnChunk(type: type, count: rows.count, validity: validity, data: bytes.takeBytes(), bits: bits, offsets: ends, dictionary: [])
+            return ColumnChunk(type: type, count: rows.count, validity: validity, data: bytes.takeBytes(), bits: bits, offsets: ends, children: [])
         }
 
         fn pick<T: PlainData>(_ zero: T) -> U8[:] {
@@ -41,7 +61,7 @@ extension ColumnChunk {
             default => pick(0 as I128)
         }
 
-        return ColumnChunk(type: type, count: rows.count, validity: validity, data: taken, bits: bits, offsets: [], dictionary: dictionary)
+        return ColumnChunk(type: type, count: rows.count, validity: validity, data: taken, bits: bits, offsets: [], children: children)
     }
 }
 

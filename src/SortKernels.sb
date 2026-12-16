@@ -45,7 +45,7 @@ fn sortedRows(_ rows: Int[:], by chunk: ColumnChunk, isDescending: Bool) -> Int[
 
     if chunk.type == .Categorical {
         let codes = chunk.values(as: I32.self)
-        let ranks = ranks(of: chunk.dictionary[0])
+        let ranks = ranks(of: chunk.children[0])
         return sortedRows(rows, isDescending, { ranks[Int(codes[$0])] }) { $0 < $1 }
     }
 
@@ -63,6 +63,7 @@ fn sortedRows(_ rows: Int[:], by chunk: ColumnChunk, isDescending: Bool) -> Int[
         case .F64    => floats(F64.self)
         case .Bool   => sortedRows(rows, isDescending, { chunk.bits[$0] }) { !$0 && $1 }
         case .Binary => sortedRows(rows, isDescending, { U8[:].load(from: chunk, at: $0) }) { precedes($0, $1) }
+        default      => preconditionFailure("\(chunk.type) has no order")
     }
 }
 

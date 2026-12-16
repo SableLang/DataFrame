@@ -12,6 +12,7 @@ extension DataType: Formattable {
     /// assert("\(DataType.Duration(unit: .Microsecond))" == "Duration(µs)")
     /// assert("\(DataType.Datetime(unit: .Second, zone: none))" == "Datetime(s)")
     /// assert("\(DataType.Datetime(unit: .Nanosecond, zone: "UTC"))" == "Datetime(ns, UTC)")
+    /// assert("\(DataType.List(.Struct([Field("a", .I8), Field("b", .Bool)])))" == "List(Struct(a: I8, b: Bool))")
     /// ```
     public fn format(_ spec: FormatSpec) -> Sable.Core.String {
         return spec.padded(match self {
@@ -33,6 +34,15 @@ extension DataType: Formattable {
             case .Datetime(let unit, let zone)      => zone == none ? "Datetime(\(unit.symbol))" : "Datetime(\(unit.symbol), \(zone!))"
             case .Duration(let unit)                => "Duration(\(unit.symbol))"
             case .Categorical                       => "Categorical"
+            case .List(let element)                 => "List(\(element))"
+            case .Struct(let fields) => {
+                var text = ""
+                for (at, field) in fields.enumerated() {
+                    text += "\(at == 0 ? "" : ", ")\(field.name): \(field.type)"
+                }
+
+                return "Struct(\(text))"
+            }
         })
     }
 }

@@ -72,8 +72,8 @@ struct TableColumn {
 
 fn isNumber(_ type: DataType) -> Bool {
     return match type {
-        case .Bool | .String | .Binary | .Categorical | .Date | .Datetime(_, _) => false
-        default                                                                 => true
+        case .Bool | .String | .Binary | .Categorical | .Date | .Datetime(_, _) | .List(_) | .Struct(_) => false
+        default                                                                                         => true
     }
 }
 
@@ -97,6 +97,11 @@ fn cellTexts(_ column: Column, _ rows: Int[:], _ textWidth: Int) -> String[>..] 
         case .Date                         => texts(column, rows, Date.self) { $0.toString() }
         case .Datetime(let unit, let zone) => momentTexts(column, rows, unit, zone)
         case .Duration(let unit)           => durationTexts(column, rows, unit)
+        // One more value than there is room for, so that the rest is cut.
+        case .List(_) | .Struct(_) => rows.map {
+            let text = nestedTexts(column.sliced($0..<$0 + 1).whole, limit: textWidth + 1)[0]
+            return column.isNull(at: $0) ? text : terminalText(text, width: textWidth)
+        }
     }
 }
 

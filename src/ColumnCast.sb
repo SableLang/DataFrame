@@ -7,7 +7,21 @@ import Sable.Time
 
 /// Whether there is a cast between the types.
 fn canCast(_ from: DataType, to type: DataType) -> Bool {
-    if from == type || isText(from) || isText(type) {
+    if from == type || isText(type) {
+        return true
+    }
+
+    if isNested(from) || isNested(type) {
+        return match (from, type) {
+            case (.List(let element), .List(let other)) => canCast(element, to: other)
+            case (.Struct(let fields), .Struct(let others)) =>
+                fields.count == others.count
+                && (0..<fields.count).allSatisfy { fields[$0].name == others[$0].name && canCast(fields[$0].type, to: others[$0].type) }
+            default => false
+        }
+    }
+
+    if isText(from) {
         return true
     }
 
@@ -63,72 +77,6 @@ fn valueText(_ column: Column, at index: Int) -> String {
     return text.value(at: 0, as: String.self) ?? (column.isNull(at: index) ? "null" : "a value")
 }
 
-/// A chunk to cast, and how.
-struct CastSource {
-    let chunk: ColumnChunk
-    let row: Int
-    let type: DataType
-    let orNull: Bool
-
-    /// The chunk of what each value becomes; a none is one that the type
-    /// cannot hold.
-    fn mapped<T: FixedWidthElement>(_ zero: T, _ made: (Int) -> T?) throws(RowFailure) -> ColumnChunk {
-        var values = T[>..](repeating: zero, count: chunk.count)
-        var isWhole = true
-        for at in 0..<chunk.count {
-            if let value = made(at) {
-                values[at] = value
-            } else {
-                isWhole = false
-            }
-        }
-
-        let validity = isWhole ? chunk.validity : try self.validity { made($0) != none }
-        return numbers(type, values, validity)
-    }
-
-    /// The rows that are neither null nor failed, which is only right with
-    /// 'orNull'.
-    fn validity(_ isMade: (Int) -> Bool) throws(RowFailure) -> Bitmap {
-        var valid = BitmapBuilder()
-        for at in 0..<chunk.count {
-            let isNull = chunk.isNull(at: at)
-            let made = !isNull && isMade(at)
-            if !isNull && !made && !orNull {
-                throw self.failure(at)
-            }
-
-            valid.append(made)
-        }
-
-        return valid.finish()
-    }
-
-    fn failure(_ at: Int) -> RowFailure {
-        return RowFailure { row: row + at, reason: "'\(valueText(Column(chunk), at: at))' does not make \(type)" }
-    }
-
-    /// A chunk built of what each value becomes, where a null is none.
-    fn built(_ add: (Int, inout ColumnBuilder) -> Bool) throws(RowFailure) -> ColumnChunk {
-        var builder = ColumnBuilder(type)
-        for at in 0..<chunk.count {
-            if chunk.isNull(at: at) {
-                builder.appendNull()
-            } else if !add(at, &builder) {
-                if !orNull {
-                    throw self.failure(at)
-                }
-
-                builder.appendNull()
-            }
-        }
-
-        return builder.finish()
-    }
-
-    fn with(_ chunk: ColumnChunk, _ type: DataType) -> CastSource => CastSource { chunk: chunk, row: row, type: type, orNull: orNull }
-}
-
 fn castChunk(_ source: CastSource) throws(RowFailure) -> ColumnChunk {
     let from = source.chunk.type
     let type = source.type
@@ -138,6 +86,10 @@ fn castChunk(_ source: CastSource) throws(RowFailure) -> ColumnChunk {
 
     if isText(type) {
         return try castToText(source)
+    }
+
+    if isNested(type) {
+        return try castNested(source)
     }
 
     if isText(from) || from == .Binary {
@@ -339,6 +291,13 @@ fn castToText(_ source: CastSource) throws(RowFailure) -> ColumnChunk {
 
             builder.append(Duration.nanoseconds(nanoseconds).toString())
             return true
+        }
+        case .List(_) | .Struct(_) => {
+            let texts = nestedTexts(chunk, limit: .max)
+            return try source.built { at, builder in
+                builder.append(texts[at])
+                return true
+            }
         }
     }
 }

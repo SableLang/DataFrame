@@ -29,16 +29,22 @@ public enum PhysicalType {
     /// Runs of bytes, one after another, and the 64-bit offsets they start at.
     Binary
 
-    /// How many bytes a value takes; none where values are bits or runs.
+    /// Runs of values of a child chunk, and the 64-bit offsets they start at.
+    List
+
+    /// Nothing of its own: a value is one of each child chunk.
+    Struct
+
+    /// How many bytes a value takes; none where values are bits, runs or others' values.
     public var byteWidth: Int? {
         get {
             return match self {
-                case .I8 | .U8          => 1
-                case .I16 | .U16        => 2
-                case .I32 | .U32 | .F32 => 4
-                case .I64 | .U64 | .F64 => 8
-                case .I128              => 16
-                case .Bool | .Binary    => none
+                case .I8 | .U8                         => 1
+                case .I16 | .U16                       => 2
+                case .I32 | .U32 | .F32                => 4
+                case .I64 | .U64 | .F64                => 8
+                case .I128                             => 16
+                case .Bool | .Binary | .List | .Struct => none
             }
         }
     }

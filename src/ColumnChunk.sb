@@ -29,19 +29,23 @@ public struct ColumnChunk {
     // A Bool chunk's values. Empty for any other.
     let bits: Bitmap
 
-    // Where each run of a String or Binary chunk starts in the data, and
-    // where the last ends: count + 1 of them. Empty for any other.
+    // Where each run of a String, Binary or List chunk starts in the data or
+    // the child, and where the last ends: count + 1 of them. Empty for any
+    // other. A null's run may have anything in it.
     let offsets: I64[:]
 
-    // A Categorical chunk's categories, the only element. Empty for any
-    // other. A slice, as a struct cannot hold itself.
-    let dictionary: ColumnChunk[:]
+    /// The chunks it is made of: a Categorical's categories, a String chunk;
+    /// a List's values, one list's after another's, which the offsets are
+    /// places in; a Struct's values of each field, as many as it has itself.
+    /// Empty for any other type. What is at a null's place means nothing.
+    public let children: ColumnChunk[:]
 
     /// A chunk of buffers another program wrote or a file holds, sharing
     /// them. They are Arrow's for the type, without the validity: the values;
     /// for String and Binary the offsets, then the bytes; for Categorical the
-    /// codes, with the categories in 'categories', a String chunk without
-    /// nulls. They may be longer than the values need, as padded ones are.
+    /// codes; for List the offsets; for Struct none. 'children' are as the
+    /// property has them, and categories have no nulls. Buffers and children may
+    /// be longer than the values need, as padded ones are.
     ///
     /// Everything a later read relies on is checked, so the buffers may be
     /// anyone's: lengths, offsets, UTF-8 and codes. A buffer that is not
@@ -53,7 +57,7 @@ public struct ColumnChunk {
     /// let names = try! ColumnChunk(type: .String, count: 2, validity: none, buffers: [offsets.bytes, text])
     /// assert(names.value(at: 1, as: String.self) == "mark")
     /// ```
-    public init(type: DataType, count: Int, validity: Bitmap?, buffers: U8[:][:], categories: ColumnChunk? = none) throws(ColumnError) {
+    public init(type: DataType, count: Int, validity: Bitmap?, buffers: U8[:][:], children: ColumnChunk[:] = []) throws(ColumnError) {
         try check(type.isValid, "there is no type \(type)")
         try check(count >= 0, "a count of \(count)")
         if let validity {
@@ -61,25 +65,37 @@ public struct ColumnChunk {
         }
 
         let physical = type.physical
-        let expected = physical == .Binary ? 2 : 1
+        let expected = physical == .Binary ? 2 : physical == .Struct ? 0 : 1
         try check(buffers.count == expected, "\(buffers.count) buffers for \(type), which has \(expected)")
-        try check((categories != none) == (type == .Categorical), "categories are a Categorical's, and it must have them")
+        let types = childTypes(of: type)
+        try check(children.count == types.count, "\(children.count) children for \(type), which has \(types.count)")
+        for (at, child) in children.enumerated() {
+            try check(child.type == types[at], "a child of \(child.type) for one of \(types[at])")
+        }
 
         var data: U8[:] = []
         var bits = Bitmap(bytes: [], count: 0)
         var offsets: I64[:] = []
-        var dictionary: ColumnChunk[:] = []
+        var parts = children
         if let width = physical.byteWidth {
             try check(buffers[0].count / width >= count, "\(buffers[0].count) bytes for \(count) values of \(type)")
             data = aligned(buffers[0][0..<(count * width)], to: width)
         } else if physical == .Bool {
             try check(buffers[0].count >= count / 8 + (count % 8 == 0 ? 0 : 1), "\(buffers[0].count) bytes for \(count) bits")
             bits = Bitmap(bytes: buffers[0], count: count)
+        } else if physical == .Struct {
+            for child in children {
+                try check(child.count >= count, "a child of \(child.count) values for \(count)")
+            }
+
+            parts = children.map { $0.count == count ? $0 : $0.sliced(0..<count) }
         } else {
             try check(buffers[0].count / 8 > count, "\(buffers[0].count) bytes for the offsets of \(count) values")
-            data = buffers[1]
+            let isList = physical == .List
+            data = isList ? [] : buffers[1]
+            let room = isList ? children[0].count : data.count
             offsets = aligned(buffers[0][0..<((count + 1) * 8)], to: 8).reinterpreted(as: I64.self)
-            try check(offsets[0] >= 0 && offsets[count] <= I64(data.count), "offsets \(offsets[0]) to \(offsets[count]) of \(data.count) bytes")
+            try check(offsets[0] >= 0 && offsets[count] <= I64(room), "offsets \(offsets[0]) to \(offsets[count]) of \(room) \(isList ? "values" : "bytes")")
             for at in 0..<count {
                 try check(offsets[at] <= offsets[at + 1], "offset \(at + 1) is before offset \(at)")
             }
@@ -97,9 +113,9 @@ public struct ColumnChunk {
             }
         }
 
-        if let categories {
-            try check(categories.type == .String && categories.nullCount == 0, "categories must be a String chunk without nulls")
-            dictionary = [categories]
+        if type == .Categorical {
+            let categories = children[0]
+            try check(categories.nullCount == 0, "categories must be a String chunk without nulls")
             let codes = data.reinterpreted(as: I32.self)
             for at in 0..<count {
                 let isCode = codes[at] >= 0 && Int(codes[at]) < categories.count
@@ -107,17 +123,17 @@ public struct ColumnChunk {
             }
         }
 
-        self.init(type: type, count: count, validity: validity, data: data, bits: bits, offsets: offsets, dictionary: dictionary)
+        self.init(type: type, count: count, validity: validity, data: data, bits: bits, offsets: offsets, children: parts)
     }
 
-    init(type: DataType, count: Int, validity: Bitmap?, data: U8[:], bits: Bitmap, offsets: I64[:], dictionary: ColumnChunk[:]) {
+    init(type: DataType, count: Int, validity: Bitmap?, data: U8[:], bits: Bitmap, offsets: I64[:], children: ColumnChunk[:]) {
         self.type = type
         self.count = count
         self.validity = validity
         self.data = data
         self.bits = bits
         self.offsets = offsets
-        self.dictionary = dictionary
+        self.children = children
     }
 
     /// How many values are null, counted each time it is asked.
@@ -167,11 +183,12 @@ public struct ColumnChunk {
 
     /// A Categorical chunk's categories, a String chunk that its codes are
     /// places in; none for any other type.
-    public var categories: ColumnChunk? => dictionary.isEmpty ? none : dictionary[0]
+    public var categories: ColumnChunk? => type == .Categorical ? children[0] : none
 
     /// Its buffers as Arrow orders them, for Arrow IPC or another library:
     /// the validity, none where nothing is null; then the values, or the
-    /// offsets and the bytes they are into. Nothing is copied but the bits
+    /// offsets and the bytes they are into, if any. A child's are its own.
+    /// Nothing is copied but the bits
     /// of a slice that starts within a byte. A slice's offsets start where
     /// the slice does, which the format allows.
     ///
@@ -186,6 +203,8 @@ public struct ColumnChunk {
             return match type.physical {
                 case .Bool   => [first, bits.bytes]
                 case .Binary => [first, offsets.bytes, data]
+                case .List   => [first, offsets.bytes]
+                case .Struct => [first]
                 default      => [first, data]
             }
         }
@@ -204,8 +223,43 @@ public struct ColumnChunk {
             data: width == none ? data : data[(start * width!)..<(end * width!)],
             bits: type == .Bool ? bits.sliced(range) : bits,
             offsets: offsets.isEmpty ? offsets : offsets[start...end],
-            dictionary: dictionary
+            children: type.physical == .Struct ? children.map { $0.sliced(range) } : children
         )
+    }
+
+    /// Where a List's values at the index are in its child: nowhere for a
+    /// null.
+    fn run(at index: Int) -> Range<Int> {
+        return self.isNull(at: index) ? 0..<0 : Int(offsets[index])..<Int(offsets[index + 1])
+    }
+
+    /// A Struct's values of the field at the position, null where the Struct is
+    /// too.
+    fn field(at position: Int) -> ColumnChunk {
+        let child = children[position]
+        guard let validity else {
+            return child
+        }
+
+        return ColumnChunk(
+            type: child.type,
+            count: count,
+            validity: child.validity == none ? validity : combined(validity, child.validity!) { $0 & $1 },
+            data: child.data,
+            bits: child.bits,
+            offsets: child.offsets,
+            children: child.children
+        )
+    }
+}
+
+/// What the children of a chunk of the type are of.
+fn childTypes(of type: DataType) -> DataType[>..] {
+    return match type {
+        case .Categorical        => [.String]
+        case .List(let element)  => [element]
+        case .Struct(let fields) => fields.map { $0.type }
+        default                  => []
     }
 }
 

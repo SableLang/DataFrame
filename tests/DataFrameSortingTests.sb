@@ -102,7 +102,7 @@ fn everyColumnMovesWithItsRow() throws {
 fn categoriesOfOneTextAreEqual() throws {
     // As another program may write them: 'b' is there twice.
     let codes: I32[>..] = [2, 1, 0]
-    let chunk = try ColumnChunk(type: .Categorical, count: 3, validity: none, buffers: [codes.bytes], categories: Column(["b", "a", "b"]).chunks[0])
+    let chunk = try ColumnChunk(type: .Categorical, count: 3, validity: none, buffers: [codes.bytes], children: [Column(["b", "a", "b"]).chunks[0]])
     expect(try order(Column(chunk)) { $0.ascending() } == [1, 0, 2])
 }
 

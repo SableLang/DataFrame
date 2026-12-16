@@ -14,6 +14,8 @@ module DataFrame
 /// | `Datetime` | Timestamp, 64 bits |
 /// | `Duration` | Duration, 64 bits |
 /// | `Categorical` | Dictionary of I32 codes to LargeUtf8 |
+/// | `List` | LargeList: 64-bit offsets |
+/// | `Struct` | Struct |
 ///
 /// ```sable
 /// let price = DataType.Decimal(precision: 10, scale: 2)
@@ -55,6 +57,13 @@ public union DataType {
     /// number of its own.
     Categorical
 
+    /// Any number of values of one type, each or none of them null, read as a
+    /// `Column`.
+    List(DataType)
+
+    /// A value of each field, read as a `Row`: at least one, no name twice.
+    Struct(Field[>..])
+
     /// How its values lie in memory.
     public var physical: PhysicalType {
         get {
@@ -72,12 +81,16 @@ public union DataType {
                 case .Bool                                 => .Bool
                 case .String | .Binary                     => .Binary
                 case .Decimal(_, _)                        => .I128
+                case .List(_)                              => .List
+                case .Struct(_)                            => .Struct
             }
         }
     }
 
     /// Whether Arrow has the type: a Decimal's precision is from 1 to 38,
-    /// and its scale from 0 to the precision. Every other type is valid.
+    /// and its scale from 0 to the precision; a List's elements and a Struct's
+    /// fields are of valid types, and the fields have a name each. Every other
+    /// type is valid.
     ///
     /// ```sable
     /// assert(!DataType.Decimal(precision: 39, scale: 0).isValid)
@@ -87,6 +100,20 @@ public union DataType {
             return match self {
                 case .Decimal(let precision, let scale) =>
                     precision >= 1 && precision <= 38 && scale >= 0 && scale <= precision
+                case .List(let element) => element.isValid
+                case .Struct(let fields) => {
+                    if fields.isEmpty {
+                        return false
+                    }
+
+                    for at in 0..<fields.count {
+                        if !fields[at].type.isValid || fields[0..<at].contains(where: { $0.name == fields[at].name }) {
+                            return false
+                        }
+                    }
+
+                    return true
+                }
                 default => true
             }
         }

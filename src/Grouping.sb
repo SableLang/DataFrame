@@ -66,7 +66,7 @@ fn byValue(_ chunk: ColumnChunk) -> Grouping {
 
     if chunk.type == .Categorical {
         let codes = chunk.values(as: I32.self)
-        let ranks = ranks(of: chunk.dictionary[0])
+        let ranks = ranks(of: chunk.children[0])
         return grouped { ranks[Int(codes[$0])] }
     }
 
@@ -90,5 +90,14 @@ fn byValue(_ chunk: ColumnChunk) -> Grouping {
         }
         case .Bool   => grouped { chunk.bits[$0] }
         case .Binary => grouped { U8[:].load(from: chunk, at: $0) }
+        case .Struct => {
+            let groups = Grouping.by(chunk.children)
+            return chunk.validity == none ? groups : grouped { groups.ids[$0] }
+        }
+        // Lists are the same where the numbers of their elements are.
+        case .List => {
+            let elements = byValue(chunk.children[0]).ids
+            return grouped { elements[chunk.run(at: $0)] }
+        }
     }
 }

@@ -106,7 +106,7 @@ final class RowDescriber: Describer {
     fn endSequence() {
         depth -= 1
         if depth == 0 {
-            // An array of U8 is bytes; any other is a List's (#18).
+            // An array of U8 is bytes; no other is read or written yet.
             self.say(element == .Unsigned(bits: 8) ? .Bytes : .Unsupported(reason: "a sequence"))
         }
     }

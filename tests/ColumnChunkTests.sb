@@ -88,7 +88,7 @@ fn theWrongTypeTraps() {
 // ---- Buffers from elsewhere ----
 
 fn made(_ type: DataType, _ count: Int, _ buffers: U8[:][:], validity: Bitmap? = none, categories: ColumnChunk? = none) throws -> ColumnChunk {
-    return try ColumnChunk(type: type, count: count, validity: validity, buffers: buffers, categories: categories)
+    return try ColumnChunk(type: type, count: count, validity: validity, buffers: buffers, children: categories == none ? [] : [categories!])
 }
 
 fn isRefused(_ reason: String, _ body: () throws -> ColumnChunk) {
@@ -192,9 +192,32 @@ fn codesAreChecked() throws {
     let negative: I32[>..] = [-1]
     isRefused("code -1 of 2") { try made(.Categorical, 1, [negative.bytes], categories: categories) }
     isRefused("without nulls") { try made(.Categorical, 1, [codes.bytes], categories: Column(["a", none]).chunks[0]) }
-    isRefused("categories are a Categorical's") { try made(.Categorical, 1, [codes.bytes]) }
-    isRefused("categories are a Categorical's") { try made(.I32, 1, [codes.bytes], categories: categories) }
+    isRefused("children for") { try made(.Categorical, 1, [codes.bytes]) }
+    isRefused("children for") { try made(.I32, 1, [codes.bytes], categories: categories) }
     // A null's code means nothing.
     let holed = try made(.Categorical, 2, [codes.bytes], validity: Bitmap(bytes: [0b01], count: 2), categories: categories)
     expect(Column(holed).toArray(of: String.self) == ["a", none])
+}
+
+@test
+fn childrenAreChecked() throws {
+    let values = Column([1, 2, 3]).chunks[0]
+    fn list(_ offsets: I64[>..], _ count: Int, _ children: ColumnChunk[:]) throws -> ColumnChunk {
+        return try ColumnChunk(type: .List(.I64), count: count, validity: none, buffers: [offsets.bytes], children: children)
+    }
+
+    let chunk = try list([1, 1, 3], 2, [values])
+    expect(chunk.value(at: 0, as: Column.self)!.count == 0 && chunk.value(at: 1, as: Column.self)!.toArray(of: Int.self) == [2, 3])
+    isRefused("offsets 0 to 4 of 3 values") { try list([0, 4], 1, [values]) }
+    isRefused("offset 2 is before offset 1") { try list([0, 2, 1], 2, [values]) }
+    isRefused("0 children for List(I64)") { try list([0, 1], 1, []) }
+    isRefused("a child of String for one of I64") { try list([0, 1], 1, [Column(["a"]).chunks[0]]) }
+
+    let pair = DataType.Struct([Field("a", .I64), Field("b", .I64)])
+    let made = try ColumnChunk(type: pair, count: 2, validity: Bitmap(bytes: [0b01], count: 2), buffers: [], children: [values, values.sliced(1..<3)])
+    expect(made.value(at: 0, as: Row.self)!.value(in: "b", as: Int.self) == 2 && made.isNull(at: 1) && made.children[0].count == 2)
+    isRefused("a child of 1 values for 2") {
+        try ColumnChunk(type: pair, count: 2, validity: none, buffers: [], children: [values, values.sliced(0..<1)])
+    }
+    isRefused("1 buffers for Struct") { try ColumnChunk(type: pair, count: 0, validity: none, buffers: [[]], children: [values, values]) }
 }

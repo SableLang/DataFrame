@@ -1,0 +1,93 @@
+module DataFrameNestingTests
+
+import DataFrame
+import Sable.Testing
+
+fn error(_ body: () throws(FrameError) -> DataFrame) -> String {
+    do {
+        _ = try body()
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+fn frame() -> DataFrame {
+    return try! DataFrame([
+        Series("id", [0, 1, 2, 3]),
+        Series("a", [Column([1, none]), none, Column([] as Int[>..]), Column([4])]),
+        Series("b", [Column(["x", "y"]), Column([] as String[>..]), none, Column(["z"])]),
+    ])
+}
+
+@test
+fn eachValueIsARow() throws {
+    let made = try frame().exploded(["a"])
+    expect(made.schema.names == ["id", "a", "b"] && made.columns[1].type == .I64 && made.columns[2].type == .List(.String))
+    expect(made.columns[0].toArray(of: Int.self) == [0, 0, 1, 2, 3] && made.columns[1].toArray(of: Int.self) == [1, none, none, none, 4])
+}
+
+@test
+fn severalGoTogether() throws {
+    let made = try frame().exploded(["b", "a"])
+    expect(made.columns[0].toArray(of: Int.self) == [0, 0, 1, 2, 3] && made.columns[1].toArray(of: Int.self) == [1, none, none, none, 4])
+    expect(made.columns[2].toArray(of: String.self) == ["x", "y", none, none, "z"])
+    let uneven = try frame().withColumns([lit("a,b").split(by: ",").renamed("c")])
+    expect(error { try uneven.exploded(["a", "c"]) } == "row 1: the list in column 'c' has 2 values, but that in column 'a' has 0")
+    expect(try frame().exploded([]).columns[1].type == .List(.I64))
+}
+
+@test
+fn anEmptyFrameKeepsItsColumns() throws {
+    let made = try frame().head(0).exploded(["a"])
+    expect(made.rowCount == 0 && made.schema.names == ["id", "a", "b"] && made.columns[1].type == .I64)
+}
+
+@test
+fn listingGoesBack() {
+    forAll { (seeds: U8[>..]) in
+        let keys = seeds.map { Int($0 % 5) }
+        let values: Int?[>..] = seeds.map { $0 % 3 == 0 ? none : Int($0) }
+        let frame = try! DataFrame([Series("k", keys), Series("v", values)])
+        let back = try! frame.grouped(by: [col("k")]).aggregated([col("v").list()]).exploded(["v"])
+        // Rows of one key come together, in their order.
+        let order = try! frame.withColumns([Expr.rowCount.renamed("n")]).grouped(by: [col("k")]).aggregated([])
+        var expected: Int?[>..] = []
+        for key in order.columns[0].toArray(of: Int.self) {
+            for at in 0..<keys.count {
+                if keys[at] == key! {
+                    expected.append(values[at])
+                }
+            }
+        }
+
+        expect(back.columns[1].toArray(of: Int.self) == expected)
+    }
+}
+
+@test
+fn theWholeFrameIsOneList() throws {
+    let made = try frame().select([col("id").list()])
+    expect(made.rowCount == 1 && made.columns[0].value(at: 0, as: Column.self)!.toArray(of: Int.self) == [0, 1, 2, 3])
+    expect(try frame().head(0).select([col("id").list()]).columns[0].value(at: 0, as: Column.self)!.count == 0)
+    // Lists of a nested type, one of each row's.
+    expect(try frame().grouped(by: [col("id")]).aggregated([col("a").list()]).columns[1].type == .List(.List(.I64)))
+}
+
+@test
+fn fieldsBecomeColumns() throws {
+    let nested = try frame().select([structOf([col("id"), col("a")]).renamed("s"), col("b")])
+    let made = try nested.unnested("s")
+    expect(made.schema.names == ["id", "a", "b"] && made.columns[0].toArray(of: Int.self) == [0, 1, 2, 3])
+    let holed = try nested.select([when(col("b").isNull, then: Expr.null, otherwise: col("s")).renamed("s")]).unnested("s")
+    expect(holed.columns[0].toArray(of: Int.self) == [0, 1, none, 3] && holed.columns[1].nullCount == 2)
+    expect(error { try nested.withColumns([lit(1).renamed("id")]).unnested("s") } == "columns 0 and 3 are both named 'id'")
+}
+
+@test
+fn otherColumnsAreRefused() {
+    expect(error { try frame().exploded(["id"]) } == "exploded([\"id\"]): there is no such operation on I64")
+    expect(error { try frame().unnested("a") } == "unnested(\"a\"): there is no such operation on List(I64)")
+    expect(error { try frame().exploded(["z"]) }.hasPrefix("there is no column 'z'"))
+    expect(error { try frame().unnested("z") }.hasPrefix("there is no column 'z'"))
+}

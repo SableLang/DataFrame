@@ -26,6 +26,18 @@ struct ExprEvaluator {
             case .RowCount => {
                 return Column(rowCounts(rowCount, groups))
             }
+            case .Nested(let operation, let operand) => {
+                let column = try self.evaluate(operand)
+                return Column(bound.type, ofChecked: column.chunks.map { nested(operation, $0, bound.type) })
+            }
+            case .Structure(let operands) => {
+                var columns: Column[>..] = []
+                for operand in operands {
+                    columns.append(try self.evaluate(operand))
+                }
+
+                return try self.each(bound, operands, columns) { structure($0, bound.type) }
+            }
             case .Aggregate(let aggregation, let operand) => {
                 let column = try self.evaluate(operand)
                 do {
@@ -174,6 +186,7 @@ fn comparison(_ operation: BinaryOperation, _ group: ChunkGroup, _ own: DataType
         case .F64    => comparedFloats(operation, group, F64.self)
         case .Bool   => comparedBools(operation, group)
         case .Binary => comparedBytes(operation, group)
+        default      => comparedNested(operation, group)
     }
 }
 

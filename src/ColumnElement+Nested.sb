@@ -1,0 +1,75 @@
+module DataFrame
+
+// Lists and structs as a column's elements: a list is a column of its values,
+// and a struct a row, with whatever nulls they have within.
+
+extension Column: ColumnElement {
+    public alias Failure = ColumnError
+
+    public static var defaultType: DataType => preconditionFailure("a column of lists needs its type where no list says it")
+
+    public var columnType: DataType => .List(type)
+
+    public static fn isStored(in type: DataType) -> Bool => type.physical == .List
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> Column {
+        return Column(chunk.children[0].sliced(chunk.run(at: index)))
+    }
+
+    /// Throws `ColumnError.TypeMismatch` for a list of other values.
+    public fn store(in builder: inout ColumnBuilder) throws(ColumnError) {
+        let expected = builder.children[0].type
+        if type != expected {
+            throw .TypeMismatch(expected: expected, found: type)
+        }
+
+        for chunk in chunks {
+            try builder.children[0].append(contentsOf: chunk)
+        }
+
+        builder.endRun()
+    }
+}
+
+extension Row: ColumnElement {
+    public alias Failure = ColumnError
+
+    public static var defaultType: DataType => preconditionFailure("a column of structs needs its type where no row says it")
+
+    public var columnType: DataType => .Struct(schema.fields)
+
+    public static fn isStored(in type: DataType) -> Bool => type.physical == .Struct
+
+    public static fn load(from chunk: ColumnChunk, at index: Int) -> Row {
+        return Row(of: fieldFrame(chunk), at: index)
+    }
+
+    /// Throws `ColumnError.TypeMismatch` for a row of other fields, or of the
+    /// same in another order.
+    public fn store(in builder: inout ColumnBuilder) throws(ColumnError) {
+        if columnType != builder.type {
+            throw .TypeMismatch(expected: builder.type, found: columnType)
+        }
+
+        for (at, series) in frame.columns.enumerated() {
+            for chunk in series.column.sliced(index..<index + 1).chunks {
+                try builder.children[at].append(contentsOf: chunk)
+            }
+        }
+    }
+}
+
+/// A Struct chunk's fields as a frame's columns.
+fn fieldFrame(_ chunk: ColumnChunk) -> DataFrame {
+    guard case .Struct(let fields) = chunk.type else {
+        preconditionFailure("\(chunk.type) has no fields")
+    }
+
+    var columns: Series[>..] = []
+    for (at, field) in fields.enumerated() {
+        columns.append(Series(field.name, Column(chunk.field(at: at))))
+    }
+
+    // The type's fields have a name each.
+    return try! DataFrame(columns)
+}

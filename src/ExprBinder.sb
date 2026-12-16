@@ -68,6 +68,29 @@ struct ExprBinder {
             case .Renamed(let inner, _) => {
                 return try self.bind(inner)
             }
+            case .Nested(let operation, let inner) => {
+                let operand = try self.bind(inner)
+                guard let type = operation.result(of: operand.type) else {
+                    throw .UnsupportedOperation(expression: node.text, types: [operand.type])
+                }
+
+                return BoundExpr { node: .Nested(operation, operand), type: type, source: node, shape: operand.shape }
+            }
+            case .Structure(let nodes) => {
+                var operands: BoundExpr[>..] = []
+                var fields: Field[>..] = []
+                var shape = ExprShape.Constant
+                for node in nodes {
+                    let operand = try self.bind(node)
+                    operands.append(operand)
+                    fields.append(Field(node.name ?? "literal", operand.type))
+                    shape = shape.with(operand.shape)
+                }
+
+                // Two of one name are refused as two columns are.
+                _ = try Schema(fields)
+                return BoundExpr { node: .Structure(operands), type: .Struct(fields), source: node, shape: shape }
+            }
             case .RowCount => {
                 return BoundExpr { node: .RowCount, type: .I64, source: node, shape: isGrouped ? .Groups : .Constant }
             }
@@ -168,6 +191,10 @@ struct ExprBinder {
 
         if operation.isComparison {
             guard let (first, second) = comparedTypes(left.type, right.type) else {
+                return none
+            }
+
+            if isNested(first) && operation != .Equal && operation != .NotEqual {
                 return none
             }
 

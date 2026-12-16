@@ -1,0 +1,140 @@
+module ExprNestedTests
+
+import DataFrame
+import Sable.Testing
+
+fn frame() -> DataFrame {
+    let rows = try! DataFrame([Series("x", [1, none, 3]), Series("y", ["a", "b", "c"])])
+    return try! DataFrame([
+        Series("id", [0, 1, 2, 3]),
+        Series("l", [Column([1, 2, none]), none, Column([] as Int[>..]), Column([1, 2, none])]),
+        Series("s", [rows.row(at: 0), none, rows.row(at: 1), rows.row(at: 0)]),
+    ])
+}
+
+/// The result as text, `-` for a null.
+fn texts(_ expression: Expr) throws(FrameError) -> String[>..] {
+    let made = try frame().select([expression.cast(to: .String)]).columns[0]
+    return made.toArray(of: String.self).map { $0 ?? "-" }
+}
+
+fn error(_ body: () throws(FrameError) -> Void) -> String {
+    do {
+        try body()
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+let l: Expr = col("l")
+let s: Expr = col("s")
+
+@test
+fn fieldsAndElementsAreReached() throws {
+    expect(try texts(s.field("x")) == ["1", "-", "-", "1"] && texts(s.field("y")) == ["a", "-", "b", "a"])
+    expect(try texts(l.element(at: 0)) == ["1", "-", "-", "1"] && texts(l.element(at: 2)) == ["-", "-", "-", "-"])
+    expect(try texts(l.element(at: -2)) == ["2", "-", "-", "2"] && texts(l.element(at: -4)) == ["-", "-", "-", "-"])
+    expect(try texts(l.elementCount()) == ["3", "-", "0", "3"])
+    expect(try texts(structOf([l, s]).field("s").field("y")) == ["a", "-", "b", "a"])
+}
+
+@test
+fn structsAreMade() throws {
+    expect(try texts(structOf([col("id"), lit("k").renamed("k"), l])) == [
+        "{id: 0, k: \"k\", l: [1, 2, null]}", "{id: 1, k: \"k\", l: null}", "{id: 2, k: \"k\", l: []}", "{id: 3, k: \"k\", l: [1, 2, null]}",
+    ])
+    expect(try frame().select([structOf([lit(1), lit(2).renamed("b")])]).rowCount == 1)
+    expect(error { _ = try frame().select([structOf([l, l])]) } == "columns 0 and 1 are both named 'l'")
+    expectPanic { _ = structOf([]) }
+}
+
+@test
+fn textsAreSplit() throws {
+    let made = try DataFrame([Series("t", ["a--b", none, "", "--", "é"])])
+    for type in [DataType.String, .Categorical] {
+        let parts = try made.select([col("t").cast(to: type).split(by: "--")]).columns[0]
+        expect(parts.type == .List(.String) && parts.isNull(at: 1))
+        expect([0, 2, 3, 4].map { at in
+            "\(parts.value(at: at, as: Column.self)!.toArray(of: String.self).map { $0! })"
+        } == ["[\"a\", \"b\"]", "[\"\"]", "[\"\", \"\"]", "[\"é\"]"])
+
+        expect(parts.value(at: 2, as: Column.self)!.count == 1)
+    }
+
+    expectPanic { _ = col("t").split(by: "") }
+}
+
+@test
+fn theyAreComparedWhole() throws {
+    let first = when(col("id") < 2, then: l, otherwise: l.first())
+    expect(try texts(l == first) == ["true", "-", "false", "true"] && texts(l != first) == ["false", "-", "true", "false"])
+    expect(try texts(s == s.first()) == ["true", "-", "false", "true"])
+    // The types differ, and become one.
+    expect(try texts(l == l.cast(to: .List(.F32))) == ["true", "-", "true", "true"])
+    expect(try frame().filter(l.isNull).rowCount == 1)
+}
+
+@test
+fn theyAreCastWithin() throws {
+    expect(try texts(l.cast(to: .List(.Bool))) == ["[true, true, null]", "-", "[]", "[true, true, null]"])
+    let wider = DataType.Struct([Field("x", .F64), Field("y", .Categorical)])
+    expect(try frame().select([s.cast(to: wider)]).schema.fields[0].type == wider)
+    expect(try texts(s.cast(to: wider)) == ["{x: 1.0, y: \"a\"}", "-", "{x: null, y: \"b\"}", "{x: 1.0, y: \"a\"}"])
+
+    let strings = try DataFrame([Series("t", [Column(["1"]), none, Column([] as String[>..]), Column(["2", "x"])])])
+    expect(error { _ = try strings.select([col("t").cast(to: .List(.I64))]) } == "col(\"t\").cast(to: List(I64)), row 3: 'x' does not make I64")
+    let made = try strings.select([col("t").cast(to: .List(.I64), orNull: true)]).columns[0]
+    expect(made.value(at: 3, as: Column.self)!.toArray(of: Int.self) == [2, none])
+
+    for type in [DataType.I64, .Struct([Field("x", .I64)]), .Struct([Field("y", .I64), Field("x", .I64)]), .List(.I64)] {
+        expect(error { _ = try frame().select([s.cast(to: type)]) }.contains("there is no such operation"), "\(type)")
+    }
+
+    expect(error { _ = try frame().select([l.element(at: 0).cast(to: .String).cast(to: .List(.String))]) }.contains("no such operation"))
+}
+
+@test
+fn theyAreGroupedAndJoined() throws {
+    for key in [l, s] {
+        let groups = try frame().grouped(by: [key]).aggregated([col("id").list(), key.count().renamed("n"), key.uniqueCount().renamed("u"), key.last().renamed("last")])
+        expect(try groups.select([col("id").cast(to: .String)]).columns[0].toArray(of: String.self) == ["[0, 3]", "[1]", "[2]"])
+        expect(groups.columns[2].toArray(of: Int.self) == [2, 0, 1] && groups.columns[3].toArray(of: Int.self) == [1, 1, 1])
+        let joined = try frame().joined(with: frame(), on: [key], kind: .Full)
+        expect(joined.rowCount == 7 && joined.columns[1].type == frame().columns[1].type)
+        expect(try frame().joined(with: frame(), on: [key], kind: .Anti).columns[0].toArray(of: Int.self) == [1])
+    }
+}
+
+@test
+fn theyAreReshaped() throws {
+    let twice = try DataFrame.concatenated([frame(), frame().select([col("id"), l.cast(to: .List(.F64)), s])], widensTypes: true)
+    expect(twice.rowCount == 8 && twice.schema.fields[1].type == .List(.F64))
+    let wide = try frame().grouped(by: []).pivoted(by: col("id"), [l.first()])
+    expect(wide.columnCount == 4 && wide.columns[1].nullCount == 1)
+    expect(try wide.unpivoted().columns[1].type == .List(.I64))
+    expect(error { _ = try frame().unpivoted([l, s]) }.contains("no type holds both"))
+    let other = try frame().select([structOf([col("id").renamed("x")])])
+    expect(error { _ = try DataFrame.concatenated([frame().select([s.renamed("x")]), other], widensTypes: true) }.contains("no type holds both"))
+}
+
+@test
+fn whatHasNoOrderIsRefused() {
+    for key in [l, s] {
+        let text = "\(key)"
+        for wrong in [key < key, key.min(), key.max(), key.sum(), key.mean(), key.variance(), -key, key + key] {
+            expect(error { _ = try frame().select([wrong]) }.hasPrefix("\(wrong): there is no such operation on "), "\(wrong)")
+        }
+
+        expect(error { _ = try frame().sorted(by: [key.ascending()]) }.hasPrefix("\(text).ascending(): there is no such operation"))
+        expect(error { _ = try frame().sorted(by: [key.descending()]) }.hasPrefix("\(text).descending(): there is no such"))
+        expect(error { _ = try frame().joinedAsOf(with: frame(), on: key) }.contains("there is no such operation"))
+    }
+
+    expect(error { _ = try frame().select([l.field("x")]) } == "col(\"l\").field(\"x\"): there is no such operation on List(I64)")
+    expect(error { _ = try frame().select([s.field("z")]) }.hasPrefix("col(\"s\").field(\"z\"): there is no such"))
+    expect(error { _ = try frame().select([s.element(at: 1)]) }.contains("element(at: 1)"))
+    expect(error { _ = try frame().select([s.elementCount()]) }.contains("elementCount()"))
+    expect(error { _ = try frame().select([l.split(by: ",")]) }.contains("split(by: \",\")"))
+    expect("\(structOf([col("id"), l + 1]))" == "structOf([col(\"id\"), col(\"l\") + 1])")
+}

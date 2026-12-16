@@ -1,0 +1,120 @@
+module ColumnElementNestedTests
+
+import DataFrame
+import Sable.Testing
+
+let points: DataType = .Struct([Field("x", .I64), Field("name", .String)])
+
+/// Lists with a null, an empty one, and a null within.
+fn lists() -> Column => try! Column([Column([1, none]), none, Column([] as Int[>..]), Column([3])])
+
+fn rows() -> DataFrame => try! DataFrame([Series("x", [1, none, 3]), Series("name", ["a", "b", none])])
+
+/// Structs with a null between.
+fn structs() -> Column => try! Column([rows().row(at: 0), none, rows().row(at: 1), rows().row(at: 2)])
+
+/// Every value as text.
+fn texts(_ column: Column) -> String[>..] {
+    let made = try! DataFrame([Series("a", column)]).select([col("a").cast(to: .String)]).columns[0]
+    return made.toArray(of: String.self).map { $0 ?? "-" }
+}
+
+fn joined(_ a: String[>..], _ b: String[:]) -> String[>..] {
+    var both = a
+    both.append(contentsOf: b)
+    return both
+}
+
+@test
+fn listsAreBuiltAndRead() throws {
+    let column = lists()
+    expect(column.type == .List(.I64) && column.count == 4 && column.nullCount == 1)
+    expect(column.value(at: 0, as: Column.self)!.toArray(of: Int.self) == [1, none])
+    expect((column.value(at: 1, as: Column.self)) == none && column.value(at: 2, as: Column.self)!.count == 0)
+    expect(column.toArray(of: Column.self)[3]!.toArray(of: Int.self) == [3])
+    expect(texts(column) == ["[1, null]", "-", "[]", "[3]"])
+}
+
+@test
+fn listsAreLaidOutAsArrowHasThem() {
+    let chunk = lists().chunks[0]
+    expect(chunk.buffers.count == 2 && chunk.buffers[0]![0] == 0b1101)
+    expect(chunk.buffers[1]!.reinterpreted(as: I64.self) == [0, 2, 2, 2, 3])
+    expect(chunk.children.count == 1 && chunk.children[0].type == .I64 && chunk.children[0].count == 3 && chunk.children[0].isNull(at: 1))
+    expect(chunk.categories == none)
+}
+
+@test
+fn structsAreBuiltAndRead() throws {
+    let column = structs()
+    expect(column.type == points && column.count == 4 && column.nullCount == 1)
+    expect(column.value(at: 0, as: Row.self)!.value(in: "x", as: Int.self) == 1)
+    expect((column.value(at: 1, as: Row.self)) == none)
+    expect(column.value(at: 2, as: Row.self)!.isNull(in: "x") && column.value(at: 2, as: Row.self)!.value(at: 1, as: String.self) == "b")
+    expect(texts(column) == ["{x: 1, name: \"a\"}", "-", "{x: null, name: \"b\"}", "{x: 3, name: null}"])
+    let chunk = column.chunks[0]
+    expect(chunk.buffers.count == 1 && chunk.children.count == 2 && chunk.children[1].count == 4)
+}
+
+@test
+fn eachIsNestedInTheOther() throws {
+    let listOfStructs = try Column([structs(), none, structs().sliced(1..<3)])
+    expect(listOfStructs.type == .List(points))
+    expect(texts(listOfStructs)[2] == "[null, {x: null, name: \"b\"}]")
+    expect(listOfStructs.value(at: 0, as: Column.self)!.value(at: 3, as: Row.self)!.value(in: "x", as: Int.self) == 3)
+
+    let frame = try DataFrame([Series("l", lists()), Series("s", structs())])
+    let structOfBoth = try Column([frame.row(at: 0), none, frame.row(at: 1)])
+    expect(structOfBoth.type == .Struct([Field("l", .List(.I64)), Field("s", points)]))
+    expect(texts(structOfBoth) == ["{l: [1, null], s: {x: 1, name: \"a\"}}", "-", "{l: null, s: null}"])
+
+    let deep = try Column([lists(), none, lists().sliced(3..<4)])
+    expect(deep.type == .List(.List(.I64)) && texts(deep) == ["[[1, null], null, [], [3]]", "-", "[[3]]"])
+    expect(deep.value(at: 2, as: Column.self)!.value(at: 0, as: Column.self)!.toArray(of: Int.self) == [3])
+}
+
+@test
+fn categoriesAndBoolsAreElements() throws {
+    let sizes = try Column([Column(["S", "L"], type: .Categorical), Column(["M", none, "S"], type: .Categorical)])
+    expect(sizes.type == .List(.Categorical) && texts(sizes) == ["[\"S\", \"L\"]", "[\"M\", null, \"S\"]"])
+    expect(try texts(Column([Column([true, none]), Column([false])])) == ["[true, null]", "[false]"])
+    let bytes: U8[:] = [1, 0xFF]
+    expect(try texts(Column([Column([bytes])])) == ["[0x01FF]"])
+}
+
+@test
+fn valuesOfOtherTypesAreRefused() {
+    expectThrows(ColumnError.TypeMismatch(expected: .I64, found: .String)) { _ = try Column([Column([1]), Column(["a"])]) }
+    let other = try! DataFrame([Series("y", [1])]).row(at: 0)
+    expectThrows(ColumnError.TypeMismatch(expected: points, found: .Struct([Field("y", .I64)]))) { _ = try Column([rows().row(at: 0), other]) }
+    let nothing: Column?[>..] = [none]
+    expectPanic { _ = try? Column(nothing) }
+    let noRow: Row?[>..] = [none]
+    expectPanic { _ = try? Column(noRow) }
+    expect((try? Column(nothing, type: .List(.Bool)))!.nullCount == 1)
+    expect((try? Column(noRow, type: points))!.nullCount == 1)
+}
+
+@test
+fn buildersAndChunksKeepThem() throws {
+    for column in [lists(), structs(), try Column([structs(), none, structs().sliced(0..<2)])] {
+        let all = texts(column)
+        expect(texts(column.sliced(1..<column.count)) == all[1...].toArray())
+        let both = try column.appending(column.sliced(1..<3)).rechunked()
+        expect(both.chunks.count == 1 && texts(both) == joined(all, all[1..<3]))
+        var builder = ColumnBuilder(column.type)
+        builder.appendNull()
+        try builder.append(contentsOf: column.sliced(1..<2).chunks[0])
+        try builder.append(contentsOf: column.chunks[0])
+        expect(texts(Column(builder.finish()))[2...].toArray() == all)
+    }
+}
+
+@test
+fn theyArePrinted() throws {
+    let frame = try DataFrame([Series("l", lists()), Series("s", structs())])
+    let table = "\(frame)"
+    expect(table.contains("List(I64)") && table.contains("[1, null]") && table.contains("{x: 1, name: \"a\"}"))
+    let long = try DataFrame([Series("l", [Column((0..<10000).map { $0 })])])
+    expect("\(long)".contains("[0, 1, 2") && "\(long)".contains("…"))
+}

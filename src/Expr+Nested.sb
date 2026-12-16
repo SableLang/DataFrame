@@ -1,0 +1,66 @@
+module DataFrame
+
+// Expressions that reach into Lists and Structs, and make them.
+
+extension Expr {
+    /// The values of a Struct's field, null where the Struct is too, and named
+    /// after the field.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("x", [1, 2]), Series("y", [3, none])])
+    /// let points = try! frame.select([structOf([col("x"), col("y")]).renamed("point")])
+    /// let y = try! points.select([col("point").field("y")])
+    /// assert(y.schema.names == ["y"] && y.columns[0].toArray(of: Int.self) == [3, none])
+    /// ```
+    public fn field(_ name: String) -> Expr => Expr(.Nested(.FieldNamed(name), node))
+
+    /// The value at a place of each List, from the end for one below 0: -1 is
+    /// the last. Null where the List has none there.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [Column([1, 2, 3]), none, Column([4])])])
+    /// assert(try! frame.select([col("a").element(at: 1)]).columns[0].toArray(of: Int.self) == [2, none, none])
+    /// assert(try! frame.select([col("a").element(at: -1)]).columns[0].toArray(of: Int.self) == [3, none, 4])
+    /// ```
+    public fn element(at index: Int) -> Expr => Expr(.Nested(.ElementAt(index), node))
+
+    /// How many values each List has, nulls among them; null for a null.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [Column([1, none]), none])])
+    /// assert(try! frame.select([col("a").elementCount()]).columns[0].toArray(of: Int.self) == [2, none])
+    /// ```
+    public fn elementCount() -> Expr => Expr(.Nested(.ElementCount, node))
+
+    /// The parts of each text between the separators, as a List: one more than
+    /// there are separators, the empty ones too; null for a null. Traps for a
+    /// separator without characters.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("tags", ["a,b", "", "c,"])])
+    /// let parts = try! frame.select([col("tags").split(by: ",")])
+    /// assert(parts.columns[0].type == .List(.String))
+    /// assert(parts.columns[0].value(at: 2, as: Column.self)!.toArray(of: String.self) == ["c", ""])
+    /// assert(try! parts.select([col("tags").elementCount()]).columns[0].toArray(of: Int.self) == [2, 1, 2])
+    /// ```
+    public fn split(by separator: String) -> Expr {
+        precondition(!separator.isEmpty, "a separator without characters")
+        return Expr(.Nested(.Split(separator: separator), node))
+    }
+}
+
+/// A Struct of the expressions' values, each a field of the name that it would
+/// have as a column; the Struct has the first one's unless renamed. It is never
+/// null itself. `DataFrame.unnested` goes the other way. Traps without an
+/// expression.
+///
+/// ```sable
+/// let frame = try! DataFrame([Series("x", [1, 2]), Series("y", ["a", "b"])])
+/// let made = try! frame.select([structOf([col("x"), col("y")]).renamed("both")])
+/// assert(made.columns[0].type == .Struct([Field("x", .I64), Field("y", .String)]))
+/// assert(made.columns[0].value(at: 1, as: Row.self)!.value(in: "y", as: String.self) == "b")
+/// ```
+public fn structOf(_ expressions: Expr[:]) -> Expr {
+    precondition(!expressions.isEmpty, "a Struct without fields")
+    return Expr(.Structure(expressions.map { $0.node }))
+}

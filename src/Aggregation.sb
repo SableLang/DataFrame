@@ -13,6 +13,7 @@ union Aggregation {
     UniqueCount
     First
     Last
+    List
     Quantile(F64)
     Variance(VarianceKind)
     StandardDeviation(VarianceKind)
@@ -29,6 +30,7 @@ union Aggregation {
                 case .UniqueCount                 => "uniqueCount()"
                 case .First                       => "first()"
                 case .Last                        => "last()"
+                case .List                        => "list()"
                 case .Quantile(let share)         => "quantile(\(share))"
                 case .Variance(let kind)          => kind == .Sample ? "variance()" : "variance(.Population)"
                 case .StandardDeviation(let kind) => kind == .Sample ? "standardDeviation()" : "standardDeviation(.Population)"
@@ -47,8 +49,10 @@ union Aggregation {
         }
 
         return match self {
-            case .Minimum | .Maximum | .First | .Last => type
-            case .Count | .UniqueCount                => .I64
+            case .Minimum | .Maximum   => isNested(type) ? none : type
+            case .First | .Last        => type
+            case .List                 => .List(type)
+            case .Count | .UniqueCount => .I64
             case .Sum => match type {
                 case .Decimal(_, let scale) => .Decimal(precision: 38, scale: scale)
                 default =>

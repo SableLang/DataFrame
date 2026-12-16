@@ -1,0 +1,67 @@
+module DataFrame
+
+/// A chunk to cast, and how.
+struct CastSource {
+    let chunk: ColumnChunk
+    let row: Int
+    let type: DataType
+    let orNull: Bool
+
+    /// The chunk of what each value becomes; a none is one that the type
+    /// cannot hold.
+    fn mapped<T: FixedWidthElement>(_ zero: T, _ made: (Int) -> T?) throws(RowFailure) -> ColumnChunk {
+        var values = T[>..](repeating: zero, count: chunk.count)
+        var isWhole = true
+        for at in 0..<chunk.count {
+            if let value = made(at) {
+                values[at] = value
+            } else {
+                isWhole = false
+            }
+        }
+
+        let validity = isWhole ? chunk.validity : try self.validity { made($0) != none }
+        return numbers(type, values, validity)
+    }
+
+    /// The rows that are neither null nor failed, which is only right with
+    /// 'orNull'.
+    fn validity(_ isMade: (Int) -> Bool) throws(RowFailure) -> Bitmap {
+        var valid = BitmapBuilder()
+        for at in 0..<chunk.count {
+            let isNull = chunk.isNull(at: at)
+            let made = !isNull && isMade(at)
+            if !isNull && !made && !orNull {
+                throw self.failure(at)
+            }
+
+            valid.append(made)
+        }
+
+        return valid.finish()
+    }
+
+    fn failure(_ at: Int) -> RowFailure {
+        return RowFailure { row: row + at, reason: "'\(valueText(Column(chunk), at: at))' does not make \(type)" }
+    }
+
+    /// A chunk built of what each value becomes, where a null is none.
+    fn built(_ add: (Int, inout ColumnBuilder) -> Bool) throws(RowFailure) -> ColumnChunk {
+        var builder = ColumnBuilder(type)
+        for at in 0..<chunk.count {
+            if chunk.isNull(at: at) {
+                builder.appendNull()
+            } else if !add(at, &builder) {
+                if !orNull {
+                    throw self.failure(at)
+                }
+
+                builder.appendNull()
+            }
+        }
+
+        return builder.finish()
+    }
+
+    fn with(_ chunk: ColumnChunk, _ type: DataType) -> CastSource => CastSource { chunk: chunk, row: row, type: type, orNull: orNull }
+}

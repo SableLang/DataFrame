@@ -62,6 +62,10 @@ public union FrameError: Error {
     /// the column, its type, and the type of those before it.
     NoCommonType(name: String, type: DataType, before: DataType)
 
+    /// Lists in one row of two columns that are to be turned to rows together
+    /// have not as many values.
+    UnequalLists(row: Int, name: String, count: Int, other: String, otherCount: Int)
+
     /// A value of an expression could not be worked out: for which row, none
     /// where it is the same for every one, and why.
     EvaluationFailed(expression: String, row: Int?, reason: String)
@@ -86,6 +90,8 @@ public union FrameError: Error {
             case .NothingToAggregate(let expression)           => "\(expression): an aggregate is of a value for each row, and there is only one"
             case .DifferentSchema(let frame, let difference)   => "frame \(frame): \(difference.description())"
             case .NoCommonType(let name, let type, let before) => "column '\(name)' is \(type), and those before it \(before): no type holds both, so cast them to one"
+            case .UnequalLists(let row, let name, let count, let other, let otherCount) =>
+                "row \(row): the list in column '\(name)' has \(count) \(count == 1 ? "value" : "values"), but that in column '\(other)' has \(otherCount)"
             case .EvaluationFailed(let expression, let row, let reason) =>
                 row == none ? "\(expression): \(reason)" : "\(expression), row \(row!): \(reason)"
         }

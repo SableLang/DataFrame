@@ -25,29 +25,30 @@ public struct ColumnBuilder {
     var bits: BitmapBuilder = BitmapBuilder()
     var offsets: I64[>..] = []
 
-    // A Categorical's: the code of each category, and the builder of their
-    // chunk, the only element.
+    // The code of each category of a Categorical.
     var codes: Dictionary<String, I32> = [:]
-    var dictionary: ColumnBuilder[>..] = []
+
+    // One for each of the chunk's children.
+    var children: ColumnBuilder[>..] = []
 
     /// A builder of no values yet. Traps for a type that is not valid
     /// (`DataType.isValid`).
     public init(_ type: DataType) {
         precondition(type.isValid, "there is no type \(type)")
         self.type = type
-        if type.physical == .Binary {
+        if type.physical == .Binary || type.physical == .List {
             offsets.append(0)
         }
 
-        if type == .Categorical {
-            dictionary.append(ColumnBuilder(.String))
+        for child in childTypes(of: type) {
+            children.append(ColumnBuilder(child))
         }
     }
 
     /// Adds a value, or a null for none. Traps where the type is not written
     /// as a T (`T.isStored(in:)`); throws, adding nothing, for a value the
     /// type cannot hold, which only a Decimal, a Date, a Datetime and a
-    /// Duration have.
+    /// Duration have, and a List and a Struct for values of other types.
     ///
     /// ```sable
     /// import Sable.Time
@@ -78,6 +79,10 @@ public struct ColumnBuilder {
             data.write(bytes: zeros[0..<width])
         } else if type == .Bool {
             bits.append(false)
+        } else if type.physical == .Struct {
+            for at in 0..<children.count {
+                children[at].appendNull()
+            }
         } else {
             self.endRun()
         }
@@ -96,6 +101,17 @@ public struct ColumnBuilder {
             bits.append(contentsOf: chunk.bits)
         } else if type == .Categorical {
             self.appendCodes(of: chunk)
+        } else if type.physical == .Struct {
+            for at in 0..<children.count {
+                try children[at].append(contentsOf: chunk.children[at])
+            }
+        } else if type.physical == .List {
+            let first = chunk.offsets[0]
+            let moved = I64(children[0].count) - first
+            try children[0].append(contentsOf: chunk.children[0].sliced(Int(first)..<Int(chunk.offsets[chunk.count])))
+            for offset in chunk.offsets[1...] {
+                offsets.append(offset + moved)
+            }
         } else if type.physical == .Binary {
             let first = chunk.offsets[0]
             let moved = I64(data.count) - first
@@ -119,22 +135,28 @@ public struct ColumnBuilder {
 
     /// The values added, as a chunk: the builder is empty after.
     public mutating fn finish() -> ColumnChunk {
-        let made = ColumnChunk(
+        var made: ColumnChunk[>..] = []
+        for at in 0..<children.count {
+            made.append(children[at].finish())
+        }
+
+        let chunk = ColumnChunk(
             type: type,
             count: count,
             validity: validity.count > 0 ? validity.finish() : none,
             data: data.takeBytes(),
             bits: bits.finish(),
             offsets: offsets,
-            dictionary: dictionary.isEmpty ? [] : [dictionary[0].finish()]
+            children: made
         )
         self = ColumnBuilder(type)
-        return made
+        return chunk
     }
 
-    /// Ends the String or Binary value whose bytes were just written.
+    /// Ends the String, Binary or List value whose bytes or elements were just
+    /// written.
     mutating fn endRun() {
-        offsets.append(I64(data.count))
+        offsets.append(I64(type.physical == .List ? children[0].count : data.count))
     }
 
     /// The code of a category, a new one where it has none yet.
@@ -145,13 +167,13 @@ public struct ColumnBuilder {
 
         let code = I32(codes.count)
         codes[category] = code
-        dictionary[0].append(category)
+        children[0].append(category)
         return code
     }
 
     mutating fn appendCodes(of chunk: ColumnChunk) {
         // Only the categories in use are taken, each looked up once.
-        var known = I32[>..](repeating: -1, count: chunk.dictionary[0].count)
+        var known = I32[>..](repeating: -1, count: chunk.children[0].count)
         let old = chunk.values(as: I32.self)
         for at in 0..<chunk.count {
             if chunk.isNull(at: at) {
@@ -161,7 +183,7 @@ public struct ColumnBuilder {
 
             let code = Int(old[at])
             if known[code] < 0 {
-                known[code] = self.code(of: .load(from: chunk.dictionary[0], at: code))
+                known[code] = self.code(of: .load(from: chunk.children[0], at: code))
             }
 
             data.writeI32(known[code])

@@ -12,13 +12,13 @@ fn numbers<T: FixedWidthElement>(_ type: DataType, _ values: T[:], _ validity: B
         data: values.bytes,
         bits: Bitmap(bytes: [], count: 0),
         offsets: [],
-        dictionary: []
+        children: []
     )
 }
 
 /// A chunk of Bools.
 fn bools(_ bits: Bitmap, _ validity: Bitmap?) -> ColumnChunk {
-    return ColumnChunk(type: .Bool, count: bits.count, validity: validity, data: [], bits: bits, offsets: [], dictionary: [])
+    return ColumnChunk(type: .Bool, count: bits.count, validity: validity, data: [], bits: bits, offsets: [], children: [])
 }
 
 /// The same values as another type that is laid out alike.
@@ -30,7 +30,7 @@ fn relabelled(_ chunk: ColumnChunk, _ type: DataType) -> ColumnChunk {
         data: chunk.data,
         bits: chunk.bits,
         offsets: chunk.offsets,
-        dictionary: chunk.dictionary
+        children: chunk.children
     )
 }
 
@@ -338,6 +338,11 @@ fn chosen(_ group: ChunkGroup, _ type: DataType) -> ColumnChunk {
     let holds = step == 1 ? held : packed(group.count) { _ in held[0] }
     let (value, other) = (group.chunks[1], group.chunks[2])
     let (first, second) = (group.steps[1], group.steps[2])
+    if isNested(type) {
+        let (both, start) = oneAfterOther(value, other)
+        return both.taking((0..<group.count).map { holds[$0] ? $0 * first : start + $0 * second })
+    }
+
     if type.physical == .Binary || type == .Categorical {
         var builder = ColumnBuilder(type)
         for at in 0..<group.count {
@@ -383,5 +388,5 @@ fn chosen(_ group: ChunkGroup, _ type: DataType) -> ColumnChunk {
         default => pick(0 as I128)
     }
 
-    return ColumnChunk(type: type, count: group.count, validity: validity, data: data, bits: Bitmap(bytes: [], count: 0), offsets: [], dictionary: [])
+    return ColumnChunk(type: type, count: group.count, validity: validity, data: data, bits: Bitmap(bytes: [], count: 0), offsets: [], children: [])
 }

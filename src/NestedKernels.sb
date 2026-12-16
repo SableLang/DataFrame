@@ -1,0 +1,149 @@
+module DataFrame
+
+// The loops of Lists and Structs.
+
+fn nested(_ operation: NestedOperation, _ chunk: ColumnChunk, _ type: DataType) -> ColumnChunk {
+    match operation {
+        case .FieldNamed(let name) => {
+            guard case .Struct(let fields) = chunk.type else {
+                preconditionFailure("\(chunk.type) has no fields")
+            }
+
+            return chunk.field(at: fields.firstIndex(where: { $0.name == name })!)
+        }
+        case .ElementAt(let index) => {
+            return picked(chunk.children[0], (0..<chunk.count).map {
+                let run = chunk.run(at: $0)
+                let at = index < 0 ? run.upperBound + index : run.lowerBound + index
+                return run.contains(at) ? at : -1
+            })
+        }
+        case .ElementCount => {
+            return numbers(type, (0..<chunk.count).map { I64(chunk.run(at: $0).count) }, chunk.validity)
+        }
+        case .Split(let separator) => {
+            return split(chunk, by: separator, type)
+        }
+    }
+}
+
+fn split(_ chunk: ColumnChunk, by separator: String, _ type: DataType) -> ColumnChunk {
+    var parts = ColumnBuilder(.String)
+    var ends: I64[>..] = [0]
+    for at in 0..<chunk.count {
+        if !chunk.isNull(at: at) {
+            for part in String.load(from: chunk, at: at).split(separator, omittingEmpty: false) {
+                parts.append(part)
+            }
+        }
+
+        ends.append(I64(parts.count))
+    }
+
+    return listChunk(type, ends, parts.finish(), chunk.validity)
+}
+
+fn structure(_ group: ChunkGroup, _ type: DataType) -> ColumnChunk {
+    var children: ColumnChunk[>..] = []
+    for (at, chunk) in group.chunks.enumerated() {
+        children.append(group.steps[at] == 1 ? chunk : chunk.taking(Int[>..](repeating: 0, count: group.count)))
+    }
+
+    return ColumnChunk(type: type, count: group.count, validity: none, data: [], bits: Bitmap(bytes: [], count: 0), offsets: [], children: children)
+}
+
+/// The values of both chunks in one, and where the second's start.
+fn oneAfterOther(_ first: ColumnChunk, _ second: ColumnChunk) -> (ColumnChunk, Int) {
+    return (Column(first.type, ofChecked: [first, second]).whole, first.count)
+}
+
+/// Whether two Lists or Structs are the same: with the same values, where null
+/// is one as any other, every NaN is the same, and 0 is -0.
+fn comparedNested(_ operation: BinaryOperation, _ group: ChunkGroup) -> ColumnChunk {
+    let (both, start) = oneAfterOther(group.chunks[0], group.chunks[1])
+    let ids = byValue(both).ids
+    let (first, second) = (group.steps[0], group.steps[1])
+    return bools(packed(group.count) { (ids[$0 * first] == ids[start + $0 * second]) == (operation == .Equal) }, group.validity())
+}
+
+/// A List's elements or a Struct's fields cast, each as one by itself.
+fn castNested(_ source: CastSource) throws(RowFailure) -> ColumnChunk {
+    let chunk = source.chunk
+    if case .Struct(let fields) = source.type {
+        var children: ColumnChunk[>..] = []
+        for (at, field) in fields.enumerated() {
+            children.append(try castChunk(source.with(chunk.field(at: at), field.type)))
+        }
+
+        return ColumnChunk(type: source.type, count: chunk.count, validity: chunk.validity, data: [], bits: chunk.bits, offsets: [], children: children)
+    }
+
+    guard case .List(let element) = source.type else {
+        preconditionFailure("\(source.type) is not nested")
+    }
+
+    // Only the elements there are: a null's place may have some.
+    let own = chunk.taking((0..<chunk.count).map { $0 })
+    do {
+        let elements = try castChunk(CastSource { chunk: own.children[0], row: 0, type: element, orNull: source.orNull })
+        return listChunk(source.type, own.offsets.toArray(), elements, own.validity)
+    } catch {
+        var row = 0
+        while own.offsets[row + 1] <= I64(error.row) {
+            row += 1
+        }
+
+        throw RowFailure { row: source.row + row, reason: error.reason }
+    }
+}
+
+/// The values as text: a List's in square brackets, a Struct's in curly ones
+/// after their names, and text in quotes. Only the first elements of a List,
+/// up to the limit, and any more as `…`.
+fn nestedTexts(_ chunk: ColumnChunk, limit: Int) -> String[>..] {
+    if case .Struct(let fields) = chunk.type {
+        let values = (0..<fields.count).map { nestedTexts(chunk.field(at: $0), limit: limit) }
+        return (0..<chunk.count).map { row in
+            if chunk.isNull(at: row) {
+                return "null"
+            }
+
+            var text = "{"
+            for (at, field) in fields.enumerated() {
+                text += "\(at == 0 ? "" : ", ")\(field.name): \(values[at][row])"
+            }
+
+            return text + "}"
+        }
+    }
+
+    if chunk.type.physical == .List {
+        return (0..<chunk.count).map { row in
+            if chunk.isNull(at: row) {
+                return "null"
+            }
+
+            let run = chunk.run(at: row)
+            let shown = smaller(run.count, limit)
+            var text = "["
+            for (at, value) in nestedTexts(chunk.children[0].sliced(run.lowerBound..<run.lowerBound + shown), limit: limit).enumerated() {
+                text += at == 0 ? value : ", \(value)"
+            }
+
+            return text + (shown < run.count ? ", …]" : "]")
+        }
+    }
+
+    if chunk.type == .Binary {
+        return (0..<chunk.count).map { valueText(Column(chunk), at: $0) }
+    }
+
+    let texts = try! castColumn(Column(chunk), to: .String, orNull: true).whole
+    return (0..<chunk.count).map {
+        guard let text = texts.value(at: $0, as: String.self) else {
+            return chunk.isNull(at: $0) ? "null" : "a value"
+        }
+
+        return isText(chunk.type) ? "\"\(text)\"" : text
+    }
+}

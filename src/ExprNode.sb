@@ -17,6 +17,10 @@ union ExprNode {
     Conditional(condition: ExprNode, value: ExprNode, other: ExprNode)
     Cast(ExprNode, type: DataType, orNull: Bool)
     Renamed(ExprNode, name: String)
+    Nested(NestedOperation, ExprNode)
+
+    /// A Struct of the values, each a field of its name.
+    Structure(ExprNode[>..])
     RowCount
     Aggregate(Aggregation, ExprNode)
 
@@ -31,8 +35,13 @@ union ExprNode {
                 case .Conditional(_, let value, let other) => value.name ?? other.name
                 case .Cast(let node, _, _)                 => node.name
                 case .Renamed(_, let name)                 => name
-                case .RowCount                             => "rowCount"
-                case .Aggregate(_, let node)               => node.name
+                case .Nested(let operation, let node) => match operation {
+                    case .FieldNamed(let name) => name
+                    default                    => node.name
+                }
+                case .Structure(let nodes)   => nodes[0].name
+                case .RowCount               => "rowCount"
+                case .Aggregate(_, let node) => node.name
             }
         }
     }
@@ -56,6 +65,15 @@ union ExprNode {
                     "when(\(condition.text), then: \(value.text), otherwise: \(other.text))"
                 case .Cast(let node, let type, let orNull) => "\(node.operandText).cast(to: \(type)\(orNull ? ", orNull: true" : ""))"
                 case .Renamed(let node, let name)          => "\(node.operandText).renamed(\"\(name)\")"
+                case .Nested(let operation, let node)      => "\(node.operandText).\(operation.text)"
+                case .Structure(let nodes) => {
+                    var text = ""
+                    for (at, node) in nodes.enumerated() {
+                        text += at == 0 ? node.text : ", \(node.text)"
+                    }
+
+                    return "structOf([\(text)])"
+                }
                 case .RowCount                             => "Expr.rowCount"
                 case .Aggregate(let aggregation, let node) => "\(node.operandText).\(aggregation.text)"
             }

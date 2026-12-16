@@ -44,7 +44,8 @@ extension DataFrame {
     ) throws(FrameError) -> DataFrame {
         let own = rightKey ?? key
         let values = try JoinKeys(self, other, [key], [own]).chunks[0]
-        if (direction == .Nearest || within != none) && !isNumeric(values.type) && !isTime(values.type) {
+        let isMeasured = direction == .Nearest || within != none
+        if isMeasured && !isNumeric(values.type) && !isTime(values.type) || isNested(values.type) {
             throw .UnsupportedOperation(expression: "\(key.node.operandText) - \(own.node.operandText)", types: [values.type, values.type])
         }
 

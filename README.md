@@ -14,8 +14,9 @@ chunks, with builders and slices that share storage. So are frames: a
 of rows of a `Serializable` struct and read back as them. Numeric columns share
 their memory with `Tensor`. Expressions are in: select, filter, columns added
 or replaced, rename and cast; and so are sorting, joins, group-by with its
-aggregates, pivot, unpivot and concat. The aggregate that makes lists and
-explode wait for List columns (#18). Everything after them is not there yet.
+aggregates, pivot, unpivot, concat and explode. Columns may hold Lists and
+Structs, one in the other too. Windows, time, text and the rest of the
+operations, and everything after them, are not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -197,6 +198,28 @@ assert(twice.rowCount == 6)
 `concatenated` puts rows under rows (`.Vertical`), with nulls for the columns a
 frame lacks (`.Diagonal`), or columns beside columns (`.Horizontal`). Types must
 be the same unless `widensTypes`.
+
+## Lists and Structs
+
+```sable
+import DataFrame
+
+let posts = try! DataFrame([Series("id", [1, 2, 3]), Series("tags", ["a,b", none, "b"])])
+let split = try! posts.withColumns([col("tags").split(by: ",")])
+assert(split.columns[1].type == .List(.String))
+assert(split.columns[1].value(at: 0, as: Column.self)!.toArray(of: String.self) == ["a", "b"])
+
+let tags = try! split.exploded(["tags"])
+let byTag = try! tags.grouped(by: [col("tags")]).aggregated([col("id").list()])
+assert(try! byTag.select([col("id").elementCount()]).columns[0].toArray(of: Int.self) == [1, 2, 1])
+
+let pairs = try! posts.select([structOf([col("id"), col("tags")]).renamed("post")])
+assert(try! pairs.select([col("post").field("id")]).columns[0].toArray(of: Int.self) == [1, 2, 3])
+```
+
+A List's value is read and written as a `Column`, and a Struct's as a `Row`.
+They group, join, compare with `==` and cast as other values do, but have no
+order to sort by. Typed rows do not read or write them yet.
 
 ## Columns
 
