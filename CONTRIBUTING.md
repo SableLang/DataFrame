@@ -9,7 +9,8 @@
 | `src/lib.sb` | the `DataFrame` module's index: its comment, and no declarations |
 | `src/<Folder>/<Type>.sb` | one file per type, named after it |
 | `tests/<Folder>/<Type>Tests.sb` | one per type, its module `<Type>Tests` |
-| `tools/` | the checks CI runs that the toolchain does not have |
+| `tools/` | the checks CI runs that the toolchain does not have, and what fetches or writes the files that tests read |
+| `tests/data/` | files that tests read; each is in `package.sb`'s `tests: TestSelection` |
 
 **One public type per file, named after it**, and nothing else in it: see
 [AGENTS.md](AGENTS.md).
@@ -33,6 +34,7 @@ the module `DataFrame`.
 | `Execution` | how a plan is run: morsels of rows, pipelines of steps, partial aggregates, the limit on memory |
 | `Csv` | CSV read, scanned and written, its types inferred |
 | `Json` | JSON and JSON Lines read and written, their columns and types inferred |
+| `Parquet` | Parquet read and scanned: its metadata, pages and encodings, and the row groups left out |
 | `Files` | what the formats share: where bytes come from, and how a frame is written a part at a time |
 | `Cleaning` | nulls filled and dropped, duplicates, value counts |
 | `Text` | searches, changes and measures of text |
@@ -58,6 +60,13 @@ sable fmt
 
 ```bash
 python3 -I tools/check-type-files.py
+```
+
+The tests of Parquet read Apache's own files too, and skip where they have not been
+fetched:
+
+```bash
+python3 -I tools/fetch-parquet-testing.py
 ```
 
 `--affected origin/master` runs only the tests a change since master can reach

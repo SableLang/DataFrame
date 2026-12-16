@@ -58,4 +58,31 @@ enum BinaryOperation {
     var isMethod: Bool => self == .FloorDivide || self == .Fill
 
     var isLogic: Bool => self == .And || self == .Or || self == .Xor
+
+    /// The comparison that holds where this one does not.
+    var negated: BinaryOperation {
+        get {
+            return match self {
+                case .Equal       => .NotEqual
+                case .NotEqual    => .Equal
+                case .Less        => .GreaterOrEqual
+                case .LessOrEqual => .Greater
+                case .Greater     => .LessOrEqual
+                default           => .Less
+            }
+        }
+    }
+
+    /// The comparison of the second with the first.
+    var turned: BinaryOperation {
+        get {
+            return match self {
+                case .Less           => .Greater
+                case .LessOrEqual    => .GreaterOrEqual
+                case .Greater        => .Less
+                case .GreaterOrEqual => .LessOrEqual
+                default              => self
+            }
+        }
+    }
 }

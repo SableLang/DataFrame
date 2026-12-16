@@ -19,8 +19,8 @@ and windows of time, text, what cleans data of nulls and duplicates, and
 statistics. Columns may hold Lists and Structs, one in the other too. All of it
 runs lazily as well: a `LazyFrame` makes the whole query one with less work
 before it runs, and runs it in parallel, some rows at a time. CSV, JSON and JSON
-Lines are read and written, and CSV is read lazily too, where a file may be larger
-than memory. Files of other kinds, and what comes after, are not there yet.
+Lines are read and written, and Parquet is read. CSV and Parquet are read lazily
+too, where a file may be larger than memory. Files of other kinds, and what comes after, are not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -451,6 +451,36 @@ print(try! frame.toJsonLines())
 and Decimals go by their digits, never through a float. Read with its schema, a
 frame that was written is the same again, NaN and the infinities too, which are
 texts as JSON has no numbers for them; Polars and pandas write nulls.
+
+## Parquet
+
+```sable
+import DataFrame
+
+fn report() throws(FrameError) {
+    let sales = try DataFrame.readParquet("sales.parquet")
+    sales.print()
+
+    let dear = try LazyFrame.scanParquet("sales.parquet").filter(col("price") > 100).select([col("shop")])
+    try dear.collect().print()
+}
+```
+
+`scanParquet` reads only the columns that the query uses, and only the row groups
+where its conditions may hold, by the least and greatest values that the file has of
+each column. Row groups are divided further where their pages end, so that several
+threads read one, and a file need not fit in memory.
+
+Every encoding and codec of the format is read but LZO, and so are nested columns:
+Lists and Structs as such, a Map as a List of Structs of its key and value. What has
+no DataType is the nearest to it: a time of day is a Duration since midnight, and
+UUIDs, intervals and shapes are Binary, as are texts that the file does not say are
+text. Spark's old INT96 timestamps are Datetimes of nanoseconds, or of
+`ParquetOptions.int96Unit`. Where this differs from pyarrow: a page with a checksum
+that is wrong is an error, without being asked to look; and an INT96 that
+nanoseconds do not reach is one too, where pyarrow has another moment for it. Files that are encrypted
+are not read, nor are Decimals of more than 38 digits. Writing Parquet is
+[#24](https://github.com/SableLang/DataFrame/issues/24).
 
 ## Lists and Structs
 

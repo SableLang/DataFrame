@@ -1,0 +1,179 @@
+module DataFrame
+
+/// What a column of a frame is made of in a Parquet file: one of its columns, or
+/// several that a List or a Struct is put together from.
+struct ParquetNode {
+    let name: String
+    let type: DataType
+    let shape: ParquetShape
+
+    /// From which definition level on it is not null.
+    let definition: Int
+
+    /// The columns of the file that it is made of.
+    var columns: ParquetColumn[>..] {
+        get {
+            return match shape {
+                case .Values(let column)        => [column]
+                case .Fields(let fields)        => fields.flatMap { $0.columns }
+                case .Elements(let nodes, _, _) => nodes[0].columns
+            }
+        }
+    }
+
+    /// Those that the rows of a file are made of.
+    static fn all(_ elements: ParquetElement[>..], _ options: ParquetOptions) throws(ParquetFailure) -> ParquetNode[>..] {
+        guard let root = elements.first else {
+            throw ParquetFailure { reason: "it has no schema" }
+        }
+
+        var reading = ParquetNodeReading(elements, options)
+        let nodes = try reading.children(root.childCount, ParquetPlace())
+        if reading.next != elements.count {
+            throw ParquetFailure { reason: "its schema has \(elements.count - reading.next) columns that are in none of its groups" }
+        }
+
+        return nodes
+    }
+}
+
+/// Where in a schema something is: what it is in.
+private struct ParquetPlace {
+    var path: String = ""
+    var definition: Int = 0
+    var repetition: Int = 0
+    var elementDefinition: Int = 0
+    var depth: Int = 0
+}
+
+/// Makes a tree of the elements of a schema, where each group comes before what it
+/// has.
+private struct ParquetNodeReading {
+    private let elements: ParquetElement[>..]
+    private let options: ParquetOptions
+    private var columnCount: Int = 0
+
+    /// The first is the root.
+    var next: Int = 1
+
+    init(_ elements: ParquetElement[>..], _ options: ParquetOptions) {
+        self.elements = elements
+        self.options = options
+    }
+
+    mutating fn children(_ count: Int, _ place: ParquetPlace) throws(ParquetFailure) -> ParquetNode[>..] {
+        var nodes: ParquetNode[>..] = []
+        for _ in 0..<larger(count, 0) {
+            nodes.append(try self.node(place))
+        }
+
+        return nodes
+    }
+
+    /// The next element, with all that it has.
+    private mutating fn node(_ place: ParquetPlace) throws(ParquetFailure) -> ParquetNode {
+        let element = try self.take(place)
+        let own = inside(element, place)
+        if element.repetition != .Repeated {
+            return try self.value(element, own)
+        }
+
+        // Repeated, but not said to be a List: one that is never null.
+        var one = own
+        one.elementDefinition = own.definition
+        return list(element.name, try self.value(element, one), place, one)
+    }
+
+    private mutating fn take(_ place: ParquetPlace) throws(ParquetFailure) -> ParquetElement {
+        if next >= elements.count {
+            throw ParquetFailure { reason: "its schema has fewer columns than its groups say" }
+        }
+
+        if place.depth > deepestColumn {
+            throw ParquetFailure { reason: "its schema is nested too deep" }
+        }
+
+        next += 1
+        return elements[next - 1]
+    }
+
+    /// What an element is, whether or not it repeats.
+    private mutating fn value(_ element: ParquetElement, _ place: ParquetPlace) throws(ParquetFailure) -> ParquetNode {
+        if let storage = element.storage {
+            let type = try within(place.path) { () throws(ParquetFailure) in try ParquetColumn.type(storage, element.annotation, options) }
+            let column = ParquetColumn {
+                index: columnCount,
+                path: place.path,
+                storage: storage,
+                annotation: element.annotation,
+                type: type,
+                definition: place.definition,
+                repetition: place.repetition,
+                elementDefinition: place.elementDefinition,
+            }
+            columnCount += 1
+            return ParquetNode { name: element.name, type: type, shape: .Values(column), definition: place.definition }
+        }
+
+        // What is put around the elements is not repeated in a group that only looks
+        // like a List or a Map.
+        let isList = element.annotation == .List || element.annotation == .Map
+        if isList && element.childCount == 1 && next < elements.count && elements[next].repetition == .Repeated {
+            return try self.listed(element, place)
+        }
+
+        let fields = try self.children(element.childCount, place)
+        let type = DataType.Struct(fields.map { Field($0.name, $0.type) })
+        if !type.isValid {
+            throw ParquetFailure { reason: "its group \(quoted(place.path)) has \(fields.isEmpty ? "no columns" : "two columns of one name")" }
+        }
+
+        return ParquetNode { name: element.name, type: type, shape: .Fields(fields), definition: place.definition }
+    }
+
+    /// A List or a Map, whose one child repeats: as a List's elements, or a group
+    /// around each, which older writers leave out.
+    private mutating fn listed(_ element: ParquetElement, _ place: ParquetPlace) throws(ParquetFailure) -> ParquetNode {
+        let repeated = try self.take(place)
+        var one = inside(repeated, place)
+        one.elementDefinition = one.definition
+        let isElement = repeated.storage != none
+            || repeated.childCount != 1
+            || element.annotation == .Map
+            || repeated.name == "array"
+            || repeated.name == "\(element.name)_tuple"
+            || (next < elements.count && elements[next].repetition == .Repeated)
+        let node = isElement ? try self.value(repeated, one) : try self.node(one)
+        return list(element.name, node, place, one)
+    }
+}
+
+/// Where what an element has is.
+private fn inside(_ element: ParquetElement, _ place: ParquetPlace) -> ParquetPlace {
+    var made = place
+    made.path = place.path.isEmpty ? element.name : "\(place.path).\(element.name)"
+    made.definition += element.repetition == .Required ? 0 : 1
+    made.repetition += element.repetition == .Repeated ? 1 : 0
+    made.depth += 1
+    return made
+}
+
+private fn list(_ name: String, _ element: ParquetNode, _ place: ParquetPlace, _ inner: ParquetPlace) -> ParquetNode {
+    return ParquetNode {
+        name: name,
+        type: .List(element.type),
+        shape: .Elements([element], repetition: inner.repetition, definition: inner.definition),
+        definition: place.definition,
+    }
+}
+
+/// What the body gives, its failure that of the column.
+fn within<T>(_ path: String, _ body: () throws(ParquetFailure) -> T) throws(ParquetFailure) -> T {
+    do {
+        return try body()
+    } catch {
+        throw ParquetFailure { reason: "column \(quoted(path)): \(error.reason)" }
+    }
+}
+
+private let deepestColumn: Int = 100

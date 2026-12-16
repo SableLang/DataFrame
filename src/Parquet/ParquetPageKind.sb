@@ -1,0 +1,12 @@
+module DataFrame
+
+/// What is in a page of a Parquet file.
+@derive(Equatable)
+enum ParquetPageKind {
+    Data
+
+    /// Of the format's second version: its levels are not compressed.
+    NewData
+    Dictionary
+    Other
+}

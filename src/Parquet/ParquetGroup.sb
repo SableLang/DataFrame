@@ -1,0 +1,65 @@
+module DataFrame
+
+/// A row group whose rows are about to be read.
+struct ParquetGroup {
+    let index: Int
+    let rowCount: Int
+    var columns: ParquetColumnPages[>..] = []
+
+    /// Why its columns cannot be read, if so.
+    var failure: ParquetFailure? = none
+
+    /// Divides the rows into ranges of about so many. A page that two ranges have
+    /// rows of is decompressed for each, so they end where the pages of the largest
+    /// column do, if there is an end near enough; none is larger than 'most'.
+    fn ranges(_ size: Int, most: Int) -> Range<Int>[>..] {
+        var ends: Int[>..] = []
+        var best = 0
+        var widest = 1
+        for column in columns {
+            let bytes = column.pages.reduce(0) { $0 + $1.bytes.count }
+            if bytes > best {
+                best = bytes
+                ends = column.pages.map { $0.row }
+            }
+
+            widest = column.pages.reduce(widest) { larger($0, $1.rowCount) }
+        }
+
+        // A page has to be gone through up to where a range begins, so there are only so
+        // many to a page.
+        let usual = smaller(larger(size, widest / rangesPerPage), most)
+        var ranges: Range<Int>[>..] = []
+        var (start, next) = (0, 0)
+        while start < rowCount {
+            var end = smaller(start + usual, rowCount)
+            while next < ends.count && ends[next] < start + larger(usual / 2, 1) {
+                next += 1
+            }
+
+            var found: Int? = none
+            while next < ends.count && ends[next] <= smaller(start + usual * 2, start + most) {
+                if found == none || (ends[next] - start - usual).magnitude < (found! - start - usual).magnitude {
+                    found = ends[next]
+                }
+
+                next += 1
+            }
+
+            if let found {
+                end = found
+                // Those gone past may be near the next end.
+                while next > 0 && ends[next - 1] > end {
+                    next -= 1
+                }
+            }
+
+            ranges.append(start..<end)
+            start = end
+        }
+
+        return ranges
+    }
+}
+
+private let rangesPerPage: Int = 16

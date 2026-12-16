@@ -1,0 +1,166 @@
+module LazyFrameParquetTests
+
+import DataFrame
+import Sable.IO
+import Sable.Math
+import Sable.Testing
+
+let directory: String = "tests/data/parquet"
+
+/// Of 300 rows in row groups of 128, with many small pages; 'id' counts them.
+let plain: String = "\(directory)/pyarrow-plain.parquet"
+
+fn options(morselSize: Int, degree: Int = 0, memoryLimit: Int? = none) -> QueryOptions {
+    var options = QueryOptions()
+    options.morselSize = morselSize
+    options.degree = degree
+    options.memoryLimit = memoryLimit
+    return options
+}
+
+/// The types and values as text.
+fn written(_ frame: DataFrame) -> String {
+    return "\(frame.schema)" + frame.table(TableFormat { width: none, rows: 10_000, valueWidth: 1000 })
+}
+
+@test
+fn onlyWhatIsUsedIsRead() throws {
+    let whole = try DataFrame.readParquet(plain)
+    let file = try LazyFrame.scanParquet(plain)
+    expect(try file.schema() == whole.schema)
+    let query = file.filter(col("id") >= 290).select([col("shop")])
+    // A path on Windows has backslashes, which are escaped there.
+    let steps = try query.explain().replacing("\\\\", with: "/")
+    expect(steps.contains("scan parquet \"tests/data/parquet/pyarrow-plain.parquet\", 1 of 31 columns: shop, where col(\"id\") >= 290"), steps)
+    let shops = try query.collect()
+    expect(shops.rowCount == 10)
+    expect(written(shops) == written(try whole.filter(col("id") >= 290).select([col("shop")])))
+    expect(try file.select([Expr.rowCount]).collect().columns[0].toArray(of: Int.self) == [300])
+    expect(try file.filter(col("id") < 0).collect().schema == whole.schema)
+}
+
+/// Ranges of rows begin and end within pages, and within Lists that go on over them.
+@test(arguments: ["pyarrow-plain", "pyarrow-dictionary", "pyarrow-delta-v2", "duckdb", "spark-v2"])
+fn anySizeOfMorselGivesTheSame(name: String) throws {
+    let file = try LazyFrame.scanParquet("\(directory)/\(name).parquet")
+    let whole = try file.collect(options(morselSize: 1_000_000))
+    let text = written(whole)
+    for size in [1, 7, 50, 129] {
+        expect(written(try file.collect(options(morselSize: size))) == text, "\(name) in \(size)")
+    }
+
+    expect(written(try file.collect(options(morselSize: 20, degree: 1, memoryLimit: 1 << 20))) == text)
+    expect(written(try file.head(133).collect(options(morselSize: 20))) == written(whole.head(133)))
+    expect(written(try file.sliced(40..<173).collect(options(morselSize: 20))) == written(whole.sliced(40..<173)))
+}
+
+/// Runs the body with the file, the start of whose first row group is beyond reading.
+fn withDamage(_ body: (LazyFrame) throws -> Void) throws {
+    let temporary = try Temp.directory()
+    defer {
+        try! temporary.remove()
+    }
+
+    var bytes = try File.readBytes(plain)
+    for at in 4..<(bytes.count / 4) {
+        bytes[at] = 0xFF
+    }
+
+    let path = "\(temporary.path.appending("damaged.parquet"))"
+    try File.writeBytes(path, bytes)
+    try body(try LazyFrame.scanParquet(path))
+}
+
+/// Row groups that a condition rules out are not looked at: here the first cannot be.
+@test
+fn rowGroupsThatCannotHaveRowsAreNotRead() throws {
+    try withDamage { file in
+        expectThrows(FrameError.self) { _ = try file.collect() }
+        fn count(_ condition: Expr) -> Int? => (try? file.filter(condition).select([col("id"), col("shop")]).collect())?.rowCount
+
+        let id = col("id")
+        expect(count(id >= 256) == 44)
+        expect(count(id > 290) == 9)
+        expect(count(id == 299) == 1)
+        expect(count(270 <= id) == 30)
+        expect(count(1000 < id) == 0)
+        expect(count(299 == id) == 1)
+        expect(count(id < 0) == 0)
+        expect(count(!(id < 256)) == 44)
+        expect(count(!((id < 256) | (id == 260))) == 43)
+        expect(count(!(id != 260)) == 1)
+        expect(count(id.isNull) == 0)
+        expect(count(!id.isNotNull) == 0)
+        expect(count((id > 280) & (col("shop") == "shop 1")) == 3)
+        expect(count((id == 280) | (id == 281)) == 2)
+        // These may have rows in all of them.
+        expect(count(id > 100) == none)
+        expect(count(id != 260) == none)
+        expect(count(id.isNotNull) == none)
+        expect(count(id + 1 > 290) == none)
+        expect(count((id == 280) | (col("shop") == "shop 1")) == none)
+    }
+}
+
+/// The value there, to compare with.
+fn value(_ column: Column, _ row: Int) -> Expr {
+    fn at<T: ColumnElement>(_ type: T.Type) -> T => column.toArray(of: type)[row]!
+    return match column.type {
+        case .I8     => lit(at(I8.self))
+        case .I32    => lit(at(I32.self))
+        case .I64    => lit(at(I64.self))
+        case .U8     => lit(at(U8.self))
+        case .U32    => lit(at(U32.self))
+        case .U64    => lit(at(U64.self))
+        case .F32    => lit(at(F32.self))
+        case .F64    => lit(at(F64.self))
+        case .String => lit(at(String.self))
+        case .Binary => lit(at(U8[:].self))
+        default      => lit(at(Decimal.self))
+    }
+}
+
+/// What is left out must be what the condition leaves out, of every type.
+@test(arguments: ["id", "i8", "i32", "u8", "u32", "u64", "f16", "f32", "f64", "text", "shop", "bytes", "d5", "d20"])
+fn aConditionGivesTheSameAsOnTheWhole(name: String) throws {
+    for path in [plain, "\(directory)/pyarrow-dictionary.parquet"] {
+        let whole = try DataFrame.readParquet(path)
+        let file = try LazyFrame.scanParquet(path)
+        let column = try whole.column(name).column
+        let one = col(name)
+        for row in [0, 77, 150, 298] {
+            if column.isNull(at: row) {
+                continue
+            }
+
+            let value = value(column, row)
+            for (at, condition) in [one < value, one >= value, one == value, one != value, !(one <= value), one.isNull].enumerated() {
+                let found = try file.filter(condition).select([col("id")]).collect().columns[0].toArray(of: Int.self)
+                let wanted = try whole.filter(condition).select([col("id")]).columns[0].toArray(of: Int.self)
+                expect(found == wanted, "row \(row), condition \(at)")
+            }
+        }
+    }
+}
+
+/// Floats whose least and greatest leave out NaN, which is past them here.
+@test
+fn nanIsNotRuledOut() throws {
+    try skip(if: !File.exists("target/parquet-testing/commit.txt"), "tools/fetch-parquet-testing.py has not fetched Apache's files")
+    for name in ["nan_in_stats", "single_nan", "floating_orders_nan_count", "float16_nonzeros_and_nans"] {
+        let path = "target/parquet-testing/data/\(name).parquet"
+        let whole = try DataFrame.readParquet(path)
+        for field in whole.schema.fields {
+            let one = col(field.name)
+            for condition in [one > 100.0, one < -100.0, one == F64.nan, one != 1.0, !(one < 1e30)] {
+                expect(try LazyFrame.scanParquet(path).filter(condition).collect().rowCount == whole.filter(condition).rowCount, "\(name), \(field.name)")
+            }
+        }
+    }
+}
+
+@test
+fn whatIsWrongWithAFileIsSaidWhenItIsScanned() throws {
+    expectThrows(FrameError.self) { _ = try LazyFrame.scanParquet("tests/data/no-such.parquet") }
+    expectThrows(FrameError.self) { _ = try LazyFrame.scanParquet("\(directory)/expected.txt") }
+}

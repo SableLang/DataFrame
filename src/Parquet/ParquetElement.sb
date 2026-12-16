@@ -1,0 +1,57 @@
+module DataFrame
+
+/// A column of a Parquet file's schema, or a group of those that follow it.
+struct ParquetElement {
+    var name: String = ""
+
+    /// How a column's values are stored; none for a group.
+    var storage: ParquetStorage? = none
+    var repetition: ParquetRepetition = .Required
+    var childCount: Int = 0
+    var annotation: ParquetAnnotation = .None
+
+    init(_ reader: inout ThriftReader) throws(ParquetFailure) {
+        var (code, length, converted, scale, precision): (Int?, Int, Int?, Int, Int) = (none, 0, none, 0, 0)
+        var logical: ParquetAnnotation? = none
+        var last = 0
+        while let type = try reader.field(after: &last) {
+            match last {
+                case 1 => code = try reader.int(type)
+                case 2 => length = try reader.int(type)
+                case 3 => {
+                    let number = try reader.int(type)
+                    let known: ParquetRepetition[>..] = [.Required, .Optional, .Repeated]
+                    if number < 0 || number >= known.count {
+                        throw ParquetFailure { reason: "its schema has a column that repeats in no known way, \(number)" }
+                    }
+
+                    repetition = known[number]
+                }
+                case 4 => name = try reader.text(type)
+                case 5 => childCount = try reader.int(type)
+                case 6 => converted = try reader.int(type)
+                case 7 => scale = try reader.int(type)
+                case 8 => precision = try reader.int(type)
+                case 10 => {
+                    try reader.check(type)
+                    logical = try .logical(&reader)
+                }
+                default => try reader.skip(type)
+            }
+        }
+
+        if let code {
+            guard let known = ParquetStorage.of(code, length: length) else {
+                throw ParquetFailure { reason: "its column \(quoted(name)) is stored in no known way, \(code)\(code == 7 ? " of \(length) bytes" : "")" }
+            }
+
+            storage = known
+        }
+
+        if let logical {
+            annotation = logical
+        } else if let converted {
+            annotation = .converted(converted, precision: precision, scale: scale)
+        }
+    }
+}

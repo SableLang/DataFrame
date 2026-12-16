@@ -261,7 +261,7 @@ fn picked(_ chunk: ColumnChunk, _ rows: Int[:]) -> ColumnChunk {
     return ColumnChunk(
         type: taken.type,
         count: taken.count,
-        validity: packed(rows.count) { rows[$0] >= 0 && !chunk.isNull(at: rows[$0]) },
+        validity: chunk.validity == none ? packed(rows.count) { rows[$0] >= 0 } : packed(rows.count) { rows[$0] >= 0 && !chunk.isNull(at: rows[$0]) },
         data: taken.data,
         bits: taken.bits,
         offsets: taken.offsets,

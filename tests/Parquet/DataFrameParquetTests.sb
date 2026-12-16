@@ -1,0 +1,248 @@
+module DataFrameParquetTests
+
+// What is expected of each file is what pyarrow reads from it, as
+// tools/write-parquet-fixtures.py writes it down.
+
+import DataFrame
+import Sable.IO
+import Sable.IO.Hashing
+import Sable.Testing
+import Sable.Text
+
+let directory: String = "tests/data/parquet"
+
+/// Apache's own files, where tools/fetch-parquet-testing.py has put them.
+let apache: String = "target/parquet-testing"
+
+private let digits: U8[>..] = "0123456789abcdef".utf8.toArray()
+
+fn hex(_ bytes: U8[:], _ made: inout U8[>..]) {
+    for byte in bytes {
+        made.append(digits[Int(byte >> 4)])
+        made.append(digits[Int(byte & 15)])
+    }
+}
+
+/// A value as tools/write-parquet-fixtures.py writes it.
+fn write(_ chunk: ColumnChunk, _ at: Int, _ made: inout U8[>..]) {
+    if chunk.isNull(at: at) {
+        made.append(utf8: "-")
+        return
+    }
+
+    match chunk.type {
+        case .I8                                   => made.append(utf8: "\(chunk.values(as: I8.self)[at])")
+        case .I16                                  => made.append(utf8: "\(chunk.values(as: I16.self)[at])")
+        case .I32 | .Date                          => made.append(utf8: "\(chunk.values(as: I32.self)[at])")
+        case .I64 | .Datetime(_, _) | .Duration(_) => made.append(utf8: "\(chunk.values(as: I64.self)[at])")
+        case .U8                                   => made.append(utf8: "\(chunk.values(as: U8.self)[at])")
+        case .U16                                  => made.append(utf8: "\(chunk.values(as: U16.self)[at])")
+        case .U32                                  => made.append(utf8: "\(chunk.values(as: U32.self)[at])")
+        case .U64                                  => made.append(utf8: "\(chunk.values(as: U64.self)[at])")
+        case .F32                                  => made.append(utf8: "\(chunk.values(as: F32.self)[at].bits)")
+        case .F64                                  => made.append(utf8: "\(chunk.values(as: F64.self)[at].bits)")
+        case .Decimal(_, _)                        => made.append(utf8: "\(chunk.values(as: I128.self)[at])")
+        case .Bool                                 => made.append(utf8: chunk.value(at: at, as: Bool.self)! ? "1" : "0")
+        case .String                               => hex(chunk.value(at: at, as: String.self)!.utf8.toArray(), &made)
+        case .Binary                               => hex(chunk.value(at: at, as: U8[:].self)!, &made)
+        case .Struct(_) => {
+            made.append(utf8: "{")
+            for (index, child) in chunk.children.enumerated() {
+                made.append(utf8: index == 0 ? "" : ",")
+                write(child, at, &made)
+            }
+
+            made.append(utf8: "}")
+        }
+        default => {
+            let offsets = chunk.buffers[1]!.reinterpreted(as: I64.self)
+            made.append(utf8: "[")
+            for index in offsets[at]..<offsets[at + 1] {
+                made.append(utf8: index == offsets[at] ? "" : ",")
+                write(chunk.children[0], Int(index), &made)
+            }
+
+            made.append(utf8: "]")
+        }
+    }
+}
+
+/// The rows, the columns, and the CRC-32 of all the values.
+fn summary(_ frame: DataFrame) -> String {
+    var text: U8[>..] = []
+    for (index, series) in frame.columns.enumerated() {
+        for chunk in series.column.chunks {
+            for row in 0..<chunk.count {
+                text.append(utf8: text.isEmpty ? "" : "\n")
+                text.append(utf8: "\(index):")
+                write(chunk, row, &text)
+            }
+        }
+    }
+
+    var sum: U8[>..] = []
+    hex(Crc32.hash(text).bigEndianBytes(), &sum)
+    return "\(frame.rowCount) \(frame.columnCount) \(try! String.fromUtf8(sum))"
+}
+
+fn error(_ body: () throws(FrameError) -> Void) -> String {
+    do {
+        try body()
+        return "nothing"
+    } catch {
+        return error.description()
+    }
+}
+
+/// With moments that reach as far as Spark's do.
+fn options(degree: Int = 0) -> ParquetOptions {
+    var options = ParquetOptions()
+    options.int96Unit = .Microsecond
+    options.degree = degree
+    return options
+}
+
+/// What is expected of each file that a list names.
+fn expected(_ list: String) throws -> (name: String, values: String)[>..] {
+    return try File.readLines("\(directory)/\(list)").filter { !$0.isEmpty }.map { line in
+        // Why it is not what pyarrow reads follows a '#'.
+        let words = line.split("#")[0].trimmed().split(" ", maxSplits: 1)
+        return ("\(words[0])", "\(words[1])")
+    }
+}
+
+fn check(_ path: String, _ values: String) {
+    if values.hasPrefix("! ") {
+        let found = error { () throws(FrameError) in _ = try DataFrame.readParquet(path, options()) }
+        expect(found.hasPrefix("cannot read "), "\(path): \(found)")
+        expect(found.contains(values.replacing("! ", with: "")), "\(path): \(found)")
+        return
+    }
+
+    do {
+        let found = summary(try DataFrame.readParquet(path, options()))
+        expect(found == values, "\(path): \(found), and not \(values)")
+    } catch {
+        expect(false, "\(path): \(error)")
+    }
+}
+
+@test
+fn whatPyarrowDuckDbAndSparkWriteIsRead() throws {
+    let files = try expected("expected.txt")
+    require(files.count >= 9)
+    for (name, values) in files {
+        check("\(directory)/\(name)", values)
+    }
+}
+
+@test
+fn apachesFilesAreRead() throws {
+    try skip(if: !File.exists("\(apache)/commit.txt"), "tools/fetch-parquet-testing.py has not fetched them")
+    let files = try expected("parquet-testing.txt")
+    expect(files.count == 110)
+    for (name, values) in files {
+        // 2 GiB of text, in two values: too much for some machines.
+        if values != "- - -" {
+            check("\(apache)/\(name)", values)
+        }
+    }
+}
+
+@test
+fn typesAreTheFiles() throws {
+    let frame = try DataFrame.readParquet("\(directory)/pyarrow-plain.parquet")
+    fn type(_ name: String) -> DataType => frame.schema.type(of: name)!
+    expect(type("flag") == .Bool)
+    expect(type("i8") == .I8)
+    expect(type("u64") == .U64)
+    expect(type("f16") == .F32)
+    expect(type("text") == .String)
+    expect(type("bytes") == .Binary)
+    expect(type("fixed") == .Binary)
+    expect(type("d20") == .Decimal(precision: 20, scale: 2))
+    expect(type("date") == .Date)
+    expect(type("clock") == .Duration(unit: .Millisecond))
+    expect(type("clock64") == .Duration(unit: .Microsecond))
+    expect(type("at") == .Datetime(unit: .Millisecond, zone: "UTC"))
+    expect(type("nanos") == .Datetime(unit: .Nanosecond, zone: none))
+    let item = DataType.Struct([Field("x", .I32), Field("tags", .List(.String))])
+    expect(type("items") == .List(item))
+    expect(type("struct") == item)
+    expect(type("map") == .List(.Struct([Field("key", .String), Field("value", .I32)])))
+    expect(try frame.column("id").toArray(of: Int.self)[299] == 299)
+}
+
+@test(arguments: [1, 2, 7])
+fn anyNumberOfThreadsReadsTheSame(degree: Int) throws {
+    for name in ["pyarrow-plain", "pyarrow-dictionary"] {
+        let path = "\(directory)/\(name).parquet"
+        expect(try summary(DataFrame.readParquet(path, options(degree: degree))) == summary(DataFrame.readParquet(path, options())))
+    }
+}
+
+@test
+fn bytesAreReadAsAFileIs() throws {
+    let path = "\(directory)/duckdb.parquet"
+    expect(try summary(DataFrame.parseParquet(bytes: File.readBytes(path))) == summary(DataFrame.readParquet(path)))
+}
+
+@test
+fn whatIsNotParquetIsAnError() throws {
+    let notParquet = "cannot read Parquet: it is not Parquet: it does not begin and end with PAR1"
+    expect(error { () throws(FrameError) in _ = try DataFrame.parseParquet(bytes: []) } == "cannot read Parquet: it is not Parquet: it has 0 bytes")
+    expect(error { () throws(FrameError) in _ = try DataFrame.parseParquet(bytes: "PAR1".utf8.toArray()) } == "cannot read Parquet: it is not Parquet: it has 4 bytes")
+    expect(error { () throws(FrameError) in _ = try DataFrame.parseParquet(bytes: "PAR1 of no length".utf8.toArray()) } == notParquet)
+    expect(error { () throws(FrameError) in _ = try DataFrame.readParquet("tests/data/no-such.parquet") }.hasPrefix("cannot read "))
+    let encrypted = error { () throws(FrameError) in _ = try DataFrame.parseParquet(bytes: "PARE0000PARE".utf8.toArray()) }
+    expect(encrypted.contains("encrypted"), encrypted)
+    let long = error { () throws(FrameError) in _ = try DataFrame.parseParquet(bytes: "PAR1~~~~PAR1".utf8.toArray()) }
+    expect(long.contains("its metadata is said to have"), long)
+}
+
+@test
+fn aDamagedPageIsAnError() throws {
+    var bytes = try File.readBytes("\(directory)/pyarrow-plain.parquet")
+    // Within the first pages, which have checksums.
+    bytes[60] ^= 0x10
+    let found = error { () throws(FrameError) in _ = try DataFrame.parseParquet(bytes: bytes) }
+    expect(found.hasPrefix("cannot read Parquet: row group 0, column \"id\": "), found)
+}
+
+/// Whatever is in a file, reading it ends with a frame or a FrameError.
+@test
+fn noFileStopsTheProgram() throws {
+    var state: U64 = 0x9E37_79B9_7F4A_7C15
+    fn next(_ below: Int) -> Int {
+        state ^= state << 13
+        state ^= state >> 7
+        state ^= state << 17
+        return Int(state % U64(below))
+    }
+
+    for (name, _) in try expected("expected.txt") {
+        let bytes = try File.readBytes("\(directory)/\(name)")
+        let foot = bytes.count - 8 - Int(bytes.readU32(at: bytes.count - 8, endian: .Little))
+        var failed = 0
+        for round in 0..<60 {
+            var damaged = bytes
+            if round % 8 == 7 {
+                damaged = bytes[..<next(bytes.count)].toArray()
+            } else {
+                for _ in 0...next(3) {
+                    // Half of them in what the file says of itself.
+                    let at = next(2) == 0 ? next(bytes.count) : foot + next(bytes.count - foot)
+                    damaged[at] = next(3) == 0 ? (next(2) == 0 ? 0xFF : 0x7F) : U8(next(256))
+                }
+            }
+
+            do {
+                _ = try DataFrame.parseParquet(bytes: damaged, options(degree: 1))
+            } catch {
+                failed += 1
+            }
+        }
+
+        expect(failed > 0, name)
+    }
+}

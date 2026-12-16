@@ -1,0 +1,26 @@
+module DataFrame
+
+import Sable.IO
+
+extension LazyFrame {
+    /// A query over a Parquet file, read when the query is run: only the columns that
+    /// it uses, and only the row groups where the conditions on them may hold, by the
+    /// least and greatest values that the file has of each. As `DataFrame.readParquet`
+    /// otherwise.
+    ///
+    /// The file is read some rows at a time, so it may be larger than memory where the
+    /// query does not need all of them at once: `collect` says which steps do. What
+    /// the file says of itself is read at once, so that this throws what is wrong
+    /// with that. The file must not change until the query has run.
+    ///
+    /// ```sable
+    /// do {
+    ///     _ = try LazyFrame.scanParquet("no-such-file.parquet").filter(col("price") > 2).collect()
+    /// } catch {
+    ///     assert(error.description().hasPrefix("cannot read no-such-file.parquet: "))
+    /// }
+    /// ```
+    public static fn scanParquet(_ path: some PathLike, _ options: ParquetOptions = ParquetOptions()) throws(FrameError) -> LazyFrame {
+        return LazyFrame(PlanNode(.Scan(ScanStep { source: try ParquetSource(.File(path.filePath), options) }), []))
+    }
+}

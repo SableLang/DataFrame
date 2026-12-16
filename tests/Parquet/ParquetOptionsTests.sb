@@ -1,0 +1,23 @@
+module ParquetOptionsTests
+
+import DataFrame
+import Sable.Testing
+
+let path: String = "tests/data/parquet/spark-int96.parquet"
+
+@test
+fn defaults() {
+    let options = ParquetOptions()
+    expect(options.int96Unit == .Nanosecond)
+    expect(options.degree == 0)
+}
+
+/// Spark's Timestamps of old, whose unit the file does not say.
+@test(arguments: [(TimeUnit.Nanosecond, 1_774_749_599_123_456_000), (.Microsecond, 1_774_749_599_123_456), (.Millisecond, 1_774_749_599_123)])
+fn int96IsOfTheUnitAskedFor(unit: TimeUnit, first: I64) throws {
+    var options = ParquetOptions()
+    options.int96Unit = unit
+    let column = try DataFrame.readParquet(path, options).column("ts").column
+    expect(column.type == .Datetime(unit: unit, zone: none))
+    expect(column.chunks[0].values(as: I64.self)[0] == first)
+}

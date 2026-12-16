@@ -1,0 +1,14 @@
+module DataFrame
+
+/// How a column of a frame is put together from columns of a Parquet file.
+union ParquetShape {
+    /// The values of one, as they are.
+    Values(ParquetColumn)
+
+    /// A Struct's.
+    Fields(ParquetNode[>..])
+
+    /// A List's: the one node is that of its elements, each of which begins at the
+    /// repetition level or below, and is there from the definition level on.
+    Elements(ParquetNode[>..], repetition: Int, definition: Int)
+}

@@ -1,0 +1,9 @@
+module DataFrame
+
+/// How often a column of Parquet has a value in what it is in.
+@derive(Equatable)
+enum ParquetRepetition {
+    Required
+    Optional
+    Repeated
+}

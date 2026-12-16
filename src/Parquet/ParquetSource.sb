@@ -1,0 +1,56 @@
+module DataFrame
+
+/// A Parquet file as the start of a lazy query, its columns known and its rows not
+/// read.
+final class ParquetSource: ScanSource {
+    private let input: ByteSource
+    private let bytes: U8[>..]
+    private let metadata: ParquetMetadata
+    private let nodes: ParquetNode[>..]
+    let schema: Schema
+
+    /// Reads what the file says of itself.
+    init(_ input: ByteSource, _ options: ParquetOptions) throws(FrameError) {
+        self.input = input
+        bytes = try input.open()
+        do {
+            metadata = try ParquetMetadata(bytes)
+            nodes = try ParquetNode.all(metadata.elements, options)
+        } catch {
+            throw .Unreadable(source: input.name, reason: error.reason)
+        }
+
+        schema = try Schema(nodes.map { Field($0.name, $0.type) })
+    }
+
+    var text: String {
+        get {
+            return match input {
+                case .File(let path) => "parquet \(quoted("\(path)"))"
+                case .Memory(_, _)   => "parquet"
+            }
+        }
+    }
+
+    var isAtHand: Bool => false
+
+    fn isSame(as other: any ScanSource) -> Bool => (other as? ParquetSource) === self
+
+    fn reader(_ names: String[>..], where condition: Expr?, _ options: QueryOptions) throws(FrameError) -> any MorselReader {
+        var groups: (Int, ParquetRowGroup)[>..] = []
+        for (at, group) in metadata.groups.enumerated() {
+            let pruning = ParquetPruning { nodes: nodes, group: group, isOrdered: metadata.isOrdered ?? [] }
+            if condition == none || pruning.mayBe(true, condition!.node) {
+                groups.append((at, group))
+            }
+        }
+
+        let reading = ParquetReading {
+            bytes: bytes,
+            source: input.name,
+            nodes: names.map { nodes[schema.index(of: $0)!] },
+            schema: try Schema(names.map { Field($0, schema.type(of: $0)!) }),
+        }
+        return ParquetMorsels(reading, groups, options)
+    }
+}

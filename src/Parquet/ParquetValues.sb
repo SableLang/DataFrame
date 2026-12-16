@@ -1,0 +1,374 @@
+module DataFrame
+
+import Sable.Core
+
+/// The values of a column, as its pages add them.
+struct ParquetValues {
+    private let column: ParquetColumn
+    private var chunks: ColumnChunk[>..] = []
+
+    // What is stored, as it is: bytes, and for those of their own length each, where
+    // they end; or bits.
+    private var data: ByteBuffer = ByteBuffer(endian: .Little)
+    private var ends: I64[>..] = [0]
+    private var bits: BitmapBuilder = BitmapBuilder()
+    private var storedCount: Int = 0
+
+    // Where each value is, in the dictionary or in what is stored, -1 for a null. Empty
+    // while what is stored is all of them.
+    private var places: Int[>..] = []
+    private var dictionary: ColumnChunk? = none
+
+    init(_ column: ParquetColumn) {
+        self.column = column
+    }
+
+    /// Adds so many values that a page has after the ones skipped, and the nulls
+    /// among them: 'levels' has the definition level of each, where one may be null.
+    mutating fn add(
+        _ bytes: U8[:],
+        _ encoding: Int,
+        _ dictionary: ColumnChunk?,
+        skipping skipped: Int,
+        count: Int,
+        levels: I32[>..]?
+    ) throws(ParquetFailure) {
+        let isCoded = encoding == 2 || encoding == 8
+        if isCoded != (self.dictionary != none) {
+            try self.close()
+        }
+
+        if isCoded {
+            guard let dictionary else {
+                throw ParquetFailure { reason: "a page has places in a dictionary, and there is none" }
+            }
+
+            self.dictionary = dictionary
+            let codes = count == 0 ? [] : try self.codes(bytes, dictionary.count, skipped, count)
+            self.place(codes, levels)
+            return
+        }
+
+        let start = storedCount
+        if count > 0 {
+            try self.store(bytes, encoding, skipped, count)
+            storedCount += count
+        }
+
+        let isWhole = levels == none || levels!.count == count
+        if isWhole && places.isEmpty {
+            return
+        }
+
+        if places.isEmpty {
+            places = (0..<start).toArray()
+        }
+
+        self.place(from: start, count, levels)
+    }
+
+    /// Adds one value as a statistic has it: without its length.
+    mutating fn add(whole bytes: U8[:]) throws(ParquetFailure) {
+        if let width = column.storage.width, bytes.count != width {
+            throw ParquetFailure { reason: "a value has \(bytes.count) bytes, and not \(width)" }
+        }
+
+        if column.storage == .Bits {
+            bits.append(!bytes.isEmpty && bytes[0] != 0)
+        }
+
+        data.write(bytes: bytes)
+        ends.append(I64(data.count))
+        storedCount += 1
+    }
+
+    /// Adds a dictionary's values, which are so many.
+    mutating fn add(dictionary bytes: U8[:], count: Int) throws(ParquetFailure) {
+        // One that was written as if its values had a length each is read as others.
+        if case .FixedBytes(let width) = column.storage, bytes.count != count * width {
+            throw ParquetFailure { reason: "a dictionary of \(count) values of \(width) bytes has \(bytes.count)" }
+        }
+
+        if count > 0 {
+            try self.store(bytes, 0, 0, count)
+            storedCount += count
+        }
+    }
+
+    /// All of them.
+    mutating fn finish() throws(ParquetFailure) -> ColumnChunk {
+        try self.close()
+        return chunks.count == 1 ? chunks[0] : Column(column.type, ofChecked: chunks.filter { $0.count > 0 }).whole
+    }
+
+    /// Adds the places in a dictionary, and -1 for each null.
+    private mutating fn place(_ codes: I32[>..], _ levels: I32[>..]?) {
+        guard let levels, levels.count != codes.count else {
+            for code in codes {
+                places.append(Int(code))
+            }
+
+            return
+        }
+
+        let full = I32(column.definition)
+        var at = 0
+        for level in levels {
+            if level == full {
+                places.append(Int(codes[at]))
+                at += 1
+            } else {
+                places.append(-1)
+            }
+        }
+    }
+
+    /// Adds the places of so many that follow one another in what is stored, and -1 for
+    /// each null.
+    private mutating fn place(from start: Int, _ count: Int, _ levels: I32[>..]?) {
+        guard let levels, levels.count != count else {
+            for at in start..<(start + count) {
+                places.append(at)
+            }
+
+            return
+        }
+
+        let full = I32(column.definition)
+        var next = start
+        for level in levels {
+            let isThere = level == full
+            places.append(isThere ? next : -1)
+            next += isThere ? 1 : 0
+        }
+    }
+
+    private fn codes(_ bytes: U8[:], _ size: Int, _ skipped: Int, _ count: Int) throws(ParquetFailure) -> I32[>..] {
+        guard let width = bytes.first, width <= 32 else {
+            throw ParquetFailure { reason: "a page has places of \(bytes.isEmpty ? "no" : "\(bytes[0])") bits in a dictionary" }
+        }
+
+        let codes = try runs(bytes[1...], width: Int(width), skipping: skipped, count: count)
+        var most: U32 = 0
+        for code in codes {
+            let code = code unchecked as U32
+            most = code > most ? code : most
+        }
+
+        if Int(most) >= size {
+            throw ParquetFailure { reason: "a page has place \(most) in a dictionary of \(size) values" }
+        }
+
+        return codes
+    }
+
+    /// Makes a chunk of what there is.
+    private mutating fn close() throws(ParquetFailure) {
+        if let dictionary {
+            chunks.append(picked(dictionary, places))
+        } else if storedCount > 0 || !places.isEmpty {
+            let values = try parquetChunk(column, data.takeBytes(), ends, bits.finish(), storedCount)
+            chunks.append(places.isEmpty ? values : spread(values, places))
+        }
+
+        dictionary = none
+        places = []
+        data = ByteBuffer(endian: .Little)
+        ends = [0]
+        storedCount = 0
+    }
+
+    // MARK: How values are written
+
+    private mutating fn store(_ bytes: U8[:], _ encoding: Int, _ skipped: Int, _ count: Int) throws(ParquetFailure) {
+        match (encoding, column.storage) {
+            case (0, .Bits) => {
+                if skipped + count > bytes.count * 8 {
+                    throw fewValues
+                }
+
+                bits.append(contentsOf: Bitmap(bytes, from: skipped, count: count))
+            }
+            case (3, .Bits) => {
+                if bytes.count < 4 {
+                    throw fewValues
+                }
+
+                let size = Int(bytes.readU32(at: 0, endian: .Little))
+                for bit in try runs(bytes[4..<smaller(4 + size, bytes.count)], width: 1, skipping: skipped, count: count) {
+                    bits.append(bit == 1)
+                }
+            }
+            case (0, .Bytes)                       => try self.storeBytes(bytes, skipped, count)
+            case (5, .Int32) | (5, .Int64)         => try self.storeDeltas(bytes, skipped, count)
+            case (6, .Bytes)                       => try self.storeLengths(bytes, skipped, count)
+            case (7, .Bytes) | (7, .FixedBytes(_)) => try self.storePrefixes(bytes, skipped, count)
+            case (10, .Float) | (10, .Double)      => data.write(bytes: try alp(bytes, width: column.storage.width!, skipping: skipped, count: count))
+            default => {
+                guard let width = column.storage.width, encoding == 0 || encoding == 9 else {
+                    throw ParquetFailure { reason: "its values are in encoding \(encoding), which is not read for what they are" }
+                }
+
+                if (skipped + count) * width > bytes.count {
+                    throw fewValues
+                }
+
+                if encoding == 0 {
+                    data.write(bytes: bytes[(skipped * width)..<((skipped + count) * width)])
+                } else {
+                    data.write(bytes: joined(bytes, width, skipped, count))
+                }
+            }
+        }
+    }
+
+    /// Each after its length.
+    private mutating fn storeBytes(_ bytes: U8[:], _ skipped: Int, _ count: Int) throws(ParquetFailure) {
+        var at = 0
+        for index in 0..<(skipped + count) {
+            if bytes.count - at < 4 {
+                throw fewValues
+            }
+
+            let length = Int(bytes.readU32(at: at, endian: .Little))
+            at += 4
+            if length > bytes.count - at {
+                throw fewValues
+            }
+
+            if index >= skipped {
+                // Not by a slice, which counts who holds the bytes: threads that read
+                // one file would wait for each other.
+                unsafe {
+                    bytes.withPointer { data.write(from: $0 + at, byteCount: length) }
+                }
+
+                ends.append(I64(data.count))
+            }
+
+            at += length
+        }
+    }
+
+    private mutating fn storeDeltas(_ bytes: U8[:], _ skipped: Int, _ count: Int) throws(ParquetFailure) {
+        let values = try deltas(bytes, at: 0, keeping: skipped + count).0
+        if values.count < skipped + count {
+            throw fewValues
+        }
+
+        if column.storage == .Int64 {
+            data.write(bytes: values[skipped...].bytes)
+        } else {
+            data.write(bytes: values[skipped...].map { I32.truncating($0) }.bytes)
+        }
+    }
+
+    /// All lengths, then all bytes.
+    private mutating fn storeLengths(_ bytes: U8[:], _ skipped: Int, _ count: Int) throws(ParquetFailure) {
+        let (lengths, total, start) = try deltas(bytes, at: 0, keeping: skipped + count)
+        if total < skipped + count {
+            throw fewValues
+        }
+
+        var at = start
+        for (index, length) in lengths.enumerated() {
+            if length < 0 || length > I64(bytes.count - at) {
+                throw fewValues
+            }
+
+            let own = Int(length)
+            if index >= skipped {
+                unsafe {
+                    bytes.withPointer { data.write(from: $0 + at, byteCount: own) }
+                }
+
+                ends.append(I64(data.count))
+            }
+
+            at += own
+        }
+    }
+
+    /// How much each has in common with the one before, then the rest of each.
+    private mutating fn storePrefixes(_ bytes: U8[:], _ skipped: Int, _ count: Int) throws(ParquetFailure) {
+        let (prefixes, total, next) = try deltas(bytes, at: 0, keeping: skipped + count)
+        let (lengths, rests, start) = try deltas(bytes, at: next, keeping: skipped + count)
+        if total < skipped + count || rests < skipped + count {
+            throw fewValues
+        }
+
+        var at = start
+        var last: U8[>..] = []
+        var size = 0
+        for index in 0..<(skipped + count) {
+            let (prefix, length) = (prefixes[index], lengths[index])
+            if prefix < 0 || prefix > I64(last.count) || length < 0 || length > I64(bytes.count - at) {
+                throw fewValues
+            }
+
+            last.removeLast(last.count - Int(prefix))
+            for place in at..<(at + Int(length)) {
+                last.append(bytes[place])
+            }
+
+            at += Int(length)
+            size += last.count
+            // A few bytes could say far more than there is memory for.
+            if size > Int(I32.max) {
+                throw ParquetFailure { reason: "a page has more than 2 GiB of values" }
+            }
+
+            if let width = column.storage.width, last.count != width {
+                throw ParquetFailure { reason: "a value has \(last.count) bytes, and not \(width)" }
+            }
+
+            if index >= skipped {
+                data.write(bytes: last)
+                ends.append(I64(data.count))
+            }
+        }
+    }
+}
+
+private let fewValues: ParquetFailure = ParquetFailure { reason: "a page has fewer values than it says" }
+
+/// All of the values in their order, and a null for each -1.
+private fn spread(_ values: ColumnChunk, _ places: Int[>..]) -> ColumnChunk {
+    if values.type.physical != .Binary {
+        return picked(values, places)
+    }
+
+    // The bytes stay as they are: a null has none.
+    let offsets = values.offsets
+    var ends: I64[>..] = [0]
+    ends.reserveCapacity(places.count + 1)
+    var last: I64 = 0
+    for place in places {
+        last = place < 0 ? last : offsets[place + 1]
+        ends.append(last)
+    }
+
+    return ColumnChunk(
+        type: values.type,
+        count: places.count,
+        validity: packed(places.count) { places[$0] >= 0 },
+        data: values.data,
+        bits: values.bits,
+        offsets: ends,
+        children: []
+    )
+}
+
+/// Values whose first bytes are together, and their second, and so on.
+private fn joined(_ bytes: U8[:], _ width: Int, _ skipped: Int, _ count: Int) -> U8[>..] {
+    let stride = bytes.count / width
+    var made = U8[>..](repeating: 0, count: count * width)
+    for byte in 0..<width {
+        let start = byte * stride + skipped
+        for at in 0..<count {
+            made[at * width + byte] = bytes[start + at]
+        }
+    }
+
+    return made
+}

@@ -1,0 +1,10 @@
+duckdb-v2.parquet 300 21 e5c6e304
+duckdb.parquet 300 21 e5c6e304
+old-levels.parquet 40 1 f47d4abe # pyarrow takes the first bit of a byte for the least: by Spark, which reads the rows put in
+pyarrow-delta-v1.parquet 300 26 cd2a251f
+pyarrow-delta-v2.parquet 300 26 cd2a251f
+pyarrow-dictionary.parquet 300 31 14547bc2
+pyarrow-plain.parquet 300 31 14547bc2
+spark-int96.parquet 300 20 abb5655a
+spark-v2.parquet 300 20 abb5655a
+spark.parquet 300 20 abb5655a

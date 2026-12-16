@@ -1,0 +1,6 @@
+module DataFrame
+
+/// Why bytes are not a Parquet file, or are of one that is not read here.
+struct ParquetFailure: Error {
+    let reason: String
+}

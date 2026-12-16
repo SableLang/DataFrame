@@ -1,0 +1,56 @@
+module DataFrame
+
+/// How Parquet stores a column's values: its physical type.
+@derive(Equatable)
+union ParquetStorage {
+    Bits
+    Int32
+    Int64
+
+    /// The nanoseconds of a day, then the Julian day.
+    Int96
+    Float
+    Double
+    Bytes
+
+    /// So many of them each.
+    FixedBytes(Int)
+
+    static fn of(_ code: Int, length: Int) -> ParquetStorage? {
+        return match code {
+            case 0  => .Bits
+            case 1  => .Int32
+            case 2  => .Int64
+            case 3  => .Int96
+            case 4  => .Float
+            case 5  => .Double
+            case 6  => .Bytes
+            case 7  => length > 0 && length <= Int(I32.max) ? .FixedBytes(length) : none
+            default => none
+        }
+    }
+
+    /// How many bytes each value takes; none for bits, and where each has its own
+    /// length.
+    var width: Int? {
+        get {
+            return match self {
+                case .Bits | .Bytes          => none
+                case .Int32 | .Float         => 4
+                case .Int64 | .Double        => 8
+                case .Int96                  => 12
+                case .FixedBytes(let length) => length
+            }
+        }
+    }
+
+    var isFixedBytes: Bool {
+        get {
+            if case .FixedBytes(_) = self {
+                return true
+            }
+
+            return false
+        }
+    }
+}

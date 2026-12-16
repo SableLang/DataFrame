@@ -1,0 +1,99 @@
+module DataFrame
+
+/// The rows of a Parquet file, one row group after another, each in ranges of rows.
+struct ParquetMorsels: MorselReader {
+    private let reading: ParquetReading
+    private let options: QueryOptions
+
+    // The row groups that are read, and their places in the file; those before 'next'
+    // are done.
+    private let groups: (Int, ParquetRowGroup)[>..]
+    private var next: Int = 0
+    private var waiting: ParquetMorsel[>..] = []
+    private var isBegun: Bool = false
+    private let size: Int
+    private let most: Int
+    let morselBytes: Int
+
+    init(_ reading: ParquetReading, _ groups: (Int, ParquetRowGroup)[>..], _ options: QueryOptions) {
+        let rowBytes = bytesPerRow(reading.nodes, groups)
+        self.reading = reading
+        self.groups = groups.filter { $0.1.rowCount > 0 }
+        self.options = options
+        most = options.bytesAtOnce.map { larger($0 / rowBytes, leastRowsRead) } ?? mostRowsRead
+        size = smaller(options.morselSize, most)
+        // What a file says of itself may be anything.
+        morselBytes = size * smaller(rowBytes, (1 << 60) / size)
+    }
+
+    mutating fn next(_ count: Int) -> (any Morsel)[>..] {
+        var morsels: (any Morsel)[>..] = []
+        while morsels.count < count {
+            if waiting.isEmpty {
+                if next == groups.count {
+                    break
+                }
+
+                let (index, own) = groups[next]
+                next += 1
+                let group = reading.open(own, index, degree: options.degree)
+                let ranges = group.failure == none ? group.ranges(size, most: most) : [0..<group.rowCount]
+                for range in ranges.reversed() {
+                    waiting.append(ParquetMorsel { reading: reading, group: group, rows: range })
+                }
+            }
+
+            morsels.append(waiting.removeLast())
+        }
+
+        if morsels.isEmpty && !isBegun {
+            morsels.append(ParquetMorsel { reading: reading, group: ParquetGroup { index: 0, rowCount: 0 }, rows: 0..<0 })
+        }
+
+        isBegun = true
+        return morsels
+    }
+}
+
+private struct ParquetMorsel: Morsel {
+    let reading: ParquetReading
+    let group: ParquetGroup
+    let rows: Range<Int>
+
+    fn read(limit: Int?) throws(FrameError) -> DataFrame {
+        if group.rowCount == 0 {
+            return DataFrame(schema: reading.schema)
+        }
+
+        return try reading.read(group, rows.lowerBound..<(rows.lowerBound + smaller(limit ?? rows.count, rows.count)))
+    }
+}
+
+/// About how many bytes the columns' values take for each row, rather too many: what is
+/// in a dictionary may be there many times.
+private fn bytesPerRow(_ nodes: ParquetNode[>..], _ groups: (Int, ParquetRowGroup)[>..]) -> Int {
+    let rows = larger(groups.reduce(0) { $0 + $1.1.rowCount }, 1)
+    var bytes = 1
+    for column in nodes.flatMap({ $0.columns }) {
+        if column.repetition == 0, let width = column.type.physical.byteWidth {
+            bytes += width
+            continue
+        }
+
+        var size = 0
+        for (_, group) in groups where column.index < group.columns.count {
+            let part = group.columns[column.index]
+            size += smaller(larger(part.uncompressedSize, 0), 1 << 40) * (part.dictionaryOffset > 0 ? 4 : 1)
+        }
+
+        bytes += size / rows + 8
+    }
+
+    return bytes
+}
+
+/// More than any row group has, and few enough to add to.
+private let mostRowsRead: Int = 1 << 40
+
+/// Fewer would cost more to hand out than to read.
+private let leastRowsRead: Int = 256

@@ -1,0 +1,67 @@
+module DataFrame
+
+/// A column of Parquet that has values, how they are stored, and what is read of
+/// them.
+struct ParquetColumn {
+    /// Its place among the columns of a row group.
+    let index: Int
+
+    /// The names on the way to it, for people.
+    let path: String
+    let storage: ParquetStorage
+    let annotation: ParquetAnnotation
+    let type: DataType
+
+    /// The definition level of a value that is there: how many of what it is in, and
+    /// of itself, may be missing and are not.
+    let definition: Int
+
+    /// How many lists it is in, one in the other.
+    let repetition: Int
+
+    /// From which definition level on there is an element, if null, in the innermost
+    /// of those lists.
+    let elementDefinition: Int
+
+    /// The type of what is stored so, and means that.
+    static fn type(_ storage: ParquetStorage, _ annotation: ParquetAnnotation, _ options: ParquetOptions) throws(ParquetFailure) -> DataType {
+        match annotation {
+            case .Decimal(let precision, let scale) => {
+                let type = DataType.Decimal(precision: precision, scale: scale)
+                if !type.isValid {
+                    throw ParquetFailure { reason: "a Decimal of \(precision) digits, \(scale) after the point, is not read" }
+                }
+
+                if storage == .Int32 || storage == .Int64 || storage == .Bytes || storage.isFixedBytes {
+                    return type
+                }
+            }
+            case .Integer(let bits, let isSigned) where storage == .Int32 || storage == .Int64 => {
+                match bits {
+                    case 8  => return isSigned ? .I8 : .U8
+                    case 16 => return isSigned ? .I16 : .U16
+                    case 32 => return isSigned ? .I32 : .U32
+                    case 64 => return isSigned ? .I64 : .U64
+                    default => { }
+                }
+            }
+            case .Text where storage == .Bytes                                                         => return .String
+            case .Date where storage == .Int32                                                         => return .Date
+            case .Time(let unit) where storage == .Int32 || storage == .Int64                          => return .Duration(unit: unit)
+            case .Timestamp(let unit, let isUtc) where storage == .Int64 || storage == .FixedBytes(12) => return .Datetime(unit: unit, zone: isUtc ? "UTC" : none)
+            case .Float16 where storage == .FixedBytes(2)                                              => return .F32
+            default                                                                                    => { }
+        }
+
+        // One that does not go with how it is stored says nothing.
+        return match storage {
+            case .Bits                   => .Bool
+            case .Int32                  => .I32
+            case .Int64                  => .I64
+            case .Int96                  => .Datetime(unit: options.int96Unit, zone: none)
+            case .Float                  => .F32
+            case .Double                 => .F64
+            case .Bytes | .FixedBytes(_) => .Binary
+        }
+    }
+}

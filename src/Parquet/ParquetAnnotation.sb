@@ -1,0 +1,149 @@
+module DataFrame
+
+/// What the values of a Parquet column mean, past how they are stored: its
+/// LogicalType, or the ConvertedType of older files.
+@derive(Equatable)
+union ParquetAnnotation {
+    Text
+    Map
+    List
+    Decimal(precision: Int, scale: Int)
+    Date
+
+    /// Since midnight.
+    Time(TimeUnit)
+    Timestamp(TimeUnit, isUtc: Bool)
+    Integer(bits: Int, isSigned: Bool)
+    Float16
+
+    /// None, or one whose values are read as they are stored.
+    None
+
+    /// What a LogicalType's fields say; none for one that is not known here.
+    static fn logical(_ reader: inout ThriftReader) throws(ParquetFailure) -> ParquetAnnotation? {
+        var made: ParquetAnnotation? = none
+        var last = 0
+        while let type = try reader.field(after: &last) {
+            match last {
+                case 1 | 4 | 12 => {
+                    try reader.skip(type)
+                    made = .Some(.Text)
+                }
+                case 2 => {
+                    try reader.skip(type)
+                    made = .Some(.Map)
+                }
+                // A vector is a list whose length is known.
+                case 3 | 20 => {
+                    try reader.skip(type)
+                    made = .Some(.List)
+                }
+                case 5 => {
+                    let (scale, precision) = try pair(&reader, type) { reader, type throws(ParquetFailure) in try reader.int(type) }
+                    made = .Decimal(precision: precision ?? 0, scale: scale ?? 0)
+                }
+                case 6 => {
+                    try reader.skip(type)
+                    made = .Some(.Date)
+                }
+                case 7 | 8 => {
+                    let (isUtc, unit) = try time(&reader, type)
+                    made = unit.map { last == 7 ? .Time($0) : .Timestamp($0, isUtc: isUtc) }
+                }
+                case 10 => {
+                    let (bits, isSigned) = try integer(&reader, type)
+                    made = .Integer(bits: bits, isSigned: isSigned)
+                }
+                case 15 => {
+                    try reader.skip(type)
+                    made = .Some(.Float16)
+                }
+                default => {
+                    try reader.skip(type)
+                    made = .Some(.None)
+                }
+            }
+        }
+
+        return made
+    }
+
+    /// What a ConvertedType means; a Decimal's digits are the column's.
+    static fn converted(_ code: Int, precision: Int, scale: Int) -> ParquetAnnotation {
+        return match code {
+            case 0 | 4 | 19 => .Text
+            case 1 | 2      => .Map
+            case 3          => .List
+            case 5          => .Decimal(precision: precision, scale: scale)
+            case 6          => .Date
+            case 7          => .Time(.Millisecond)
+            case 8          => .Time(.Microsecond)
+            case 9          => .Timestamp(.Millisecond, isUtc: true)
+            case 10         => .Timestamp(.Microsecond, isUtc: true)
+            case 11         => .Integer(bits: 8, isSigned: false)
+            case 12         => .Integer(bits: 16, isSigned: false)
+            case 13         => .Integer(bits: 32, isSigned: false)
+            case 14         => .Integer(bits: 64, isSigned: false)
+            case 15         => .Integer(bits: 8, isSigned: true)
+            case 16         => .Integer(bits: 16, isSigned: true)
+            case 17         => .Integer(bits: 32, isSigned: true)
+            case 18         => .Integer(bits: 64, isSigned: true)
+            default         => .None
+        }
+    }
+}
+
+/// A struct's first field and its second.
+private fn pair<T>(_ reader: inout ThriftReader, _ type: ThriftType, _ read: (inout ThriftReader, ThriftType) throws(ParquetFailure) -> T) throws(ParquetFailure) -> (T?, T?) {
+    try reader.check(type)
+    var (first, second): (T?, T?) = (none, none)
+    var last = 0
+    while let type = try reader.field(after: &last) {
+        match last {
+            case 1  => first = try read(&reader, type)
+            case 2  => second = try read(&reader, type)
+            default => try reader.skip(type)
+        }
+    }
+
+    return (first, second)
+}
+
+private fn integer(_ reader: inout ThriftReader, _ type: ThriftType) throws(ParquetFailure) -> (Int, Bool) {
+    try reader.check(type)
+    var made = (0, true)
+    var last = 0
+    while let type = try reader.field(after: &last) {
+        match last {
+            case 1  => made.0 = try reader.int(type)
+            case 2  => made.1 = try reader.bool(type)
+            default => try reader.skip(type)
+        }
+    }
+
+    return made
+}
+
+/// Whether it is UTC's, and the unit; none for one that is not known.
+private fn time(_ reader: inout ThriftReader, _ type: ThriftType) throws(ParquetFailure) -> (Bool, TimeUnit?) {
+    try reader.check(type)
+    var isUtc = false
+    var unit: TimeUnit? = none
+    var last = 0
+    while let type = try reader.field(after: &last) {
+        match last {
+            case 1 => isUtc = try reader.bool(type)
+            case 2 => {
+                try reader.check(type)
+                var own = 0
+                while let type = try reader.field(after: &own) {
+                    unit = own == 1 ? .Millisecond : own == 2 ? .Microsecond : own == 3 ? .Nanosecond : none
+                    try reader.skip(type)
+                }
+            }
+            default => try reader.skip(type)
+        }
+    }
+
+    return (isUtc, unit)
+}

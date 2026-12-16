@@ -37,7 +37,7 @@ final class CsvSource: ScanSource {
 
     fn isSame(as other: any ScanSource) -> Bool => (other as? CsvSource) === self
 
-    fn reader(_ names: String[>..], _ options: QueryOptions) throws(FrameError) -> any MorselReader {
+    fn reader(_ names: String[>..], where condition: Expr?, _ options: QueryOptions) throws(FrameError) -> any MorselReader {
         let bytes = try input.open()
         let (found, start) = try header(bytes, input.name, self.options)
         if found != schema.names {

@@ -1,0 +1,51 @@
+module DataFrame
+
+import Sable.IO
+
+// Frames of Parquet.
+
+extension DataFrame {
+    /// The frame that a Parquet file holds, read by several threads.
+    ///
+    /// The types are the file's, with these where a DataType has no such one: a time
+    /// of day is a Duration since midnight, a Float16 an F32, a Map a List of Structs
+    /// of its key and value, and UUIDs, BSON, intervals, shapes and whatever is not
+    /// known are Binary, as are texts that the file does not say are text. JSON is
+    /// String. INT96 is a Datetime (`ParquetOptions.int96Unit`). What Arrow's own
+    /// libraries write beside the types, as that a text was Categorical, is not read.
+    ///
+    /// Throws `FrameError.Unreadable` for a file that cannot be read, is not Parquet,
+    /// is damaged, or has what is not read: encryption, LZO, Decimals of more than 38
+    /// digits, and encodings that are not the format's. Where a page has a checksum,
+    /// it is checked. Throws `.RepeatedName` where two columns have one name.
+    ///
+    /// ```sable
+    /// do {
+    ///     _ = try DataFrame.readParquet("no-such-file.parquet")
+    /// } catch {
+    ///     assert(error.description().hasPrefix("cannot read no-such-file.parquet: "))
+    /// }
+    /// ```
+    public static fn readParquet(_ path: some PathLike, _ options: ParquetOptions = ParquetOptions()) throws(FrameError) -> DataFrame {
+        return try whole(.File(path.filePath), options)
+    }
+
+    /// The frame that the Parquet holds whose bytes these are. As `readParquet`.
+    ///
+    /// ```sable
+    /// do {
+    ///     _ = try DataFrame.parseParquet(bytes: "id,name\n1,ann\n".utf8.toArray())
+    /// } catch {
+    ///     assert(error.description() == "cannot read Parquet: it is not Parquet: it does not begin and end with PAR1")
+    /// }
+    /// ```
+    public static fn parseParquet(bytes: U8[>..], _ options: ParquetOptions = ParquetOptions()) throws(FrameError) -> DataFrame {
+        return try whole(.Memory(bytes, format: "Parquet"), options)
+    }
+}
+
+private fn whole(_ input: ByteSource, _ options: ParquetOptions) throws(FrameError) -> DataFrame {
+    var query = QueryOptions()
+    query.degree = options.degree
+    return try LazyFrame(PlanNode(.Scan(ScanStep { source: try ParquetSource(input, options) }), [])).collect(query)
+}

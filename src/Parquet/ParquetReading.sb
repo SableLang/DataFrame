@@ -1,0 +1,80 @@
+module DataFrame
+
+import Sable.Concurrency
+
+/// What every thread that reads rows of a Parquet file knows.
+struct ParquetReading {
+    let bytes: U8[:]
+
+    /// What it is, for people.
+    let source: String
+
+    /// The columns read.
+    let nodes: ParquetNode[>..]
+    let schema: Schema
+
+    /// Finds the pages of the columns in a row group.
+    fn open(_ group: ParquetRowGroup, _ index: Int, degree: Int) -> ParquetGroup {
+        let columns = nodes.flatMap { $0.columns }
+        let found = columns.parallel.withDegree(degree).withGrain(1).map { column -> (ParquetColumnPages?, ParquetFailure?) in
+            do {
+                return try within(column.path) { () throws(ParquetFailure) in
+                    if column.index >= group.columns.count {
+                        throw ParquetFailure { reason: "there is none in the row group" }
+                    }
+
+                    return (try ParquetColumnPages(bytes, group.columns[column.index], column, rowCount: group.rowCount), none)
+                }
+            } catch {
+                return (none, error)
+            }
+        }
+
+        var made = ParquetGroup { index: index, rowCount: group.rowCount }
+        for (pages, failure) in found {
+            if let pages {
+                made.columns.append(pages)
+            } else if made.failure == none {
+                made.failure = failure
+            }
+        }
+
+        return made
+    }
+
+    fn read(_ group: ParquetGroup, _ rows: Range<Int>) throws(FrameError) -> DataFrame {
+        do {
+            if let failure = group.failure {
+                throw failure
+            }
+
+            var made: Series[>..] = []
+            var first = 0
+            for node in nodes {
+                var isNested = true
+                if case .Values(_) = node.shape {
+                    isNested = false
+                }
+
+                var parts: ParquetColumnRows[>..] = []
+                for at in first..<(first + node.columns.count) {
+                    let pages = group.columns[at]
+                    parts.append(try within(pages.column.path) { () throws(ParquetFailure) in try pages.read(bytes, rows, keepsLevels: isNested) })
+                }
+
+                first += parts.count
+                var next = 0
+                let chunk = try node.assembled(parts, &next)
+                if chunk.count != rows.count {
+                    throw ParquetFailure { reason: "column \(quoted(node.name)): \(chunk.count) rows are there of \(rows.count)" }
+                }
+
+                made.append(Series(node.name, Column(node.type, ofChecked: [chunk].filter { $0.count > 0 })))
+            }
+
+            return DataFrame(made, schema: schema, rowCount: rows.count)
+        } catch {
+            throw .Unreadable(source: source, reason: "row group \(group.index), \(error.reason)")
+        }
+    }
+}

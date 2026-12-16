@@ -1,0 +1,65 @@
+module DataFrame
+
+/// Where a column's values of one row group are, and how they are written.
+struct ParquetColumnPart {
+    var codec: Int = 0
+    var valueCount: Int = 0
+    var uncompressedSize: Int = 0
+    var dataOffset: Int = 0
+
+    /// Where its dictionary is, if it has one and says so.
+    var dictionaryOffset: Int = 0
+    var statistics: ParquetStatistics? = none
+
+    /// Why its values cannot be read, if so.
+    var obstacle: String? = none
+
+    init(_ reader: inout ThriftReader) throws(ParquetFailure) {
+        var hasMetadata = false
+        var last = 0
+        while let type = try reader.field(after: &last) {
+            match last {
+                case 1 => {
+                    _ = try reader.binary(type)
+                    obstacle = "its values are in another file"
+                }
+                case 3 => {
+                    try reader.check(type)
+                    try self.readMetadata(&reader)
+                    hasMetadata = true
+                }
+                case 8 => {
+                    try reader.skip(type)
+                    obstacle = "it is encrypted"
+                }
+                default => try reader.skip(type)
+            }
+        }
+
+        if !hasMetadata && obstacle == none {
+            obstacle = "the file does not say where it is"
+        }
+    }
+
+    private mutating fn readMetadata(_ reader: inout ThriftReader) throws(ParquetFailure) {
+        var last = 0
+        while let type = try reader.field(after: &last) {
+            match last {
+                case 4  => codec = try reader.int(type)
+                case 5  => valueCount = try reader.int(type)
+                case 6  => uncompressedSize = try reader.int(type)
+                case 9  => dataOffset = try reader.int(type)
+                case 11 => dictionaryOffset = try reader.int(type)
+                case 12 => {
+                    try reader.check(type)
+                    statistics = try ParquetStatistics(&reader)
+                }
+                default => try reader.skip(type)
+            }
+        }
+    }
+
+    /// Where its pages begin. Some files say that a dictionary is at 0, where none
+    /// can be.
+    var start: Int => dictionaryOffset > 0 && dictionaryOffset < dataOffset ? dictionaryOffset : dataOffset
+}

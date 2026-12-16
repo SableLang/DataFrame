@@ -1,0 +1,39 @@
+module DataFrame
+
+/// What a value of Thrift's compact protocol is. A field's Bool is its type.
+@derive(Equatable, Debug)
+enum ThriftType {
+    True
+    False
+    I8
+    I16
+    I32
+    I64
+    Double
+    Binary
+
+    /// A set is written as a list is.
+    List
+    Map
+    Struct
+    Uuid
+
+    /// By the number that stands for it.
+    static fn of(_ code: U8) -> ThriftType? {
+        return match code {
+            case 1      => .True
+            case 2      => .False
+            case 3      => .I8
+            case 4      => .I16
+            case 5      => .I32
+            case 6      => .I64
+            case 7      => .Double
+            case 8      => .Binary
+            case 9 | 10 => .List
+            case 11     => .Map
+            case 12     => .Struct
+            case 13     => .Uuid
+            default     => none
+        }
+    }
+}

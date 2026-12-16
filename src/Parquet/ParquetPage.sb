@@ -1,0 +1,167 @@
+module DataFrame
+
+import Sable.IO.Compression
+import Sable.IO.Hashing
+
+/// A page of a column: where it is, and which of the row group's rows it has.
+struct ParquetPage {
+    let header: ParquetPageHeader
+
+    /// Its bytes, as they are in the file.
+    let bytes: Range<Int>
+
+    /// How many rows of the group begin before it, and how many in it.
+    var row: Int = 0
+    var rowCount: Int = 0
+
+    /// Whether its first value begins a row, rather than go on with the one before.
+    var isRowStart: Bool = true
+
+    /// The bytes of its repetition levels, its definition levels, and its values.
+    fn parts(_ file: U8[:], _ codec: Int, _ column: ParquetColumn) throws(ParquetFailure) -> (repetition: U8[:], definition: U8[:], values: U8[:]) {
+        let own = file[bytes]
+        if let checksum = header.checksum, Crc32.hash(own) != .truncating(checksum) {
+            throw ParquetFailure { reason: "a page is damaged: its checksum is not that of its bytes" }
+        }
+
+        if header.kind == .NewData {
+            let start = header.repetitionSize + header.definitionSize
+            let size = header.uncompressedSize - start
+            // Where there are no values, some writers leave out the empty stream.
+            let values = start == own.count ? own[start...] : header.isCompressed ? try uncompressed(own[start...], codec, size) : own[start...]
+            return (own[..<header.repetitionSize], own[header.repetitionSize..<start], values)
+        }
+
+        var rest = try uncompressed(own, codec, header.uncompressedSize)
+        if header.kind == .Dictionary {
+            return ([], [], rest)
+        }
+
+        let repetition = try levels(&rest, header.repetitionEncoding, header.valueCount, column.repetition)
+        let definition = try levels(&rest, header.definitionEncoding, header.valueCount, column.definition)
+        return (repetition, definition, rest)
+    }
+}
+
+/// Takes off the bytes of the levels that a page of the first version begins with.
+private fn levels(_ bytes: inout U8[:], _ encoding: Int, _ count: Int, _ most: Int) throws(ParquetFailure) -> U8[:] {
+    if most == 0 {
+        return []
+    }
+
+    var (start, size) = (0, 0)
+    if encoding == 3 {
+        if bytes.count < 4 {
+            throw ParquetFailure { reason: "a page ends within its levels" }
+        }
+
+        (start, size) = (4, Int(bytes.readU32(at: 0, endian: .Little)))
+    } else if encoding == 4 {
+        size = (count * bitWidth(of: most) + 7) / 8
+    } else {
+        throw ParquetFailure { reason: "levels in encoding \(encoding) are not read" }
+    }
+
+    if size > bytes.count - start {
+        throw ParquetFailure { reason: "a page ends within its levels" }
+    }
+
+    let own = bytes[start..<(start + size)]
+    bytes = bytes[(start + size)...]
+    return encoding == 4 ? asRuns(own, count, bitWidth(of: most)) : own
+}
+
+/// Levels as the first files have them, the first bit of a byte the greatest, as one
+/// run of those that are written now.
+private fn asRuns(_ bytes: U8[:], _ count: Int, _ width: Int) -> U8[>..] {
+    var header = U64((count + 7) / 8) << 1 | 1
+    var made: U8[>..] = []
+    while header >= 0x80 {
+        made.append(U8.truncating(header) | 0x80)
+        header >>= 7
+    }
+
+    made.append(.truncating(header))
+    let start = made.count
+    made.append(repeating: 0, count: (count + 7) / 8 * width)
+    for at in 0..<count {
+        for bit in 0..<width {
+            let from = at * width + bit
+            if ((bytes[from >> 3] >> U8(7 - (from & 7))) & 1) == 1 {
+                let to = at * width + width - 1 - bit
+                made[start + (to >> 3)] |= 1 << (to & 7)
+            }
+        }
+    }
+
+    return made
+}
+
+/// How many bits the numbers up to that one take.
+fn bitWidth(of most: Int) -> Int => 64 - most.leadingZeroCount
+
+/// The bytes of a page, which must come to the size that it says.
+private fn uncompressed(_ bytes: U8[:], _ codec: Int, _ size: Int) throws(ParquetFailure) -> U8[:] {
+    if size < 0 {
+        throw ParquetFailure { reason: "a page has less than no bytes" }
+    }
+
+    let limits = DecompressionLimits(maximumLength: size)
+    let made: U8[:]
+    do {
+        made = match codec {
+            case 0  => bytes
+            case 1  => try Snappy.decompress(bytes, limits: limits)
+            case 2  => try Gzip.decompress(bytes, limits: limits)
+            case 4  => try Brotli.decompress(bytes, limits: limits)
+            case 5  => try oldLz4(bytes, size)
+            case 6  => try Zstd.decompress(bytes, limits: limits)
+            case 7  => try Lz4Block.decompress(bytes, maximumLength: size)
+            default => throw ParquetFailure { reason: codec == 3 ? "it is compressed with LZO, which is not read" : "it is compressed in no known way, \(codec)" }
+        }
+    } catch let error as ParquetFailure {
+        throw error
+    } catch {
+        throw ParquetFailure { reason: "a page cannot be decompressed: \(error)" }
+    }
+
+    if made.count != size {
+        throw ParquetFailure { reason: "a page is said to have \(size) bytes, and has \(made.count)" }
+    }
+
+    return made
+}
+
+/// LZ4 as it was before the format said how: blocks, each after its two sizes, as
+/// Hadoop writes them, or else the one block, or a frame.
+private fn oldLz4(_ bytes: U8[:], _ size: Int) throws(CompressionError) -> U8[:] {
+    if let made = hadoopLz4(bytes, size) {
+        return made
+    }
+
+    if bytes.starts(with: [0x04, 0x22, 0x4D, 0x18]), let made = try? Lz4.decompress(bytes, limits: DecompressionLimits(maximumLength: size)) {
+        return made
+    }
+
+    return try Lz4Block.decompress(bytes, maximumLength: size)
+}
+
+private fn hadoopLz4(_ bytes: U8[:], _ size: Int) -> U8[>..]? {
+    var made = ByteBuffer()
+    var at = 0
+    while bytes.count - at >= 8 {
+        let (whole, own) = (Int(bytes.readU32(at: at, endian: .Big)), Int(bytes.readU32(at: at + 4, endian: .Big)))
+        at += 8
+        if own > bytes.count - at || whole > size - made.count {
+            return none
+        }
+
+        guard let count = try? Lz4Block.decompress(bytes[at..<(at + own)], into: &made, maximumLength: whole), count == whole else {
+            return none
+        }
+
+        at += own
+    }
+
+    return at == bytes.count && made.count == size ? made.takeBytes() : none
+}

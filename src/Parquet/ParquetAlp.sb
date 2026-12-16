@@ -1,0 +1,93 @@
+module DataFrame
+
+// ALP, Adaptive Lossless floating-Point: floats as the integers that a power of ten
+// makes of them, in vectors of some thousand, and those that none does as they are.
+
+/// The bytes of so many floats of 4 or 8 bytes each, after the ones skipped.
+fn alp(_ bytes: U8[:], width: Int, skipping skipped: Int, count: Int) throws(ParquetFailure) -> U8[>..] {
+    if bytes.count < 7 || bytes[0] != 0 || bytes[1] != 0 || bytes[2] < 3 || bytes[2] > 15 {
+        throw ParquetFailure { reason: "a page has ALP of no known kind" }
+    }
+
+    let size = 1 << Int(bytes[2])
+    let total = Int(bytes.readI32(at: 3, endian: .Little))
+    let body = bytes[7...]
+    if total < skipped + count || (total + size - 1) / size * 4 > body.count {
+        throw alpEnded
+    }
+
+    var made = ByteBuffer(endian: .Little)
+    var at = skipped / size
+    while at * size < skipped + count {
+        let start = Int(body.readU32(at: at * 4, endian: .Little))
+        let own = smaller(size, total - at * size)
+        let values = try vector(body, at: start, own, width)
+        let (from, to) = (larger(skipped - at * size, 0), smaller(own, skipped + count - at * size))
+        made.write(bytes: values[(from * width)..<(to * width)])
+        at += 1
+    }
+
+    return made.takeBytes()
+}
+
+private let alpEnded: ParquetFailure = ParquetFailure { reason: "a page ends within its ALP vectors" }
+
+private fn vector(_ bytes: U8[:], at start: Int, _ count: Int, _ width: Int) throws(ParquetFailure) -> U8[>..] {
+    let data = start + 4 + width + 1
+    if data > bytes.count {
+        throw alpEnded
+    }
+
+    let (exponent, factor) = (Int(bytes[start]), Int(bytes[start + 1]))
+    let exceptions = Int(bytes.readU16(at: start + 2, endian: .Little))
+    let bits = Int(bytes[data - 1])
+    let packed = (count * bits + 7) / 8
+    if exponent > (width == 4 ? 10 : 18) || factor > exponent || bits > width * 8 {
+        throw ParquetFailure { reason: "a page has ALP of no known kind" }
+    }
+
+    if packed + exceptions * (2 + width) > bytes.count - data {
+        throw alpEnded
+    }
+
+    var differences: U64[>..] = []
+    unpack(bytes[data..<(data + packed)], width: bits, from: 0, count: count, into: &differences)
+    var made = ByteBuffer(endian: .Little)
+    if width == 4 {
+        let least = bytes.readI32(at: start + 4, endian: .Little)
+        for difference in differences {
+            let value = least &+ I32.truncating(difference)
+            made.writeF32(F32.converting(value) * F32.converting(tens[factor]) * tenths32[exponent])
+        }
+    } else {
+        let least = bytes.readI64(at: start + 4, endian: .Little)
+        for difference in differences {
+            let value = least &+ (difference unchecked as I64)
+            made.writeF64(F64.converting(value) * F64.converting(tens[factor]) * tenths64[exponent])
+        }
+    }
+
+    var values = made.takeBytes()
+    for index in 0..<exceptions {
+        let place = Int(bytes.readU16(at: data + packed + index * 2, endian: .Little))
+        if place >= count {
+            throw alpEnded
+        }
+
+        for byte in 0..<width {
+            values[place * width + byte] = bytes[data + packed + exceptions * 2 + index * width + byte]
+        }
+    }
+
+    return values
+}
+
+/// Up to 10^18, each of which an F64 has exactly, and an F32 the nearest to.
+private let tens: I64[>..] = [
+    1, 10, 100, 1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000, 10_000_000_000, 100_000_000_000, 1_000_000_000_000,
+    10_000_000_000_000, 100_000_000_000_000, 1_000_000_000_000_000, 10_000_000_000_000_000, 100_000_000_000_000_000, 1_000_000_000_000_000_000,
+]
+
+private let tenths64: F64[>..] = [1, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12, 1e-13, 1e-14, 1e-15, 1e-16, 1e-17, 1e-18]
+
+private let tenths32: F32[>..] = [1, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10]

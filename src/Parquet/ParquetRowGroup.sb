@@ -1,0 +1,18 @@
+module DataFrame
+
+/// Some rows of a Parquet file: each column's are together.
+struct ParquetRowGroup {
+    var columns: ParquetColumnPart[>..] = []
+    var rowCount: Int = 0
+
+    init(_ reader: inout ThriftReader) throws(ParquetFailure) {
+        var last = 0
+        while let type = try reader.field(after: &last) {
+            match last {
+                case 1  => columns = try reader.structs(type) { reader throws(ParquetFailure) in try ParquetColumnPart(&reader) }
+                case 3  => rowCount = try reader.int(type)
+                default => try reader.skip(type)
+            }
+        }
+    }
+}

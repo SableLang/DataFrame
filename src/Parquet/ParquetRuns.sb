@@ -1,0 +1,96 @@
+module DataFrame
+
+// Numbers of few bits: runs of one number, and others one after another, the first
+// bit of a byte the least.
+
+/// So many numbers of that many bits each, up to 32, after the ones skipped, from runs
+/// of them.
+fn runs(_ bytes: U8[:], width: Int, skipping skipped: Int, count: Int) throws(ParquetFailure) -> I32[>..] {
+    var made: I32[>..] = []
+    if count == 0 {
+        return made
+    }
+
+    // As many as a few bytes say may never come.
+    made.reserveCapacity(smaller(count, 1 << 20))
+    var (at, left) = (0, skipped)
+    while made.count < count {
+        if at >= bytes.count {
+            throw ParquetFailure { reason: "a page has fewer levels or places than values" }
+        }
+
+        let (header, start) = try varintValue(in: bytes, at: at)
+        // More than any page has, and few enough to go on with.
+        let length = header >> 1 > 1 << 40 ? 1 << 40 : Int(header >> 1)
+        let isPacked = (header & 1) == 1
+        let total = isPacked ? length * 8 : length
+        let size = isPacked ? length * width : (width + 7) / 8
+        let own = bytes[start..<smaller(start + size, bytes.count)]
+        at = start + own.count
+        let (from, taken) = (smaller(left, total), smaller(larger(total - left, 0), count - made.count))
+        left -= from
+        if taken > 0 && (isPacked ? (from + taken) * width > own.count * 8 : own.count < size) {
+            throw ParquetFailure { reason: "a page ends within its levels or places" }
+        }
+
+        if isPacked {
+            unpack(own, width: width, from: from, count: taken, into: &made)
+        } else if taken > 0 {
+            var value: U32 = 0
+            for (index, byte) in own.enumerated() {
+                value |= U32(byte) << (index * 8)
+            }
+
+            made.append(repeating: value unchecked as I32, count: taken)
+        }
+    }
+
+    return made
+}
+
+/// Whether the runs begin with one of the number that has so many.
+fn isOneRun(_ bytes: U8[:], of value: Int, count: Int) -> Bool {
+    guard let (header, start) = try? varintValue(in: bytes, at: 0), (header & 1) == 0, header >> 1 >= U64(count), start < bytes.count else {
+        return false
+    }
+
+    return value < 256 && Int(bytes[start]) == value
+}
+
+/// Adds so many numbers, of up to 64 bits each, from the one of that place on; the
+/// bytes must have them.
+fn unpack<T: FixedWidthInteger>(_ bytes: U8[:], width: Int, from: Int, count: Int, into made: inout T[>..]) {
+    precondition((from + count) * width <= bytes.count * 8, "more numbers than there are")
+    if width == 0 {
+        made.append(repeating: T.zero, count: count)
+        return
+    }
+
+    let mask = width == 64 ? U64.max : (1 << U64(width)) - 1
+    var bit = from * width
+    let end = bit + count * width
+    // Whole words, while there is one to read.
+    while bit < end && (bit >> 3) + 9 <= bytes.count {
+        let shift = U64(bit & 7)
+        var word = bytes.readU64(at: bit >> 3, endian: .Little) >> shift
+        if width > 56 && shift > 0 {
+            word |= U64(bytes[(bit >> 3) + 8]) << (64 - shift)
+        }
+
+        made.append(T.truncating(word & mask))
+        bit += width
+    }
+
+    while bit < end {
+        var word: U64 = 0
+        var have = 0
+        while have < width {
+            let shift = (bit + have) & 7
+            word |= U64(bytes[(bit + have) >> 3] >> U8(shift)) << U64(have)
+            have += 8 - shift
+        }
+
+        made.append(T.truncating(word & mask))
+        bit += width
+    }
+}

@@ -1,0 +1,30 @@
+module DataFrame
+
+/// What a Parquet file says of the values of a column in a row group.
+struct ParquetStatistics {
+    /// The least and the greatest, each as it is stored; what is not exact is past it.
+    var minimum: U8[:]? = none
+    var maximum: U8[:]? = none
+
+    /// Those of older files, which are right only where the values compare as
+    /// signed numbers.
+    var oldMinimum: U8[:]? = none
+    var oldMaximum: U8[:]? = none
+    var nullCount: Int? = none
+    var nanCount: Int? = none
+
+    init(_ reader: inout ThriftReader) throws(ParquetFailure) {
+        var last = 0
+        while let type = try reader.field(after: &last) {
+            match last {
+                case 1  => oldMaximum = try reader.binary(type)
+                case 2  => oldMinimum = try reader.binary(type)
+                case 3  => nullCount = try reader.int(type)
+                case 5  => maximum = try reader.binary(type)
+                case 6  => minimum = try reader.binary(type)
+                case 9  => nanCount = try reader.int(type)
+                default => try reader.skip(type)
+            }
+        }
+    }
+}

@@ -1,0 +1,110 @@
+module DataFrame
+
+/// Finds what a condition cannot be in a row group by what the file says of the group's
+/// columns, so that it need not be read.
+struct ParquetPruning {
+    let nodes: ParquetNode[>..]
+    let group: ParquetRowGroup
+
+    /// Of each column of the file, whether its least and greatest values are in the
+    /// order that the format gives its type; empty where the file does not say.
+    let isOrdered: Bool[>..]
+
+    /// Whether the condition may be true, or false, in a row: not whether it is. A
+    /// null is neither.
+    fn mayBe(_ wanted: Bool, _ condition: ExprNode) -> Bool {
+        match condition {
+            case .Binary(.And, let left, let right)       => return wanted ? self.mayBe(true, left) && self.mayBe(true, right) : self.mayBe(false, left) || self.mayBe(false, right)
+            case .Binary(.Or, let left, let right)        => return wanted ? self.mayBe(true, left) || self.mayBe(true, right) : self.mayBe(false, left) && self.mayBe(false, right)
+            case .Unary(.Not, let node)                   => return self.mayBe(!wanted, node)
+            case .Unary(.IsNull, .Reference(let name))    => return self.mayHaveNull(wanted, name)
+            case .Unary(.IsNotNull, .Reference(let name)) => return self.mayHaveNull(!wanted, name)
+            case .Binary(let operation, .Reference(let name), .Value(let value)) where operation.isComparison => {
+                return self.mayCompare(name, wanted ? operation : operation.negated, value)
+            }
+            case .Binary(let operation, .Value(let value), .Reference(let name)) where operation.isComparison => {
+                return self.mayCompare(name, wanted ? operation.turned : operation.turned.negated, value)
+            }
+            default => return true
+        }
+    }
+
+    /// Whether the column may have a null, or with false a value.
+    private fn mayHaveNull(_ wanted: Bool, _ name: String) -> Bool {
+        guard let (_, statistics) = self.statistics(of: name), let count = statistics.nullCount else {
+            return true
+        }
+
+        return wanted ? count != 0 : count != group.rowCount
+    }
+
+    private fn mayCompare(_ name: String, _ operation: BinaryOperation, _ value: Column) -> Bool {
+        guard let (column, statistics) = self.statistics(of: name) else {
+            return true
+        }
+
+        if statistics.nullCount == group.rowCount {
+            return false
+        }
+
+        // The old ones are right for what compares as signed numbers do.
+        let isSigned = match column.type {
+            case .I8 | .I16 | .I32 | .I64 | .F32 | .F64 | .Date | .Datetime(_, _) | .Duration(_) => true
+            default                                                                              => false
+        }
+
+        let isNew = column.index < isOrdered.count && isOrdered[column.index]
+        let least = self.bound(column, isNew ? statistics.minimum : none) ?? self.bound(column, isSigned ? statistics.oldMinimum : none)
+        var most = self.bound(column, isNew ? statistics.maximum : none) ?? self.bound(column, isSigned ? statistics.oldMaximum : none)
+
+        // NaN is after every number here, and the greatest value leaves it out.
+        if (column.type == .F32 || column.type == .F64) && statistics.nanCount != 0 {
+            most = none
+        }
+
+        fn holds(_ operation: BinaryOperation, _ bound: ColumnChunk?) -> Bool {
+            guard let bound else {
+                return true
+            }
+
+            let made = try? DataFrame([Series(name, Column(bound))]).select([Expr(.Binary(operation, .Reference(name: name), .Value(value)))])
+            return made?.columns[0].value(at: 0, as: Bool.self) != false
+        }
+
+        return match operation {
+            case .Less | .LessOrEqual       => holds(operation, least)
+            case .Greater | .GreaterOrEqual => holds(operation, most)
+            case .Equal                     => holds(.LessOrEqual, least) && holds(.GreaterOrEqual, most)
+            default                         => least == none || most == none || holds(.NotEqual, least) || holds(.NotEqual, most)
+        }
+    }
+
+    /// The bound as a value; none for one that is not there, or not what it should be.
+    private fn bound(_ column: ParquetColumn, _ bytes: U8[:]?) -> ColumnChunk? {
+        guard let bytes else {
+            return none
+        }
+
+        var values = ParquetValues(column)
+        guard (try? values.add(whole: bytes)) != none, let chunk = try? values.finish() else {
+            return none
+        }
+
+        // Some files have NaN for both, which says nothing.
+        let isNaN = column.type == .F32 ? chunk.value(at: 0, as: F32.self)!.isNaN : column.type == .F64 && chunk.value(at: 0, as: F64.self)!.isNaN
+        return isNaN ? none : chunk
+    }
+
+    /// What is said of a column of the frame that is one of the file's.
+    private fn statistics(of name: String) -> (ParquetColumn, ParquetStatistics)? {
+        guard let node = nodes.first(where: { $0.name == name }), case .Values(let column) = node.shape, column.storage != .Int96 else {
+            return none
+        }
+
+        if column.index >= group.columns.count {
+            return none
+        }
+
+        return group.columns[column.index].statistics.map { (column, $0) }
+    }
+}

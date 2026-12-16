@@ -1,0 +1,13 @@
+module DataFrame
+
+/// The values of a column of Parquet in some rows, and the levels that say which
+/// Lists and Structs they are in.
+struct ParquetColumnRows {
+    /// One for each element of the innermost List that it is in, or each row.
+    let values: ColumnChunk
+
+    /// Of each value, and of each List without one and whatever is missing on the way
+    /// to it. Empty where the values are a column of the frame.
+    let definitions: I32[>..]
+    let repetitions: I32[>..]
+}

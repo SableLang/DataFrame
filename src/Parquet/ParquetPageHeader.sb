@@ -1,0 +1,80 @@
+module DataFrame
+
+/// What a page of a Parquet file says of itself, before its bytes.
+struct ParquetPageHeader {
+    private(set) var kind: ParquetPageKind = .Other
+    private(set) var uncompressedSize: Int = 0
+    private(set) var compressedSize: Int = 0
+    private(set) var checksum: Int? = none
+    private(set) var valueCount: Int = 0
+    private(set) var encoding: Int = 0
+
+    /// Of the first version, how the levels are written.
+    private(set) var definitionEncoding: Int = 3
+    private(set) var repetitionEncoding: Int = 3
+
+    /// Of the second version, how many rows begin in it, how many bytes the levels
+    /// take, and whether what follows them is compressed.
+    private(set) var rowCount: Int = 0
+    private(set) var definitionSize: Int = 0
+    private(set) var repetitionSize: Int = 0
+    private(set) var isCompressed: Bool = true
+
+    init(_ reader: inout ThriftReader) throws(ParquetFailure) {
+        var last = 0
+        while let type = try reader.field(after: &last) {
+            match last {
+                case 1 => {
+                    let code = try reader.int(type)
+                    kind = code == 0 ? .Data : code == 2 ? .Dictionary : code == 3 ? .NewData : .Other
+                }
+                case 2     => uncompressedSize = try reader.int(type)
+                case 3     => compressedSize = try reader.int(type)
+                case 4     => checksum = try reader.int(type)
+                case 5 | 7 => try self.readValues(&reader, type)
+                case 8     => try self.readNewValues(&reader, type)
+                default    => try reader.skip(type)
+            }
+        }
+
+        if uncompressedSize < 0 || compressedSize < 0 || valueCount < 0 || rowCount < 0 || definitionSize < 0 || repetitionSize < 0 {
+            throw ParquetFailure { reason: "a page has less than no bytes, or values" }
+        }
+
+        if kind == .NewData && definitionSize + repetitionSize > compressedSize {
+            throw ParquetFailure { reason: "a page has \(compressedSize) bytes, and its levels \(definitionSize + repetitionSize)" }
+        }
+    }
+
+    /// The header of a data page, or of a dictionary, which begins as it does.
+    private mutating fn readValues(_ reader: inout ThriftReader, _ type: ThriftType) throws(ParquetFailure) {
+        try reader.check(type)
+        let isDictionary = kind == .Dictionary
+        var last = 0
+        while let type = try reader.field(after: &last) {
+            match last {
+                case 1                     => valueCount = try reader.int(type)
+                case 2                     => encoding = try reader.int(type)
+                case 3 where !isDictionary => definitionEncoding = try reader.int(type)
+                case 4                     => repetitionEncoding = try reader.int(type)
+                default                    => try reader.skip(type)
+            }
+        }
+    }
+
+    private mutating fn readNewValues(_ reader: inout ThriftReader, _ type: ThriftType) throws(ParquetFailure) {
+        try reader.check(type)
+        var last = 0
+        while let type = try reader.field(after: &last) {
+            match last {
+                case 1  => valueCount = try reader.int(type)
+                case 3  => rowCount = try reader.int(type)
+                case 4  => encoding = try reader.int(type)
+                case 5  => definitionSize = try reader.int(type)
+                case 6  => repetitionSize = try reader.int(type)
+                case 7  => isCompressed = try reader.bool(type)
+                default => try reader.skip(type)
+            }
+        }
+    }
+}

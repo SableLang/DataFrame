@@ -72,6 +72,11 @@ jobs:
       - name: check and lint
         run: sable check --deny-warnings
 
+      # Apache's files for readers of Parquet: the tests that read them skip where
+      # they are not there.
+      - name: parquet-testing
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I tools/fetch-parquet-testing.py
+
       # What was selected and why, for the log. A file under tests/ that it
       # lists as unmapped is one a test reads that package.sb does not name
       # (`tests: TestSelection`), so that a change to it alone would run
@@ -103,6 +108,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: Rikarin/Sable@v0.17.0
+
+      - name: parquet-testing
+        run: python3 -I tools/fetch-parquet-testing.py
 
       - name: test with coverage
         run: sable test --coverage

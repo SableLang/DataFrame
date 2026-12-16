@@ -24,4 +24,10 @@ let manifest = Package {
         .core("DataFrame"),
     ],
     dependencies: [],
+    tests: TestSelection {
+        // Files that tests read, by name.
+        reaches: [
+            TestReach { code: ["tests/data/parquet/"], tests: ["tests/Parquet/*.sb"] },
+        ],
+    },
 }

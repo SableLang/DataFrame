@@ -1,0 +1,133 @@
+module DataFrame
+
+import Sable.Text
+
+// Values as Parquet stores them made those of a column's type.
+
+/// So many values, none of them null.
+fn parquetChunk(_ column: ParquetColumn, _ data: U8[>..], _ ends: I64[>..], _ bits: Bitmap, _ count: Int) throws(ParquetFailure) -> ColumnChunk {
+    fn chunk(_ data: U8[:], _ offsets: I64[:] = []) -> ColumnChunk {
+        return ColumnChunk(type: column.type, count: count, validity: none, data: data, bits: Bitmap(bytes: [], count: 0), offsets: offsets, children: [])
+    }
+
+    match (column.storage, column.type) {
+        case (.Bits, _)                        => return bools(bits, none)
+        case (.Float, _) | (.Double, _)        => return chunk(data)
+        case (.Int32, .Decimal(let digits, _)) => return chunk(try decimals(data.reinterpreted(as: I32.self).map { I128($0) }, digits).bytes)
+        case (.Int64, .Decimal(let digits, _)) => return chunk(try decimals(data.reinterpreted(as: I64.self).map { I128($0) }, digits).bytes)
+        case (.Int32, _)                       => return chunk(resized(data.reinterpreted(as: I32.self), column.type))
+        case (.Int64, _)                       => return chunk(resized(data.reinterpreted(as: I64.self), column.type))
+        case (.Int96, .Datetime(let unit, _))  => return chunk(try days(data, unit).bytes)
+        case (.FixedBytes(2), .F32)            => return chunk(data.reinterpreted(as: U16.self).map { F32(F16.fromBits($0)) }.bytes)
+        case (.FixedBytes(_), .Datetime(_, _)) => return chunk(try moments(data).bytes)
+        case (_, .Decimal(let digits, _)) => {
+            let width = column.storage.width
+            let values = try (0..<count).map { at throws(ParquetFailure) in
+                try decimal(data, width == none ? Int(ends[at])..<Int(ends[at + 1]) : (at * width!)..<(at * width! + width!))
+            }
+
+            return chunk(try decimals(values, digits).bytes)
+        }
+        case (.FixedBytes(let width), _) => return chunk(data, (0...count).map { I64($0 * width) })
+        case (_, .String) => {
+            do {
+                return try ColumnChunk(type: .String, count: count, validity: none, buffers: [ends.bytes, data])
+            } catch {
+                throw ParquetFailure { reason: "it has text that is not UTF-8" }
+            }
+        }
+        default => return chunk(data, ends)
+    }
+}
+
+/// Integers as those of the type, which are read of 32 bits or 64 whatever they are.
+private fn resized<T: FixedWidthInteger & PlainData>(_ values: T[:], _ type: DataType) -> U8[:] {
+    return match type.physical {
+        case .I8         => values.map { I8.truncating($0) }.bytes
+        case .U8         => values.map { U8.truncating($0) }.bytes
+        case .I16        => values.map { I16.truncating($0) }.bytes
+        case .U16        => values.map { U16.truncating($0) }.bytes
+        case .I32 | .U32 => T.bitWidth == 32 ? values.bytes : values.map { I32.truncating($0) }.bytes
+        default          => T.bitWidth == 64 ? values.bytes : values.map { I64.truncating($0) }.bytes
+    }
+}
+
+private fn decimals(_ values: I128[>..], _ digits: Int) throws(ParquetFailure) -> I128[>..] {
+    var limit: I128 = 1
+    for _ in 0..<digits {
+        limit *= 10
+    }
+
+    for value in values {
+        if value >= limit || value <= -limit {
+            throw ParquetFailure { reason: "a Decimal has more than \(digits) digits" }
+        }
+    }
+
+    return values
+}
+
+/// A number of any length in two's complement, the greatest byte first.
+private fn decimal(_ bytes: U8[>..], _ range: Range<Int>) throws(ParquetFailure) -> I128 {
+    var value: I128 = range.isEmpty || bytes[range.lowerBound] < 0x80 ? 0 : -1
+    let sign: U8 = value == 0 ? 0 : 0xFF
+    for at in range {
+        // Those before the last sixteen can only say the sign again.
+        if range.upperBound - at > 16 {
+            if bytes[at] != sign {
+                throw ParquetFailure { reason: "a Decimal has more digits than its type" }
+            }
+        } else {
+            value = value << 8 | I128(bytes[at])
+        }
+    }
+
+    if (value < 0) != (sign != 0) {
+        throw ParquetFailure { reason: "a Decimal has more digits than its type" }
+    }
+
+    return value
+}
+
+/// INT96: the nanoseconds of a day, and the Julian day.
+private fn days(_ bytes: U8[>..], _ unit: TimeUnit) throws(ParquetFailure) -> I64[>..] {
+    let perDay = I64(86_400 * unit.perSecond)
+    let perUnit = I64(unit.nanoseconds)
+    var made: I64[>..] = []
+    made.reserveCapacity(bytes.count / 12)
+    for at in 0..<(bytes.count / 12) {
+        let nanoseconds = bytes.readI64(at: at * 12, endian: .Little)
+        let day = I64(bytes.readI32(at: at * 12 + 8, endian: .Little)) - 2_440_588
+        let rest = nanoseconds % perUnit
+        let units = nanoseconds / perUnit - (rest < 0 ? 1 : 0)
+        if unit == .Microsecond {
+            // Spark, which counts so, writes the last days that it reaches as ones far
+            // before the first, and reads them by going past the end again.
+            made.append(day &* perDay &+ units)
+            continue
+        }
+
+        guard let start = day.checkedMul(perDay), let moment = start.checkedAdd(units) else {
+            throw ParquetFailure { reason: "it has a moment past those that nanoseconds reach: 'ParquetOptions.int96Unit' may be another unit" }
+        }
+
+        made.append(moment)
+    }
+
+    return made
+}
+
+/// Counts of 96 bits, the least byte first.
+private fn moments(_ bytes: U8[>..]) throws(ParquetFailure) -> I64[>..] {
+    var made: I64[>..] = []
+    for at in 0..<(bytes.count / 12) {
+        let low = bytes.readI64(at: at * 12, endian: .Little)
+        if bytes.readI32(at: at * 12 + 8, endian: .Little) != (low < 0 ? -1 : 0) {
+            throw ParquetFailure { reason: "it has a moment past those that 64 bits of its unit reach" }
+        }
+
+        made.append(low)
+    }
+
+    return made
+}

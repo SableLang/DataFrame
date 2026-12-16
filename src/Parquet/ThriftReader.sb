@@ -1,0 +1,223 @@
+module DataFrame
+
+import Sable.Text
+
+/// Reads Thrift's compact protocol, which Parquet's metadata and page headers are
+/// written in. The bytes may be anyone's: whatever they say is checked.
+///
+/// A struct is read field by field: `field` gives each one's number and the type
+/// of its value, which is then read, or skipped.
+struct ThriftReader {
+    private let bytes: U8[:]
+
+    /// Where the next byte is.
+    private(set) var position: Int
+
+    init(_ bytes: U8[:], at position: Int = 0) {
+        self.bytes = bytes
+        self.position = position
+    }
+
+    /// The next field of a struct, after the one of the number given, which becomes
+    /// its own; none at the struct's end.
+    mutating fn field(after last: inout Int) throws(ParquetFailure) -> ThriftType? {
+        let header = try self.byte()
+        if header == 0 {
+            return none
+        }
+
+        let step = Int(header >> 4)
+        last = step == 0 ? try self.int(.I16) : last + step
+        return try thriftType(header & 0x0F)
+    }
+
+    mutating fn int(_ type: ThriftType) throws(ParquetFailure) -> Int {
+        match type {
+            case .I8 => return Int(try self.byte() unchecked as I8)
+            case .I16 | .I32 | .I64 => {
+                let value = try self.varint()
+                let number = Int((value >> 1) unchecked as I64 ^ -((value & 1) unchecked as I64))
+                if type != .I64 && (number > Int(I32.max) || number < Int(I32.min)) {
+                    throw ParquetFailure { reason: "its metadata has \(number) for an integer of 32 bits" }
+                }
+
+                return number
+            }
+            default => throw ParquetFailure { reason: "its metadata has \(type) for an integer" }
+        }
+    }
+
+    /// A field's: its type is its value.
+    fn bool(_ type: ThriftType) throws(ParquetFailure) -> Bool {
+        if type != .True && type != .False {
+            throw ParquetFailure { reason: "its metadata has \(type) for a Bool" }
+        }
+
+        return type == .True
+    }
+
+    mutating fn binary(_ type: ThriftType) throws(ParquetFailure) -> U8[:] {
+        if type != .Binary {
+            throw ParquetFailure { reason: "its metadata has \(type) for a text" }
+        }
+
+        let count = try self.varint()
+        if count > U64(bytes.count - position) {
+            throw metadataEnded
+        }
+
+        position += Int(count)
+        return bytes[(position - Int(count))..<position]
+    }
+
+    mutating fn text(_ type: ThriftType) throws(ParquetFailure) -> String {
+        do {
+            return try .fromUtf8(self.binary(type))
+        } catch let error as ParquetFailure {
+            throw error
+        } catch {
+            throw ParquetFailure { reason: "its metadata has a name that is not UTF-8" }
+        }
+    }
+
+    /// How many elements follow, and of which type.
+    mutating fn list(_ type: ThriftType) throws(ParquetFailure) -> (ThriftType, count: Int) {
+        if type != .List {
+            throw ParquetFailure { reason: "its metadata has \(type) for a list" }
+        }
+
+        let header = try self.byte()
+        let count = header >> 4 == 15 ? try self.varint() : U64(header >> 4)
+        // Every element takes a byte at least.
+        if count > U64(bytes.count - position) {
+            throw metadataEnded
+        }
+
+        return (try thriftType(header & 0x0F), Int(count))
+    }
+
+    /// The elements of a list of structs.
+    mutating fn structs<T>(_ type: ThriftType, _ read: (inout ThriftReader) throws(ParquetFailure) -> T) throws(ParquetFailure) -> T[>..] {
+        let (element, count) = try self.list(type)
+        try self.check(element)
+        var made: T[>..] = []
+        for _ in 0..<count {
+            made.append(try read(&self))
+        }
+
+        return made
+    }
+
+    /// Throws unless a struct's fields are next.
+    fn check(_ type: ThriftType) throws(ParquetFailure) {
+        if type != .Struct {
+            throw ParquetFailure { reason: "its metadata has \(type) for a struct" }
+        }
+    }
+
+    mutating fn skip(_ type: ThriftType, depth: Int = 0) throws(ParquetFailure) {
+        if depth > deepest {
+            throw ParquetFailure { reason: "its metadata is nested too deep" }
+        }
+
+        match type {
+            case .True | .False     => { }
+            case .I8                => _ = try self.byte()
+            case .I16 | .I32 | .I64 => _ = try self.varint()
+            case .Binary            => _ = try self.binary(type)
+            case .Double            => try self.skip(8)
+            case .Uuid              => try self.skip(16)
+            case .List => {
+                let (element, count) = try self.list(type)
+                for _ in 0..<count {
+                    try self.skipElement(element, depth + 1)
+                }
+            }
+            case .Map => {
+                let count = try self.varint()
+                if count > U64(bytes.count - position) {
+                    throw metadataEnded
+                }
+
+                if count > 0 {
+                    let types = try self.byte()
+                    let (key, value) = (try thriftType(types >> 4), try thriftType(types & 0x0F))
+                    for _ in 0..<Int(count) {
+                        try self.skipElement(key, depth + 1)
+                        try self.skipElement(value, depth + 1)
+                    }
+                }
+            }
+            case .Struct => {
+                var last = 0
+                while let type = try self.field(after: &last) {
+                    try self.skip(type, depth: depth + 1)
+                }
+            }
+        }
+    }
+
+    /// A Bool in a list is a byte, where a field's is its type.
+    private mutating fn skipElement(_ type: ThriftType, _ depth: Int) throws(ParquetFailure) {
+        if type == .True || type == .False {
+            _ = try self.byte()
+        } else {
+            try self.skip(type, depth: depth)
+        }
+    }
+
+    private mutating fn skip(_ count: Int) throws(ParquetFailure) {
+        if count > bytes.count - position {
+            throw metadataEnded
+        }
+
+        position += count
+    }
+
+    private mutating fn byte() throws(ParquetFailure) -> U8 {
+        if position >= bytes.count {
+            throw metadataEnded
+        }
+
+        position += 1
+        return bytes[position - 1]
+    }
+
+    private mutating fn varint() throws(ParquetFailure) -> U64 {
+        let (value, end) = try varintValue(in: bytes, at: position)
+        position = end
+        return value
+    }
+}
+
+private let deepest: Int = 64
+
+private let metadataEnded: ParquetFailure = ParquetFailure { reason: "its metadata ends too early" }
+
+private fn thriftType(_ code: U8) throws(ParquetFailure) -> ThriftType {
+    guard let type = ThriftType.of(code) else {
+        throw ParquetFailure { reason: "its metadata has a value of no known type" }
+    }
+
+    return type
+}
+
+/// The integer written seven bits a byte, the least first, and where it ends.
+fn varintValue(in bytes: U8[:], at start: Int) throws(ParquetFailure) -> (U64, end: Int) {
+    var value: U64 = 0
+    var at = start
+    for shift in 0..<10 {
+        if at >= bytes.count {
+            break
+        }
+
+        let byte = bytes[at]
+        at += 1
+        value |= U64(byte & 0x7F) << (shift * 7)
+        if byte < 0x80 {
+            return (value, at)
+        }
+    }
+
+    throw ParquetFailure { reason: "an integer in it does not end" }
+}

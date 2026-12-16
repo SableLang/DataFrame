@@ -1,0 +1,72 @@
+module DataFrame
+
+/// What a Parquet file says of itself, at its end: its columns, and where they are.
+struct ParquetMetadata {
+    var elements: ParquetElement[>..] = []
+    var groups: ParquetRowGroup[>..] = []
+
+    /// Whether the statistics of each column are in the order that its type has by
+    /// the format; none where the file does not say.
+    var isOrdered: Bool[>..]? = none
+
+    /// Reads them from a whole file.
+    init(_ bytes: U8[:]) throws(ParquetFailure) {
+        // The magic, the metadata's length before the one at the end, and the magic
+        // again.
+        if bytes.count < 12 {
+            throw ParquetFailure { reason: "it is not Parquet: it has \(bytes.count) \(bytes.count == 1 ? "byte" : "bytes")" }
+        }
+
+        let magic = bytes[(bytes.count - 4)...]
+        if magic == encryptedMagic {
+            throw ParquetFailure { reason: "it is encrypted, which is not read" }
+        }
+
+        if magic != plainMagic || bytes[..<4] != plainMagic {
+            throw ParquetFailure { reason: "it is not Parquet: it does not begin and end with PAR1" }
+        }
+
+        let length = Int(bytes.readU32(at: bytes.count - 8, endian: .Little))
+        if length > bytes.count - 12 {
+            throw ParquetFailure { reason: "its metadata is said to have \(length) bytes, and the file has \(bytes.count)" }
+        }
+
+        var reader = ThriftReader(bytes[(bytes.count - 8 - length)..<(bytes.count - 8)])
+        var last = 0
+        while let type = try reader.field(after: &last) {
+            match last {
+                case 2  => elements = try reader.structs(type) { reader throws(ParquetFailure) in try ParquetElement(&reader) }
+                case 4  => groups = try reader.structs(type) { reader throws(ParquetFailure) in try ParquetRowGroup(&reader) }
+                case 7  => isOrdered = try reader.structs(type) { reader throws(ParquetFailure) in try isTypeOrder(&reader) }
+                default => try reader.skip(type)
+            }
+        }
+
+        // What the file says of all of them together is wrong in some.
+        var rows = 0
+        for group in groups {
+            let (sum, isPast) = rows.overflowingAdd(group.rowCount)
+            if group.rowCount < 0 || isPast {
+                throw ParquetFailure { reason: "a row group is said to have \(group.rowCount) rows" }
+            }
+
+            rows = sum
+        }
+    }
+}
+
+private let plainMagic: U8[:] = [0x50, 0x41, 0x52, 0x31]
+
+/// Of a file whose metadata is encrypted too.
+private let encryptedMagic: U8[:] = [0x50, 0x41, 0x52, 0x45]
+
+private fn isTypeOrder(_ reader: inout ThriftReader) throws(ParquetFailure) -> Bool {
+    var isOwn = false
+    var last = 0
+    while let type = try reader.field(after: &last) {
+        isOwn = last == 1
+        try reader.skip(type)
+    }
+
+    return isOwn
+}

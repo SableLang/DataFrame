@@ -1,0 +1,25 @@
+module DataFrame
+
+/// How a Parquet file is made a frame, by `DataFrame.readParquet`,
+/// `DataFrame.parseParquet` and `LazyFrame.scanParquet`.
+///
+/// ```sable
+/// var options = ParquetOptions()
+/// options.int96Unit = .Microsecond
+/// assert(options.degree == 0)
+/// ```
+public struct ParquetOptions {
+    /// What the Datetimes count in that Spark, Hive and Impala write as INT96, which
+    /// no type says: each is a day and the nanoseconds of it. Nanoseconds reach from
+    /// 1677 to 2262, and a moment past them is an error. Any other unit reaches
+    /// further, and what is less than one of it is left out.
+    public var int96Unit: TimeUnit = .Nanosecond
+
+    /// How many threads `readParquet` and `parseParquet` read with at most; 0 for as
+    /// many as there are workers. The frame is the same for any. A query has its
+    /// own: `QueryOptions.degree`.
+    public var degree: Int = 0
+
+    /// The defaults.
+    public init() { }
+}

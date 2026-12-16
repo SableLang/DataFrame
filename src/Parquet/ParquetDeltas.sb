@@ -1,0 +1,61 @@
+module DataFrame
+
+/// The first so many integers written by their differences, and where what follows all
+/// of them begins.
+fn deltas(_ bytes: U8[:], at start: Int, keeping kept: Int) throws(ParquetFailure) -> (I64[>..], total: Int, end: Int) {
+    let (blockSize, second) = try varintValue(in: bytes, at: start)
+    let (partCount, third) = try varintValue(in: bytes, at: second)
+    let (total, fourth) = try varintValue(in: bytes, at: third)
+    let (first, fifth) = try varintValue(in: bytes, at: fourth)
+    if blockSize == 0 || blockSize > 1 << 30 || partCount == 0 || partCount > blockSize || blockSize % partCount != 0 || (blockSize / partCount) % 8 != 0 || total > 1 << 40 {
+        throw ParquetFailure { reason: "a page has differences in blocks that cannot be" }
+    }
+
+    let (parts, partSize) = (Int(partCount), Int(blockSize / partCount))
+    var made: I64[>..] = []
+    made.reserveCapacity(smaller(kept, 1 << 20))
+    var value = signed(first)
+    var (at, left) = (fifth, Int(total))
+    if left > 0 {
+        left -= 1
+        if kept > 0 {
+            made.append(value)
+        }
+    }
+
+    while left > 0 {
+        let (least, widths) = try varintValue(in: bytes, at: at)
+        let step = signed(least)
+        at = widths + parts
+        if at > bytes.count {
+            throw ended
+        }
+
+        for part in 0..<parts where left > 0 {
+            let width = Int(bytes[widths + part])
+            let count = smaller(partSize, left)
+            if width > 64 || (count * width + 7) / 8 > bytes.count - at {
+                throw ended
+            }
+
+            if made.count < kept {
+                var differences: U64[>..] = []
+                unpack(bytes[at...], width: width, from: 0, count: smaller(count, kept - made.count), into: &differences)
+                for difference in differences {
+                    value = value &+ step &+ (difference unchecked as I64)
+                    made.append(value)
+                }
+            }
+
+            left -= count
+            // The last part is whole, though some writers stop where it is enough.
+            at = smaller(at + partSize / 8 * width, bytes.count)
+        }
+    }
+
+    return (made, total: Int(total), end: at)
+}
+
+private let ended: ParquetFailure = ParquetFailure { reason: "a page ends within its differences" }
+
+private fn signed(_ value: U64) -> I64 => (value >> 1) unchecked as I64 ^ -((value & 1) unchecked as I64)

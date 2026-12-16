@@ -128,7 +128,7 @@ struct PlanRunner {
         match node.operation {
             case .Scan(let step) => {
                 guard let condition = step.condition else {
-                    return Pipeline(try step.source.reader(step.names ?? step.source.schema.names, options))
+                    return Pipeline(try step.source.reader(step.names ?? step.source.schema.names, where: none, options))
                 }
 
                 let names = step.names ?? step.source.schema.names
@@ -139,7 +139,7 @@ struct PlanRunner {
                     }
                 }
 
-                return Pipeline(try step.source.reader(read, options)).then(.Keep(names, where: condition))
+                return Pipeline(try step.source.reader(read, where: condition, options)).then(.Keep(names, where: condition))
             }
             case .Select(let expressions)      => return try self.rows(of: node.inputs[0]).then(.Select(expressions, sharing: node.shared))
             case .WithColumns(let expressions) => return try self.rows(of: node.inputs[0]).then(.WithColumns(expressions, sharing: node.shared))
