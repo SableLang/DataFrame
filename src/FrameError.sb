@@ -1,6 +1,6 @@
 module DataFrame
 
-/// Why columns could not be made a frame, or were not found in one.
+/// Why columns or rows could not be made a frame, or were not found in one.
 ///
 /// ```sable
 /// do {
@@ -21,6 +21,21 @@ public union FrameError: Error {
     /// There is no column of the name; those there are.
     UnknownColumn(name: String, known: String[>..])
 
+    /// A type cannot be a frame's rows: it is no struct, or does not say what
+    /// its fields are.
+    NotARow(reason: String)
+
+    /// A field of a row's type makes no column, and what it is.
+    UnsupportedField(name: String, reason: String)
+
+    /// A column, there or asked for, is not of a type that the field of its
+    /// name is written to and read from; what the field is.
+    WrongType(name: String, type: DataType, field: String)
+
+    /// A row's value does not go into the column, or the column's into the
+    /// row: the row's index, and why.
+    InvalidValue(name: String, row: Int, reason: String)
+
     /// What went wrong, for a person.
     public fn description() -> String {
         return match self {
@@ -28,7 +43,11 @@ public union FrameError: Error {
                 "columns \(first) and \(second) are both named '\(name)'"
             case .UnequalLengths(let name, let count, let other, let otherCount) =>
                 "column '\(name)' has \(count) \(count == 1 ? "value" : "values"), but column '\(other)' has \(otherCount)"
-            case .UnknownColumn(let name, let known) => unknownColumn(name, known: known)
+            case .UnknownColumn(let name, let known)          => unknownColumn(name, known: known)
+            case .NotARow(let reason)                         => "not a type of rows: \(reason)"
+            case .UnsupportedField(let name, let reason)      => "field '\(name)' makes no column: it is \(reason)"
+            case .WrongType(let name, let type, let field)    => "column '\(name)' is \(type), but the field is \(field)"
+            case .InvalidValue(let name, let row, let reason) => "column '\(name)', row \(row): \(reason)"
         }
     }
 }

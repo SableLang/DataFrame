@@ -25,3 +25,11 @@ fn manyColumnsAreNotAllNamed() {
     known.append("c11")
     expect(FrameError.UnknownColumn(name: "x", known: known).description().hasSuffix("'c8', 'c9' and 2 more"))
 }
+
+@test
+fn rowsThatDoNotFitAreNamed() {
+    expect(FrameError.NotARow(reason: "it has no fields").description() == "not a type of rows: it has no fields")
+    expect(FrameError.UnsupportedField(name: "x", reason: "a map").description() == "field 'x' makes no column: it is a map")
+    expect(FrameError.WrongType(name: "x", type: .I8, field: "text").description() == "column 'x' is I8, but the field is text")
+    expect(FrameError.InvalidValue(name: "x", row: 3, reason: "too long").description() == "column 'x', row 3: too long")
+}

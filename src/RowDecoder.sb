@@ -1,0 +1,251 @@
+module DataFrame
+
+import Sable.Math
+import Sable.Serialize
+import Sable.Time
+
+/// What a `Serializable` row reads itself from: a row of a frame, a struct of
+/// its columns, or one column's value in it.
+struct RowDecoder: Decoder {
+    private let source: RowSource
+    private let row: Int
+
+    // The column, -1 for the whole row, -2 for one that is not there.
+    private let column: Int
+
+    // The byte of a Binary value read as a sequence, -1 for the whole.
+    private let byte: Int
+
+    /// The column's name: what is put in errors, for the frame's to have.
+    let path: String
+    private let excluded: String[>..]
+
+    init(_ source: RowSource, row: Int) {
+        self.init(source, row: row, column: -1, byte: -1, path: "", excluded: [])
+    }
+
+    private init(_ source: RowSource, row: Int, column: Int, byte: Int, path: String, excluded: String[>..]) {
+        self.source = source
+        self.row = row
+        self.column = column
+        self.byte = byte
+        self.path = path
+        self.excluded = excluded
+    }
+
+    var isMissing: Bool => column == -2
+
+    var isNull: Bool => column >= 0 && source.columns[column].isNull(at: row)
+
+    var kind: DecodedKind {
+        get {
+            if column < 0 {
+                return column == -1 ? .Map : .Missing
+            }
+
+            if self.isNull {
+                return .Null
+            }
+
+            return match source.columns[column].type {
+                case .Bool                                            => .Bool
+                case .Binary                                          => byte < 0 ? .Bytes : .Number
+                case .String | .Categorical | .Date | .Datetime(_, _) => .String
+                default                                               => .Number
+            }
+        }
+    }
+
+    /// The column, whose value here is not null.
+    private fn value(_ wanted: String) throws(SerializeError) -> Column {
+        if column < 0 || self.isNull {
+            throw self.mismatch(wanted)
+        }
+
+        return source.columns[column]
+    }
+
+    fn decodeBool() throws(SerializeError) -> Bool {
+        let values = try self.value("a Bool")
+        if values.type != .Bool {
+            throw self.mismatch("a Bool")
+        }
+
+        return values.value(at: row, as: Bool.self)!
+    }
+
+    fn decodeInt() throws(SerializeError) -> Int {
+        let values = try self.value("an integer")
+        if byte >= 0 {
+            return Int(values.value(at: row, as: U8[:].self)![byte])
+        }
+
+        match values.type {
+            case .I8  => return Int(values.number(at: row, as: I8.self))
+            case .I16 => return Int(values.number(at: row, as: I16.self))
+            case .I32 => return Int(values.number(at: row, as: I32.self))
+            case .I64 => return Int(values.number(at: row, as: I64.self))
+            case .U8  => return Int(values.number(at: row, as: U8.self))
+            case .U16 => return Int(values.number(at: row, as: U16.self))
+            case .U32 => return Int(values.number(at: row, as: U32.self))
+            case .U64 => {
+                let value = values.number(at: row, as: U64.self)
+                guard let signed = Int.exactly(value) else {
+                    throw self.invalid("\(value) is out of an Int's range")
+                }
+
+                return signed
+            }
+            case .Duration(let unit) => {
+                let ticks = Int(values.number(at: row, as: I64.self))
+                guard let nanoseconds = ticks.checkedMul(unit.nanoseconds) else {
+                    throw self.invalid("\(ticks)\(unit.symbol) is past what a Duration holds")
+                }
+
+                return nanoseconds
+            }
+            default => throw self.mismatch("an integer")
+        }
+    }
+
+    fn decodeUInt() throws(SerializeError) -> U64 {
+        if column >= 0 && source.columns[column].type == .U64 && !self.isNull {
+            return source.columns[column].number(at: row, as: U64.self)
+        }
+
+        let value = try self.decodeInt()
+        guard let unsigned = U64.exactly(value) else {
+            throw self.invalid("\(value) is below zero")
+        }
+
+        return unsigned
+    }
+
+    fn decodeFloat() throws(SerializeError) -> F64 {
+        let values = try self.value("a float")
+        return match values.type {
+            case .F64 => values.number(at: row, as: F64.self)
+            case .F32 => F64(values.number(at: row, as: F32.self))
+            default   => throw self.mismatch("a float")
+        }
+    }
+
+    fn decodeNumberText() throws(SerializeError) -> String {
+        let values = try self.value("an exact number")
+        guard case .Decimal(_, let scale) = values.type else {
+            throw self.mismatch("an exact number")
+        }
+
+        let coefficient = values.number(at: row, as: I128.self)
+        return decimalText(coefficient, scale: scale, places: decimalPlaces(coefficient, scale: scale))
+    }
+
+    fn decodeString() throws(SerializeError) -> String {
+        let values = try self.value("text")
+        match values.type {
+            case .String | .Categorical => return values.value(at: row, as: String.self)!
+            case .Date                  => return values.value(at: row, as: Date.self)!.toString()
+            case .Datetime(_, let zone) => {
+                let at = values.chunk(holding: row)
+                let moment = moment(in: values.chunks[at], at: row - values.starts[at])
+                // Some 30,000 years: ISO 8601 has four digits for the year.
+                if moment.secondsSinceEpoch.magnitude > 1 << 40 {
+                    throw self.invalid("a year that ISO 8601 does not write")
+                }
+
+                return zone == none ? moment.local.toString() : moment.toString()
+            }
+            default => throw self.mismatch("text")
+        }
+    }
+
+    fn decodeBytes() throws(SerializeError) -> U8[>..] {
+        let values = try self.value("bytes")
+        if values.type != .Binary {
+            throw self.mismatch("bytes")
+        }
+
+        return values.value(at: row, as: U8[:].self)!.toArray()
+    }
+
+    /// A Binary value's bytes: how an array of U8 reads itself.
+    fn decodeSequence() throws(SerializeError) -> RowDecoder[>..] {
+        var all: RowDecoder[>..] = []
+        for at in 0..<(try self.decodeBytes()).count {
+            all.append(self.part(column, byte: at, path))
+        }
+
+        return all
+    }
+
+    fn element(_ index: Int) -> RowDecoder {
+        let count = (try? self.decodeBytes())?.count ?? 0
+        return index >= 0 && index < count ? self.part(column, byte: index, path) : self.part(-2, path)
+    }
+
+    fn decodeMap() throws(SerializeError) -> DecodedMember<RowDecoder>[>..] {
+        if column != -1 {
+            throw self.mismatch("a row")
+        }
+
+        var all: DecodedMember<RowDecoder>[>..] = []
+        for (at, described) in source.schema.fields.enumerated() {
+            if !excluded.contains(described.name) {
+                all.append(DecodedMember { key: described.name, value: self.part(at, described.name) })
+            }
+        }
+
+        return all
+    }
+
+    fn beginStruct(_ name: String) throws(SerializeError) {
+        if column != -1 {
+            throw self.mismatch("a \(name)")
+        }
+    }
+
+    fn field(_ key: String) -> RowDecoder {
+        let at = column == -1 && !excluded.contains(key) ? source.schema.index(of: key) : none
+        return self.part(at ?? -2, key)
+    }
+
+    fn hasField(_ key: String) -> Bool {
+        return !self.field(key).isMissing
+    }
+
+    fn excluding(_ keys: String[>..]) -> RowDecoder {
+        var all = excluded
+        all.append(contentsOf: keys)
+        return RowDecoder(source, row: row, column: column, byte: byte, path: path, excluded: all)
+    }
+
+    private fn part(_ column: Int, byte: Int = -1, _ path: String) -> RowDecoder {
+        return RowDecoder(source, row: row, column: column, byte: byte, path: path, excluded: [])
+    }
+
+    fn caseName() throws(SerializeError) -> String {
+        return try self.decodeString()
+    }
+
+    /// Always missing: a column holds a case's name alone.
+    fn casePayload() -> RowDecoder {
+        return self.part(-2, path)
+    }
+
+    fn mismatch(_ expected: String) -> SerializeError {
+        if column == -2 {
+            return .MissingField(path: path)
+        }
+
+        let found = column == -1 ? "a row" : self.isNull ? "null" : "\(source.columns[column].type)"
+        return .TypeMismatch(path: path, expected: expected, found: found)
+    }
+
+    fn invalid(_ reason: String) -> SerializeError {
+        return .InvalidValue(path: path, reason: reason)
+    }
+
+    fn unknownCase(_ name: String) -> SerializeError {
+        return .UnknownCase(path: path, name: name)
+    }
+}

@@ -49,3 +49,26 @@ extension Decimal: ColumnElement {
         builder.data.writeI128(scaled)
     }
 }
+
+/// How many digits after the point a Decimal column's value has, the zeros at
+/// its end left out.
+fn decimalPlaces(_ coefficient: I128, scale: Int) -> Int {
+    var places = coefficient == 0 ? 0 : scale
+    var rest = coefficient
+    while places > 0 && rest % 10 == 0 {
+        rest = rest / 10
+        places -= 1
+    }
+
+    return places
+}
+
+/// A Decimal column's value with so many of its digits after the point, from
+/// its coefficient, which may be past what a Decimal holds.
+fn decimalText(_ coefficient: I128, scale: Int, places: Int) -> String {
+    let digits = "\(coefficient.magnitude)"
+    let padded = "0".repeated(digits.count > scale ? 0 : scale + 1 - digits.count) + digits
+    let point = padded.count - scale
+    let whole = (coefficient < 0 ? "-" : "") + padded.slice(from: 0, to: point)
+    return places == 0 ? whole : whole + "." + padded.slice(from: point, to: point + places)
+}

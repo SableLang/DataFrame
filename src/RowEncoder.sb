@@ -1,0 +1,261 @@
+module DataFrame
+
+import Sable.Math
+import Sable.Serialize
+import Sable.Time
+
+/// Where `Serializable` rows write themselves, one after another, to make a
+/// frame of: each field to its column.
+final class RowEncoder: Encoder {
+    private let schema: Schema
+    private var builders: ColumnBuilder[>..] = []
+
+    // The column the value next is for, -1 for none.
+    private var column: Int = -1
+
+    // How many rows are written, the one being written not among them.
+    private var rows: Int = 0
+
+    // The bytes of a Binary value written one by one.
+    private var bytes: U8[>..]? = none
+
+    init(_ schema: Schema) {
+        self.schema = schema
+        for described in schema.fields {
+            builders.append(ColumnBuilder(described.type))
+        }
+    }
+
+    /// Writes a row. Throws, naming the column, where a value does not fit;
+    /// what is written is then of no use.
+    fn write<T: Serializable>(_ row: T) throws(FrameError) {
+        column = -1
+        do {
+            try row.encode(to: self)
+        } catch {
+            throw .InvalidValue(name: column < 0 ? "" : schema.fields[column].name, row: rows, reason: reason(of: error))
+        }
+
+        rows += 1
+        for at in 0..<builders.count {
+            // A field that was not written has no value.
+            if builders[at].count < rows {
+                builders[at].appendNull()
+            }
+        }
+    }
+
+    /// The columns of the rows written.
+    fn finish() -> DataFrame {
+        var columns: Series[>..] = []
+        for at in 0..<builders.count {
+            columns.append(Series(schema.fields[at].name, Column(builders[at].finish())))
+        }
+
+        return DataFrame(columns, schema: schema, rowCount: rows)
+    }
+
+    /// The type of the column the next value is for.
+    private fn next() throws(SerializeError) -> DataType {
+        if column < 0 {
+            throw invalid("a value outside of any field")
+        }
+
+        if builders[column].count > rows {
+            throw invalid("the field is written twice")
+        }
+
+        return schema.fields[column].type
+    }
+
+    private fn put<T: ColumnElement>(_ value: T?) throws(SerializeError) {
+        guard let value else {
+            throw invalid("out of range for \(schema.fields[column].type)")
+        }
+
+        do {
+            try builders[column].append(value)
+        } catch {
+            throw invalid(error.description())
+        }
+    }
+
+    fn encodeNull() throws(SerializeError) {
+        _ = try self.next()
+        builders[column].appendNull()
+    }
+
+    fn encodeBool(_ value: Bool) throws(SerializeError) {
+        let type = try self.next()
+        if type != .Bool {
+            throw unfit("a Bool", type)
+        }
+
+        try self.put(value)
+    }
+
+    fn encodeInt(_ value: Int) throws(SerializeError) {
+        if bytes != none {
+            guard let byte = U8.exactly(value) else {
+                throw invalid("\(value) is no byte")
+            }
+
+            bytes!.append(byte)
+            return
+        }
+
+        let type = try self.next()
+        match type {
+            case .I8          => try self.put(I8.exactly(value))
+            case .I16         => try self.put(I16.exactly(value))
+            case .I32         => try self.put(I32.exactly(value))
+            case .I64         => try self.put(value)
+            case .U8          => try self.put(U8.exactly(value))
+            case .U16         => try self.put(U16.exactly(value))
+            case .U32         => try self.put(U32.exactly(value))
+            case .U64         => try self.put(U64.exactly(value))
+            case .Duration(_) => try self.put(Duration.nanoseconds(value))
+            default           => throw unfit("an integer", type)
+        }
+    }
+
+    fn encodeUInt(_ value: U64) throws(SerializeError) {
+        if let value = Int.exactly(value) {
+            try self.encodeInt(value)
+        } else if try self.next() == .U64 {
+            try self.put(value)
+        } else {
+            throw invalid("\(value) is out of range for \(schema.fields[column].type)")
+        }
+    }
+
+    fn encodeFloat(_ value: F64) throws(SerializeError) {
+        let type = try self.next()
+        if type == .F64 {
+            try self.put(value)
+        } else if type == .F32 {
+            let narrow = F32(value)
+            if F64(narrow) != value && !value.isNaN {
+                throw invalid("\(value) has more digits than F32 keeps")
+            }
+
+            try self.put(narrow)
+        } else {
+            throw unfit("a float", type)
+        }
+    }
+
+    fn encodeNumber(text: String) throws(SerializeError) {
+        let type = try self.next()
+        guard case .Decimal(_, _) = type else {
+            throw invalid("\(text) is an exact number, and \(type) would not keep it so: ask for a Decimal column, by 'types'")
+        }
+
+        try self.put(try? Decimal.parse(text))
+    }
+
+    fn encodeString(_ value: String) throws(SerializeError) {
+        let type = try self.next()
+        match type {
+            case .String | .Categorical => try self.put(value)
+            case .Date                  => try self.put(try self.parsed(value, try? Date.parse(value)))
+            case .Datetime(_, let zone) => {
+                if zone == none {
+                    try self.put(try self.parsed(value, try? LocalDateTime.parse(value)))
+                } else {
+                    try self.put(try self.parsed(value, try? UtcDateTime.parse(value)))
+                }
+            }
+            default => throw unfit("text", type)
+        }
+    }
+
+    private fn parsed<T>(_ text: String, _ value: T?) throws(SerializeError) -> T {
+        guard let value else {
+            throw invalid("'\(text)' is no \(schema.fields[column].type)")
+        }
+
+        return value
+    }
+
+    fn encodeBytes(_ value: U8[>..]) throws(SerializeError) {
+        let type = try self.next()
+        if type != .Binary {
+            throw unfit("bytes", type)
+        }
+
+        let all: U8[:] = value
+        try self.put(all)
+    }
+
+    fn beginSequence(count: Int?) throws(SerializeError) {
+        let type = try self.next()
+        if type != .Binary || bytes != none {
+            throw unfit("a sequence", type)
+        }
+
+        bytes = []
+    }
+
+    fn endSequence() throws(SerializeError) {
+        let all = bytes!
+        bytes = none
+        try self.encodeBytes(all)
+    }
+
+    fn beginMap(count: Int?) throws(SerializeError) {
+        throw unfit("a map", try self.next())
+    }
+
+    fn encodeKey(_ key: String) throws(SerializeError) { }
+
+    fn endMap() throws(SerializeError) { }
+
+    // The row itself, or a struct flattened into it: the type said so, and any
+    // other struct's field was refused.
+    fn beginStruct(_ name: String, count: Int?) throws(SerializeError) { }
+
+    fn encodeField(_ key: String) throws(SerializeError) {
+        // Nearly always the one after the last.
+        if column + 1 < schema.count && schema.fields[column + 1].name == key {
+            column += 1
+            return
+        }
+
+        guard let at = schema.index(of: key) else {
+            throw invalid("the type does not say it has a field '\(key)'")
+        }
+
+        column = at
+    }
+
+    fn endStruct() throws(SerializeError) { }
+
+    fn flattenNext() throws(SerializeError) { }
+
+    fn encodeUnitCase(_ name: String, of type: String) throws(SerializeError) {
+        try self.encodeString(name)
+    }
+
+    fn beginCase(_ name: String, of type: String) throws(SerializeError) {
+        throw unfit("a union's case", try self.next())
+    }
+
+    fn endCase() throws(SerializeError) { }
+}
+
+fn invalid(_ reason: String) -> SerializeError => .InvalidValue(path: "$", reason: reason)
+
+fn unfit(_ value: String, _ type: DataType) -> SerializeError => invalid("\(value) does not go into \(type)")
+
+/// What went wrong, without the path: a frame's errors name the column.
+fn reason(of error: SerializeError) -> String {
+    return match error {
+        case .MissingField(_)                          => "there is no such column"
+        case .TypeMismatch(_, let expected, let found) => "expected \(expected), found \(found)"
+        case .InvalidValue(_, let reason)              => reason
+        case .UnknownCase(_, let name)                 => "there is no case '\(name)'"
+        case .UnknownMember(_, let name)               => "'\(name)' is no field of the type"
+        default                                        => error.description()
+    }
+}

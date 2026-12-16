@@ -1,0 +1,10 @@
+module DataFrame
+
+/// A field of a `Serializable` row: the column it is.
+struct RowField {
+    let name: String
+    let kind: FieldKind
+
+    /// Whether reading a row may do without it: the type has a default.
+    let hasDefault: Bool
+}

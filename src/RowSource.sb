@@ -1,0 +1,13 @@
+module DataFrame
+
+/// The frame that rows are read from, held once for all their decoders, which
+/// are made for every value.
+final class RowSource {
+    let schema: Schema
+    let columns: Column[>..]
+
+    init(_ frame: DataFrame) {
+        schema = frame.schema
+        columns = frame.columns.map { $0.column }
+    }
+}

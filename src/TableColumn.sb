@@ -149,14 +149,8 @@ fn decimalTexts(_ column: Column, _ rows: Int[:], _ scale: Int) -> String[>..] {
     for row in rows {
         let coefficient = column.isNull(at: row) ? none : column.number(at: row, as: I128.self)
         coefficients.append(coefficient)
-        if let coefficient, coefficient != 0 {
-            var needed = scale
-            var rest = coefficient
-            while needed > places && rest % 10 == 0 {
-                rest = rest / 10
-                needed -= 1
-            }
-
+        if let coefficient {
+            let needed = decimalPlaces(coefficient, scale: scale)
             places = needed > places ? needed : places
         }
     }
@@ -168,11 +162,7 @@ fn decimalTexts(_ column: Column, _ rows: Int[:], _ scale: Int) -> String[>..] {
             continue
         }
 
-        let digits = "\(coefficient.magnitude)"
-        let padded = "0".repeated(digits.count > scale ? 0 : scale + 1 - digits.count) + digits
-        let point = padded.count - scale
-        let whole = (coefficient < 0 ? "-" : "") + padded.slice(from: 0, to: point)
-        made.append(places == 0 ? whole : whole + "." + padded.slice(from: point, to: point + places))
+        made.append(decimalText(coefficient, scale: scale, places: places))
     }
 
     return made

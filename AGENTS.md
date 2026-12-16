@@ -67,7 +67,8 @@ sable fmt --check
 
 - `expect`, `require`, `expectThrows`, cases with `@test(arguments:)`,
   fixtures, `forAll`. One test file per type, named `<Type>Tests.sb` in
-  `tests/`, its module `<Type>Tests`.
+  `tests/`, its module `<Type>Tests`. What an extension file adds may have one
+  of its own, named after it: `DataFrame+Rows.sb`, `DataFrameRowsTests.sb`.
 - **No test may depend on the clock, the network or scheduling.** A time or
   memory target is a benchmark, never a test assertion.
 - What a runner may lack is a `skip(if:)` with the reason, not a silent pass.

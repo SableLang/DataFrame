@@ -10,9 +10,10 @@ the Sable toolchain and its standard library.
 
 Columns are in: typed, nullable values in Arrow's memory layout, in one or more
 chunks, with builders and slices that share storage. So are frames: a
-`DataFrame` of named `Series`, with its `Schema`, printed as a table. Numeric
-columns share their memory with `Tensor`. Expressions and everything after them
-are not there yet.
+`DataFrame` of named `Series`, with its `Schema`, printed as a table, and made
+of rows of a `Serializable` struct and read back as them. Numeric columns share
+their memory with `Tensor`. Expressions and everything after them are not there
+yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -61,6 +62,31 @@ the same table at most 80 columns wide:
 ```
 
 A `TableFormat` says how many rows, and how wide the table and its texts may be.
+
+## Typed rows
+
+```sable
+import DataFrame
+import Sable.Math
+import Sable.Serialize
+
+@derive(Serializable)
+struct Trade {
+    var symbol: String
+    var price: Decimal
+    var quantity: Int?
+}
+
+let trades = [Trade { symbol: "ABC", price: Decimal(1999, scale: 2), quantity: none }]
+let frame = try! DataFrame(rows: trades, types: ["price": .Decimal(precision: 10, scale: 2)])
+assert(try! frame.rows(as: Trade.self)[0].price == trades[0].price)
+```
+
+A field makes a column, an optional one with nulls; `types` asks for another
+type than the field's own, which a `Decimal` needs (#35). A frame that does not
+match the type gives an error that names the column, before any row is read.
+Frames themselves have no row type: #7 says why, and #34 is to check single
+columns at compile time.
 
 ## Columns
 

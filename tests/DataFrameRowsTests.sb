@@ -1,0 +1,385 @@
+module DataFrameRowsTests
+
+// Rows of Serializable types to frames and back: Schema(of:), DataFrame(rows:)
+// and rows(as:), over what @derive(Serializable) and conformances written by
+// hand say and write.
+
+import DataFrame
+import Sable.Math
+import Sable.Serialize
+import Sable.Testing
+import Sable.Time
+
+@derive(Serializable, Equatable, Debug)
+enum Side { Buy, Sell }
+
+@derive(Serializable, Equatable, Debug)
+struct Venue {
+    var place: String
+    var fee: F32?
+}
+
+@derive(Serializable, Equatable, Debug)
+struct Trade {
+    var id: Int
+
+    @serialize(rename: "px")
+    var price: Decimal
+
+    var side: Side?
+    var isOpen: Bool?
+    var raw: U8[>..]?
+    var day: Date?
+    var at: UtcDateTime?
+    var local: LocalDateTime?
+    var took: Duration?
+    var ratio: F64?
+
+    @serialize(flatten)
+    var venue: Venue
+
+    @serialize(skip)
+    var note: String = "unsaid"
+}
+
+@derive(Serializable, Equatable, Debug)
+struct Integers {
+    var a: I8
+    var b: I16
+    var c: I32
+    var d: I64
+    var e: U8
+    var f: U16
+    var g: U32
+    var h: U64
+}
+
+@derive(Serializable, Equatable, Debug)
+struct One<T: Serializable & Equatable & Debug> {
+    var x: T
+}
+
+@derive(Serializable, Equatable, Debug)
+struct WithDefault {
+    var x: Int
+
+    @serialize(defaulted)
+    var y: Int = 7
+}
+
+@derive(Serializable)
+union Shape {
+    Circle(F64)
+    Dot
+}
+
+@derive(Serializable)
+struct Flattened<T: Serializable> {
+    var x: Int
+
+    @serialize(flatten)
+    var rest: T
+}
+
+@derive(Serializable)
+struct Nothing { }
+
+// Says nothing of itself, as a conformance written by hand may.
+struct Secret: Serializable, Equatable, Debug {
+    var text: String
+
+    fn encode<E: Encoder>(to encoder: E) throws(SerializeError) {
+        try encoder.encodeString(text)
+    }
+
+    static fn decode<D: Decoder>(from decoder: D) throws(SerializeError) -> Secret {
+        return Secret { text: try decoder.decodeString() }
+    }
+
+    fn debugDescription() -> String {
+        return text
+    }
+
+    operator == (lhs: Secret, rhs: Secret) -> Bool {
+        return lhs.text == rhs.text
+    }
+}
+
+fn trades() -> Trade[>..] {
+    let moment = LocalDateTime.of(year: 2026, month: 12, day: 16, hour: 9, minute: 5, second: 3, nanosecond: 250_000_000)!
+    return [
+        Trade {
+            id: 1, price: Decimal(1999, scale: 2), side: .Sell, isOpen: true, raw: [1, 255], day: moment.date, at: moment.assumingUtc(),
+            local: moment, took: Duration.milliseconds(1500), ratio: 0.1, venue: Venue { place: "Praha", fee: 0.25 },
+        },
+        Trade {
+            id: -2, price: Decimal(-5), side: none, isOpen: none, raw: none, day: none, at: none, local: none, took: none, ratio: none,
+            venue: Venue { place: "", fee: none },
+        },
+    ]
+}
+
+let price: DataType = DataType.Decimal(precision: 10, scale: 2)
+
+@test
+fn rowsComeBackAsTheyWent() throws {
+    let frame = try DataFrame(rows: trades(), types: ["px": price])
+    expect(frame.schema == try Schema([
+        Field("id", .I64), Field("px", price), Field("side", .Categorical), Field("isOpen", .Bool), Field("raw", .Binary), Field("day", .Date),
+        Field("at", .Datetime(unit: .Nanosecond, zone: "UTC")), Field("local", .String), Field("took", .I64), Field("ratio", .F64),
+        Field("place", .String), Field("fee", .F64),
+    ]))
+    for column in frame.columns {
+        let isNullable = !["id", "px", "place"].contains(column.name)
+        expect(column.nullCount == (isNullable ? 1 : 0), column.name)
+    }
+
+    expect(try frame.rows(as: Trade.self) == trades())
+    expect(try frame.tail(1).rows(as: Trade.self) == [trades()[1]])
+}
+
+@test
+fn typesAskedForAreUsed() throws {
+    let types: Dictionary<String, DataType> = [
+        "id": .I16, "px": .Decimal(precision: 38, scale: 18), "side": .String, "day": .String, "at": .Datetime(unit: .Millisecond, zone: "Europe/Prague"),
+        "local": .Datetime(unit: .Microsecond, zone: none), "took": .Duration(unit: .Millisecond), "fee": .F32, "place": .Categorical,
+    ]
+    let frame = try DataFrame(rows: trades(), types: types)
+    for (name, type) in types {
+        expect(frame.schema.type(of: name) == type)
+    }
+
+    expect(try frame.column("took").value(at: 0, as: Duration.self) == Duration.milliseconds(1500))
+    expect(try frame.column("local").value(at: 0, as: LocalDateTime.self) == trades()[0].local)
+    expect(try frame.rows(as: Trade.self) == trades())
+}
+
+@test
+fn integersOfEveryWidth() throws {
+    let ends = [
+        Integers { a: I8.min, b: I16.min, c: I32.min, d: I64.min, e: 0, f: 0, g: 0, h: 0 },
+        Integers { a: I8.max, b: I16.max, c: I32.max, d: I64.max, e: U8.max, f: U16.max, g: U32.max, h: U64.max },
+    ]
+    let frame = try DataFrame(rows: ends)
+    expect(frame.columns.map { $0.type } == [.I8, .I16, .I32, .I64, .U8, .U16, .U32, .U64])
+    expect(try frame.rows(as: Integers.self) == ends)
+}
+
+@test
+fn noRowsMakeAnEmptyFrame() throws {
+    let nobody: Trade[>..] = []
+    let frame = try DataFrame(rows: nobody, types: ["px": price])
+    expect(frame.rowCount == 0 && frame.schema == try Schema(of: Trade.self, types: ["px": price]))
+    expect(try frame.rows(as: Trade.self).isEmpty)
+}
+
+@test
+fn anyOptionalIntegersComeBack() {
+    forAll(Gen<Int>.number(in: 0...1_000_000)) { (seed: Int) in
+        var random = SeededRandomNumberGenerator(seed: U64(seed))
+        var rows: One<Int?>[>..] = []
+        for _ in 0..<Int.random(in: 0...20, using: &random) {
+            rows.append(One { x: Bool.random(using: &random) ? none : Int.random(in: -5...5, using: &random) })
+        }
+
+        expect(try DataFrame(rows: rows).rows(as: One<Int?>.self) == rows)
+    }
+}
+
+@test
+fn otherColumnsAreLeftOutAndDefaultsTaken() throws {
+    let frame = try DataFrame([Series("z", ["a"]), Series("x", [1])])
+    expect(try frame.rows(as: One<Int>.self) == [One { x: 1 }])
+    expect(try frame.rows(as: WithDefault.self) == [WithDefault { x: 1, y: 7 }])
+    let both = try DataFrame([Series("y", [2]), Series("x", [1])])
+    expect(try both.rows(as: WithDefault.self) == [WithDefault { x: 1, y: 2 }])
+}
+
+@test
+fn aFrameThatDoesNotMatchNamesTheColumn() throws {
+    // Before any row is read: these have none.
+    let frame = DataFrame(schema: try Schema([Field("x", .String)]))
+    expectThrows(FrameError.WrongType(name: "x", type: .String, field: "an integer")) { _ = try frame.rows(as: One<Int?>.self) }
+    expectThrows(FrameError.WrongType(name: "x", type: .String, field: "a Bool")) { _ = try frame.rows(as: One<Bool>.self) }
+    expectThrows(FrameError.WrongType(name: "x", type: .String, field: "a number with decimals")) { _ = try frame.rows(as: One<F64>.self) }
+    expectThrows(FrameError.WrongType(name: "x", type: .String, field: "bytes")) { _ = try frame.rows(as: One<U8[>..]>.self) }
+    let numbers = DataFrame(schema: try Schema([Field("x", .I64)]))
+    expectThrows(FrameError.WrongType(name: "x", type: .I64, field: "text")) { _ = try numbers.rows(as: One<String>.self) }
+    expectThrows(FrameError.WrongType(name: "x", type: .I64, field: "a date")) { _ = try numbers.rows(as: One<Date>.self) }
+    expectThrows(FrameError.WrongType(name: "x", type: .I64, field: "a moment in UTC")) { _ = try numbers.rows(as: One<UtcDateTime>.self) }
+    expectThrows(FrameError.WrongType(name: "x", type: .I64, field: "an enum's case")) { _ = try numbers.rows(as: One<Side>.self) }
+
+    let other = DataFrame(schema: try Schema([Field("X", .I64)]))
+    expectThrows(FrameError.UnknownColumn(name: "x", known: ["X"])) { _ = try other.rows(as: One<Int>.self) }
+    expectThrows(FrameError.UnknownColumn(name: "x", known: ["X"])) { _ = try other.rows(as: One<Int?>.self) }
+}
+
+fn invalid(_ row: Int, _ reason: String) -> FrameError {
+    return .InvalidValue(name: "x", row: row, reason: reason)
+}
+
+@test
+fn aValueTheFieldDoesNotTakeNamesTheRow() throws {
+    let integers = try DataFrame([Series("x", [1, 300, none])])
+    expectThrows(invalid(1, "out of an I8's range")) { _ = try integers.rows(as: One<I8>.self) }
+    expectThrows(invalid(2, "expected an integer, found null")) { _ = try integers.rows(as: One<Int>.self) }
+    expectThrows(invalid(0, "-1 is below zero")) { _ = try DataFrame([Series("x", [-1])]).rows(as: One<U64>.self) }
+    expectThrows(invalid(0, "18446744073709551615 is out of an Int's range")) { _ = try DataFrame([Series("x", [U64.max])]).rows(as: One<Int>.self) }
+    expectThrows(invalid(0, "there is no case 'Hold'")) { _ = try DataFrame([Series("x", ["Hold"])]).rows(as: One<Side>.self) }
+    expectThrows(invalid(0, "'soon' is not an ISO 8601 date")) { _ = try DataFrame([Series("x", ["soon"])]).rows(as: One<Date>.self) }
+
+    let ends: I64[>..] = [I64.min]
+    let far = try DataFrame([Series("x", Column(sharing: ends, type: .Datetime(unit: .Second, zone: "UTC")))])
+    expectThrows(invalid(0, "a year that ISO 8601 does not write")) { _ = try far.rows(as: One<UtcDateTime>.self) }
+    let long = try DataFrame([Series("x", Column(sharing: ends, type: .Duration(unit: .Second)))])
+    expectThrows(invalid(0, "-9223372036854775808s is past what a Duration holds")) { _ = try long.rows(as: One<Duration>.self) }
+
+    // What the type alone does not tell apart (#35) is found by value.
+    let exact = try DataFrame([Series("x", [Decimal(1)])])
+    expectThrows(invalid(0, "expected a float, found Decimal(38, 18)")) { _ = try exact.rows(as: One<F64>.self) }
+    let nearly = try DataFrame([Series("x", [1.5])])
+    expectThrows(invalid(0, "expected an exact number, found F64")) { _ = try nearly.rows(as: One<Decimal>.self) }
+}
+
+@test
+fn aValueTheColumnCannotHoldNamesTheRow() {
+    let one = One { x: 1 }
+    expectThrows(invalid(1, "out of range for I8")) { _ = try DataFrame(rows: [one, One { x: 128 }], types: ["x": .I8]) }
+    for type in [DataType.I16, .I32, .U8, .U16, .U32, .U64] {
+        let past = type == .U64 || type == .U32 ? -1 : 1 << 40
+        expectThrows(invalid(0, "out of range for \(type)")) { _ = try DataFrame(rows: [One { x: past }], types: ["x": type]) }
+    }
+
+    expectThrows(invalid(0, "18446744073709551615 is out of range for I64")) { _ = try DataFrame(rows: [One { x: U64.max }], types: ["x": .I64]) }
+    expectThrows(invalid(0, "0.1 has more digits than F32 keeps")) { _ = try DataFrame(rows: [One { x: 0.1 }], types: ["x": .F32]) }
+    expectThrows(invalid(0, "12.345 has more digits than Decimal(10, 2) keeps")) {
+        _ = try DataFrame(rows: [One { x: Decimal(12345, scale: 3) }], types: ["x": price])
+    }
+
+    expectThrows(invalid(0, "a float does not go into Decimal(10, 2)")) { _ = try DataFrame(rows: [One { x: 0.5 }], types: ["x": price]) }
+    // Rather than lose its digits.
+    expectThrows(invalid(0, "0.1 is an exact number, and F64 would not keep it so: ask for a Decimal column, by 'types'")) {
+        _ = try DataFrame(rows: [One { x: Decimal(1, scale: 1) }])
+    }
+
+    expectThrows(invalid(0, "'a' is no Datetime(s)")) { _ = try DataFrame(rows: [One { x: "a" }], types: ["x": .Datetime(unit: .Second, zone: none)]) }
+}
+
+@test
+fn typesThatDoNotSuitAreRefused() {
+    expectThrows(FrameError.WrongType(name: "x", type: .String, field: "an integer")) { _ = try Schema(of: One<Int>.self, types: ["x": .String]) }
+    expectThrows(FrameError.WrongType(name: "x", type: .Datetime(unit: .Second, zone: none), field: "a moment in UTC")) {
+        _ = try Schema(of: One<UtcDateTime>.self, types: ["x": .Datetime(unit: .Second, zone: none)])
+    }
+
+    expectThrows(FrameError.UnknownColumn(name: "y", known: ["x"])) { _ = try Schema(of: One<Int>.self, types: ["y": .I8]) }
+}
+
+@test
+fn fieldsNoColumnHoldsAreRefused() {
+    expectThrows(FrameError.UnsupportedField(name: "x", reason: "a struct")) { _ = try Schema(of: One<Venue>.self) }
+    expectThrows(FrameError.UnsupportedField(name: "x", reason: "a sequence")) { _ = try Schema(of: One<Int[>..]>.self) }
+    expectThrows(FrameError.UnsupportedField(name: "x", reason: "a sequence")) { _ = try Schema(of: One<U8?[>..]>.self) }
+    expectThrows(FrameError.UnsupportedField(name: "x", reason: "a sequence")) { _ = try Schema(of: One<Venue[>..]>.self) }
+    expectThrows(FrameError.UnsupportedField(name: "x", reason: "a sequence")) { _ = try Schema(of: One<U8[>..][>..]>.self) }
+    expectThrows(FrameError.UnsupportedField(name: "x", reason: "a map")) { _ = try Schema(of: One<Dictionary<String, Int>>.self) }
+    expectThrows(FrameError.UnsupportedField(name: "x", reason: "a value that does not say what it is: ask for a type, by 'types'")) { _ = try Schema(of: One<Secret>.self) }
+}
+
+@test
+fn typesThatAreNoRowsAreRefused() {
+    let unsaid = FrameError.NotARow(reason: "it is no struct, or does not say what its fields are")
+    expectThrows(unsaid) { _ = try DataFrame(rows: [1, 2]) }
+    expectThrows(unsaid) { _ = try Schema(of: Secret.self) }
+    expectThrows(unsaid) { _ = try Schema(of: Shape.self) }
+    expectThrows(unsaid) { _ = try Schema(of: Dictionary<String, Int>.self) }
+    expectThrows(FrameError.NotARow(reason: "it has no fields")) { _ = try Schema(of: Nothing.self) }
+    expectThrows(FrameError.NotARow(reason: "a flattened field does not say which columns it is")) {
+        _ = try Schema(of: Flattened<Dictionary<String, Int>>.self)
+    }
+}
+
+@test
+fn aTypeThatSaysNothingIsWrittenWhereAsked() throws {
+    let rows = [One { x: Secret { text: "a" } }]
+    let frame = try DataFrame(rows: rows, types: ["x": .Categorical])
+    expect(try frame.rows(as: One<Secret>.self) == rows)
+    expectThrows(invalid(0, "text does not go into I64")) { _ = try DataFrame(rows: rows, types: ["x": .I64]) }
+    expectThrows(invalid(0, "expected text, found I64")) { _ = try DataFrame([Series("x", [1])]).rows(as: One<Secret>.self) }
+}
+
+// Written by hand: it says it has fields 'x' and 'b', and writes 'fields'.
+struct ByHand: Serializable {
+    var fields: String[>..]
+
+    fn encode<E: Encoder>(to encoder: E) throws(SerializeError) {
+        try encoder.beginStruct("ByHand", count: fields.count)
+        for name in fields {
+            if name != "" {
+                try encoder.encodeField(name)
+            }
+
+            try encoder.encodeBool(true)
+        }
+
+        try encoder.endStruct()
+    }
+
+    // What the decoder says of itself, for a frame of 'x' and 'b'.
+    static fn decode<D: Decoder>(from decoder: D) throws(SerializeError) -> ByHand {
+        let x = decoder.field("x")
+        let b = decoder.field("b")
+        let gone = decoder.field("z")
+        expect(decoder.kind == .Map && x.kind == .Bool && b.kind == .Bytes && gone.kind == .Missing)
+        expect(decoder.hasField("x") && !decoder.hasField("z") && gone.isMissing && !x.isMissing)
+        expect(!decoder.isNull && !x.isNull && x.path == "x")
+
+        let rest = decoder.excluding(["x"])
+        expect(rest.field("x").isMissing && try rest.decodeMap().map { $0.key } == ["b"])
+        expect(b.element(1).kind == .Number && try b.element(1).decodeInt() == 9 && b.element(2).isMissing && x.element(0).isMissing)
+        expect(x.casePayload().isMissing && x.mismatch("text") == .TypeMismatch(path: "x", expected: "text", found: "Bool"))
+        expect(gone.mismatch("text") == .MissingField(path: "z"))
+        expect(decoder.mismatch("text") == .TypeMismatch(path: "", expected: "text", found: "a row"))
+
+        // Nothing is read as what it is not.
+        expect((try? x.beginStruct("Inner")) == none && (try? x.decodeMap()) == none && (try? x.decodeBytes()) == none)
+        expect((try? x.decodeInt()) == none && (try? x.decodeString()) == none && (try? b.decodeBool()) == none)
+        return ByHand { fields: ["x"] }
+    }
+
+    static fn describe<S: Describer>(to describer: S) {
+        _ = describer.beginStruct("ByHand", generic: false)
+        describer.describeField("x", isRequired: true)
+        describer.describeBool()
+        describer.describeField("b", isRequired: true)
+        describer.describeBytes()
+        describer.endStruct()
+    }
+}
+
+@test
+fn aTypeThatDoesNotWriteWhatItSaysIsRefused() throws {
+    expectThrows(FrameError.InvalidValue(name: "x", row: 0, reason: "the field is written twice")) {
+        _ = try DataFrame(rows: [ByHand { fields: ["x", ""] }])
+    }
+
+    expectThrows(FrameError.InvalidValue(name: "", row: 0, reason: "a value outside of any field")) {
+        _ = try DataFrame(rows: [ByHand { fields: [""] }])
+    }
+
+    expectThrows(invalid(0, "the type does not say it has a field 'z'")) { _ = try DataFrame(rows: [ByHand { fields: ["x", "z"] }]) }
+    expectThrows(FrameError.InvalidValue(name: "b", row: 1, reason: "a Bool does not go into Binary")) {
+        _ = try DataFrame(rows: [ByHand { fields: ["x"] }, ByHand { fields: ["b"] }])
+    }
+
+    // What it leaves out is null.
+    let frame = try DataFrame(rows: [ByHand { fields: ["x"] }, ByHand { fields: [] }])
+    expect(frame.rowCount == 2 && frame.columns[0].toArray(of: Bool.self) == [true, none] && frame.columns[1].nullCount == 2)
+}
+
+@test
+fn aDecoderSaysWhatItHolds() throws {
+    let bytes: U8[>..] = [8, 9]
+    let frame = try DataFrame([Series("x", [true]), Series("b", [bytes[0..<2]])])
+    expect(try frame.rows(as: ByHand.self).count == 1)
+}

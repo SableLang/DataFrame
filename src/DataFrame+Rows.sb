@@ -1,0 +1,171 @@
+module DataFrame
+
+import Sable.Serialize
+
+// Rows of a Serializable type: frames made of them, and read as them.
+
+extension Schema {
+    /// The schema of a frame whose rows are of the type: a column for each
+    /// field that `@derive(Serializable)` writes, under the name it writes,
+    /// those of a flattened field among them.
+    ///
+    /// | Field | Column |
+    /// |---|---|
+    /// | `Bool`, the integers, `String` | the type of that name; `Int` is I64 |
+    /// | `F32`, `F64` | F64 |
+    /// | an enum | Categorical, of its cases' names |
+    /// | `Date` | Date |
+    /// | `UtcDateTime` | Datetime(ns, UTC) |
+    /// | `LocalDateTime` | String; or a Datetime without a zone, asked for |
+    /// | `Duration` | I64, its nanoseconds; or a Duration, asked for |
+    /// | `Decimal` | a Decimal, which must be asked for |
+    /// | `U8[>..]` | Binary |
+    ///
+    /// An optional is as what it holds. 'types' asks for other types, by
+    /// column: a Decimal of some precision, Categorical text, a narrower
+    /// integer, a time in another unit.
+    ///
+    /// Throws `FrameError.NotARow` for a type that is no struct of fields,
+    /// `.UnsupportedField` for a field no column holds (a struct, a union with
+    /// payloads, a sequence), `.WrongType` where the type asked for does not
+    /// suit the field, and `.UnknownColumn` where one is asked for a field that
+    /// is not there.
+    ///
+    /// ```sable
+    /// import Sable.Serialize
+    ///
+    /// @derive(Serializable)
+    /// struct City {
+    ///     var name: String
+    ///     var people: Int?
+    /// }
+    ///
+    /// let schema = try! Schema(of: City.self, types: ["people": .U32])
+    /// assert(schema == try! Schema([Field("name", .String), Field("people", .U32)]))
+    /// ```
+    public init<T: Serializable>(of type: T.Type, types: Dictionary<String, DataType> = [:]) throws(FrameError) {
+        var fields: Field[>..] = []
+        for described in try RowDescriber.fields(of: T.self) {
+            if let asked = types[described.name] {
+                if !described.kind.fits(asked) {
+                    throw .WrongType(name: described.name, type: asked, field: described.kind.description)
+                }
+
+                fields.append(Field(described.name, asked))
+            } else if let type = described.kind.columnType {
+                fields.append(Field(described.name, type))
+            } else {
+                throw .UnsupportedField(name: described.name, reason: described.kind.description)
+            }
+        }
+
+        let schema = try Schema(fields)
+        for (name, _) in types {
+            if schema.index(of: name) == none {
+                throw .UnknownColumn(name: name, known: schema.names)
+            }
+        }
+
+        self = schema
+    }
+}
+
+extension DataFrame {
+    /// A frame of the rows, of `Schema(of: T.self, types: types)`, a null for
+    /// each none. Beside what that throws, throws `FrameError.InvalidValue`,
+    /// which names the column and the row, for a value its column cannot hold.
+    ///
+    /// ```sable
+    /// import Sable.Math
+    /// import Sable.Serialize
+    ///
+    /// @derive(Serializable)
+    /// struct Trade {
+    ///     var symbol: String
+    ///     var price: Decimal
+    ///     var quantity: Int?
+    /// }
+    ///
+    /// let trades = [
+    ///     Trade { symbol: "ABC", price: Decimal(1999, scale: 2), quantity: 3 },
+    ///     Trade { symbol: "XYZ", price: Decimal(5), quantity: none },
+    /// ]
+    /// let frame = try! DataFrame(rows: trades, types: ["price": .Decimal(precision: 10, scale: 2)])
+    /// assert(frame.columns[2].toArray(of: Int.self) == [3, none])
+    ///
+    /// let back = try! frame.rows(as: Trade.self)
+    /// assert(back[0].price == trades[0].price && back[1].quantity == none)
+    /// ```
+    public init<T: Serializable>(rows: T[:], types: Dictionary<String, DataType> = [:]) throws(FrameError) {
+        let encoder = RowEncoder(try Schema(of: T.self, types: types))
+        for row in rows {
+            try encoder.write(row)
+        }
+
+        self = encoder.finish()
+    }
+
+    /// Every row as a value of the type, whose fields are read from the
+    /// columns of their names; columns it has no field for are left out.
+    ///
+    /// The columns are checked first, so that a frame of no rows is too:
+    /// throws `FrameError.UnknownColumn` where one is missing, an optional's
+    /// as well, unless the field is `@serialize(defaulted)`; and `.WrongType`
+    /// where one does not suit its field. An integer of any width does, and is
+    /// checked to fit. Throws `.InvalidValue`, naming the column and the row,
+    /// for a value the field does not take, as a null where it is no optional.
+    ///
+    /// ```sable
+    /// import Sable.Serialize
+    ///
+    /// @derive(Serializable)
+    /// struct Person {
+    ///     var name: String
+    ///     var age: Int
+    /// }
+    ///
+    /// let frame = try! DataFrame([Series("name", ["ann", "bob"]), Series("age", [31, none])])
+    /// assert(try! frame.head(1).rows(as: Person.self)[0].age == 31)
+    /// do {
+    ///     _ = try frame.rows(as: Person.self)
+    /// } catch {
+    ///     assert(error.description() == "column 'age', row 1: expected an integer, found null")
+    /// }
+    /// ```
+    public fn rows<T: Serializable>(as type: T.Type) throws(FrameError) -> T[>..] {
+        for described in try RowDescriber.fields(of: T.self) {
+            if let type = schema.type(of: described.name) {
+                if !described.kind.fits(type) {
+                    throw .WrongType(name: described.name, type: type, field: described.kind.description)
+                }
+            } else if !described.hasDefault {
+                throw .UnknownColumn(name: described.name, known: schema.names)
+            }
+        }
+
+        let source = RowSource(self)
+        var rows: T[>..] = []
+        rows.reserveCapacity(rowCount)
+        for at in 0..<rowCount {
+            do {
+                rows.append(try T.decode(from: RowDecoder(source, row: at)))
+            } catch {
+                throw .InvalidValue(name: columnName(in: error), row: at, reason: reason(of: error))
+            }
+        }
+
+        return rows
+    }
+}
+
+/// The column a decoder's error is of: its path.
+fn columnName(in error: SerializeError) -> String {
+    return match error {
+        case .MissingField(let path)       => path
+        case .TypeMismatch(let path, _, _) => path
+        case .InvalidValue(let path, _)    => path
+        case .UnknownCase(let path, _)     => path
+        case .UnknownMember(let path, _)   => path
+        default                            => ""
+    }
+}

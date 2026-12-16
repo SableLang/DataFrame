@@ -1,0 +1,169 @@
+module DataFrame
+
+import Sable.Serialize
+
+/// Finds the fields of a row from what its type says of itself, with no row at
+/// hand. Those of a flattened struct are the row's own, as they are written.
+final class RowDescriber: Describer {
+    private(set) var fields: RowField[>..] = []
+
+    // Why the type is no row, once something says so.
+    private var problem: String? = none
+
+    // The field being described, none between two.
+    private var name: String? = none
+    private var isRequired: Bool = true
+    private var isOptional: Bool = false
+    private var hasStruct: Bool = false
+    private var isFlattening: Bool = false
+
+    // How many sequences and maps deep in a field this is, and what the
+    // elements are.
+    private var depth: Int = 0
+    private var element: FieldKind? = none
+
+    /// The fields of the type. Throws where it is no row.
+    static fn fields<T: Serializable>(of type: T.Type) throws(FrameError) -> RowField[>..] {
+        let describer = RowDescriber()
+        T.describe(to: describer)
+        if let problem = describer.problem {
+            throw .NotARow(reason: problem)
+        }
+
+        if describer.fields.isEmpty {
+            throw .NotARow(reason: "it has no fields")
+        }
+
+        for found in describer.fields {
+            if case .Unsupported(let reason) = found.kind {
+                throw .UnsupportedField(name: found.name, reason: reason)
+            }
+        }
+
+        return describer.fields
+    }
+
+    private fn say(_ kind: FieldKind) {
+        if depth > 0 {
+            element = element == none ? kind : .Unsupported(reason: "")
+        } else if let described = name {
+            // An optional has no default of its own to tell from its none.
+            fields.append(RowField { name: described, kind: kind, hasDefault: !isRequired && !isOptional })
+            name = none
+        } else if problem == none {
+            problem = isFlattening ? "a flattened field does not say which columns it is" : "it is no struct, or does not say what its fields are"
+        }
+    }
+
+    fn describeAny() {
+        self.say(.Anything)
+    }
+
+    fn describeNull() {
+        self.say(.Unsupported(reason: "always null"))
+    }
+
+    fn describeBool() {
+        self.say(.Boolean)
+    }
+
+    fn describeInt(bits: Int) {
+        self.say(.Signed(bits: bits))
+    }
+
+    fn describeUInt(bits: Int) {
+        self.say(.Unsigned(bits: bits))
+    }
+
+    fn describeFloat() {
+        self.say(.Number)
+    }
+
+    fn describeString(format: String?) {
+        self.say(.Text(format: format))
+    }
+
+    fn describeBytes() {
+        self.say(.Bytes)
+    }
+
+    fn beginOptional() {
+        isOptional = true
+        if depth > 0 {
+            element = .Unsupported(reason: "")
+        } else if isFlattening {
+            self.say(.Anything)
+        }
+    }
+
+    fn endOptional() { }
+
+    fn beginSequence(unique: Bool) {
+        depth += 1
+        element = unique || depth > 1 ? .Unsupported(reason: "") : none
+    }
+
+    fn endSequence() {
+        depth -= 1
+        if depth == 0 {
+            // An array of U8 is bytes; any other is a List's (#18).
+            self.say(element == .Unsigned(bits: 8) ? .Bytes : .Unsupported(reason: "a sequence"))
+        }
+    }
+
+    fn beginMap() {
+        depth += 1
+    }
+
+    fn endMap() {
+        depth -= 1
+        if depth == 0 {
+            self.say(.Unsupported(reason: "a map"))
+        }
+    }
+
+    fn beginStruct(_ name: String?, generic: Bool) -> Bool {
+        if depth == 0 && (!hasStruct || isFlattening) {
+            hasStruct = true
+            isFlattening = false
+            return true
+        }
+
+        self.say(.Unsupported(reason: "a struct"))
+        return false
+    }
+
+    fn describeField(_ key: String, isRequired: Bool) {
+        name = key
+        self.isRequired = isRequired
+        isOptional = false
+    }
+
+    fn flattenNext() {
+        isFlattening = true
+    }
+
+    fn endStruct() { }
+
+    fn describeEnum(_ name: String, cases: String[>..]) {
+        self.say(.Case)
+    }
+
+    fn beginUnion(_ name: String, generic: Bool, tag: String?, content: String?, untagged: Bool) -> Bool {
+        self.say(.Unsupported(reason: "a union"))
+        return false
+    }
+
+    // What is within a union is never asked for.
+    fn describeUnitCase(_ name: String) { }
+
+    fn beginCase(_ name: String) { }
+
+    fn endCase() { }
+
+    fn endUnion() { }
+
+    fn beginTuple(count: Int) { }
+
+    fn endTuple() { }
+}
