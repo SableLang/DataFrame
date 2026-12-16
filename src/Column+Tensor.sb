@@ -1,0 +1,72 @@
+module DataFrame
+
+import Sable.Math.Tensors
+
+// Columns as Sable.Math.Tensors' tensors and back, over the same memory. Other
+// libraries are reached from there, by DLPack: a view's `toDLPack` and
+// Tensor's `fromDLPack` are used as they are.
+
+extension Column {
+    /// The numbers as a tensor of rank 1, which shares the column's memory:
+    /// nothing is ever copied, of a slice neither. The elements are those
+    /// `ColumnChunk.values(as:)` gives; traps where the layout is not T's.
+    ///
+    /// A tensor is one run of numbers, with no nulls. So a column of several
+    /// chunks throws `ColumnError.SeveralChunks`: `rechunked`, which copies,
+    /// makes them one. One with nulls throws `ColumnError.HasNulls`, as what
+    /// lies in a null's place means nothing. One of no values is an empty
+    /// tensor.
+    ///
+    /// A view reads, and arithmetic on it gives a `Tensor`; its `toTensor()`
+    /// is a copy to write to. Its `toDLPack()` hands the same memory to
+    /// another library, read-only.
+    ///
+    /// ```sable
+    /// import Sable.Math.Tensors
+    ///
+    /// let prices = Column([1.5, 2, 4])
+    /// let view = try! prices.tensorView(of: F64.self)
+    /// assert(view.shape == [3] && (view * 2.0).toArray() == [3, 4, 8])
+    ///
+    /// do {
+    ///     _ = try Column([1.5, none]).tensorView(of: F64.self)
+    /// } catch {
+    ///     assert(error == .HasNulls(count: 1))
+    /// }
+    /// ```
+    public fn tensorView<T: FixedWidthElement>(of type: T.Type) throws(ColumnError) -> TensorView<T> {
+        precondition(T.physicalType == self.type.physical, "a column of \(self.type) is not laid out as \(T.self)")
+        let nulls = nullCount
+        if nulls > 0 {
+            throw .HasNulls(count: nulls)
+        }
+
+        if chunks.count > 1 {
+            throw .SeveralChunks(count: chunks.count)
+        }
+
+        return TensorView(chunks.isEmpty ? [] : chunks[0].values(as: T.self), shape: [count])
+    }
+
+    /// A column of a tensor's elements, without nulls, which shares the
+    /// tensor's memory; a write to the tensor after is made to a copy, and
+    /// not seen in the column. The type may be any laid out as T, and is the
+    /// one values of T are by default with none asked for. Traps for a tensor
+    /// whose rank is not 1.
+    ///
+    /// Another library's tensor comes by `Tensor.fromDLPack`, which copies
+    /// the elements only where they are marked read-only or do not lie one
+    /// after another.
+    ///
+    /// ```sable
+    /// import Sable.Math.Tensors
+    ///
+    /// let squares = Tensor(shape: [3], elements: [1, 2, 3]).map { $0 * $0 }
+    /// let column = Column(sharing: squares)
+    /// assert(column.type == .I64 && column.toArray(of: Int.self) == [1, 4, 9])
+    /// ```
+    public init<T: FixedWidthElement & ColumnElement>(sharing tensor: Tensor<T>, type: DataType? = none) {
+        precondition(tensor.rank == 1, "a column of a tensor of rank \(tensor.rank), not 1")
+        self.init(sharing: tensor.elements, type: type ?? T.defaultType)
+    }
+}

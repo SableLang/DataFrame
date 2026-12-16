@@ -1,7 +1,10 @@
 module ColumnTests
 
 import DataFrame
+import Sable.Interop
+import Sable.Math.Tensors
 import Sable.Testing
+import Sable.Time
 
 @test
 fn emptyChunksAreDropped() throws {
@@ -57,15 +60,7 @@ fn anySliceOfAnyChunksIsTheSameValues() {
 fn sharedNumbersAreNotCopied() {
     let values: F64[>..] = [1, 2, 3]
     let column = Column(sharing: values, type: .F64)
-    let ours = unsafe {
-        values.withPointer { $0.address }
-    }
-
-    let its = unsafe {
-        column.chunks[0].values(as: F64.self).withPointer { $0.address }
-    }
-
-    expect(ours == its && column.toArray(of: F64.self) == [1, 2, 3])
+    expect(address(of: values) == address(of: column.chunks[0].values(as: F64.self)) && column.toArray(of: F64.self) == [1, 2, 3])
 }
 
 @test
@@ -77,4 +72,95 @@ fn whatIsNotThereTraps() {
     expectPanic("is not read as") { _ = column.toArray(of: Bool.self) }
     expectPanic("is not laid out as") { _ = Column(sharing: [1 as I32], type: .I64) }
     expectPanic("needs its categories") { _ = Column(sharing: [1 as I32], type: .Categorical) }
+}
+
+fn address<T: PlainData>(of values: T[:]) -> Int {
+    return unsafe {
+        values.withPointer { $0.address }
+    }
+}
+
+// Where the elements of a view are, as DLPack tells another library: the
+// DLTensor's data pointer, and that the struct is marked read-only.
+fn exported<T: DLPackElement>(_ view: TensorView<T>) -> (Int, Bool) {
+    unsafe {
+        let managed = view.toDLPack()
+        let bytes = managed.cast(to: U8.self)
+        let found = (bytes.load(as: Int.self, byteOffset: 32), (bytes.load(as: U64.self, byteOffset: 24) & 1) == 1)
+        deleteDLPack(managed)
+        return found
+    }
+}
+
+@test
+fn aTensorViewSharesTheColumnsMemory() throws {
+    // Built value by value, and wrapped around an array.
+    let built = Column([1.5, 2, 4, 8])
+    let wrapped = Column(sharing: [1.5, 2, 4, 8] as F64[>..], type: .F64)
+    for column in [built, wrapped] {
+        let values = column.chunks[0].values(as: F64.self)
+        let view = try column.tensorView(of: F64.self)
+        expect(view.shape == [4] && view.toArray() == [1.5, 2, 4, 8])
+        expect(exported(view) == (address(of: values), true))
+
+        let slice = try column.sliced(1..<3).tensorView(of: F64.self)
+        expect(slice.toArray() == [2, 4] && exported(slice).0 == address(of: values) + 8)
+    }
+}
+
+@test
+fn aColumnSharesTheTensorsMemory() throws {
+    var tensor = Tensor(shape: [3], elements: [1, 2, 3] as I64[>..])
+    let column = Column(sharing: tensor)
+    let its = address(of: tensor.elements)
+    expect(column.type == .I64 && address(of: column.chunks[0].values(as: I64.self)) == its)
+    expect(exported(try column.tensorView(of: I64.self)).0 == its)
+
+    // Each is a value: a write to the one is not seen in the other.
+    tensor[0] = 100
+    expect(tensor[0] == 100 && column.toArray(of: Int.self) == [1, 2, 3])
+}
+
+@test
+fn anotherLibrarysTensorIsSharedAndLetGoOfWithTheColumn() {
+    unsafe {
+        // What a C library hands over: its struct is the legacy one, which
+        // nothing marks read-only.
+        let memory = RawPtr<F32>.allocate(count: 2)
+        memory.initialize(repeating: 2.5, count: 2)
+        let lent = F32[>..](adopting: memory, count: 2, release: RawPtr<Opaque>.null, context: RawPtr<Opaque>.null)
+        do {
+            let managed = TensorView(lent, shape: [2]).toDLPack(versioned: false)
+            let column = Column(sharing: Tensor<F32>.fromDLPack(managed, versioned: false))
+            expect(column.type == .F32 && column.toArray(of: F32.self) == [2.5, 2.5])
+            expect(address(of: column.chunks[0].values(as: F32.self)) == memory.address)
+        }
+
+        memory.deallocate()
+    }
+}
+
+@test
+fn nullsAndSeveralChunksHaveNoTensor() throws {
+    expectThrows(ColumnError.HasNulls(count: 2)) { _ = try Column([1, none, none]).tensorView(of: Int.self) }
+    let two = try Column([1, 2]).appending(Column([3]))
+    expectThrows(ColumnError.SeveralChunks(count: 2)) { _ = try two.tensorView(of: Int.self) }
+    expect(try two.rechunked().tensorView(of: Int.self).toArray() == [1, 2, 3])
+    // The slices that have neither are tensors.
+    expect(try two.sliced(0..<2).tensorView(of: Int.self).toArray() == [1, 2])
+    expect(try Column([1, none, 3]).sliced(2..<3).tensorView(of: Int.self).toArray() == [3])
+    let empty = try Column(type: .F64, chunks: []).tensorView(of: F64.self)
+    expect(empty.shape == [0] && empty.toArray().isEmpty)
+}
+
+@test
+fn theElementsAreTheLayouts() throws {
+    let waits = try Column([Duration.seconds(2)], type: .Duration(unit: .Millisecond))
+    let view = try waits.tensorView(of: I64.self)
+    expect(view.toArray() == [2000])
+    let back = Column(sharing: view.toTensor(), type: waits.type)
+    expect(back.value(at: 0, as: Duration.self) == Duration.seconds(2))
+    expectPanic("is not laid out as") { _ = try! waits.tensorView(of: F64.self) }
+    expectPanic("is not laid out as") { _ = Column(sharing: Tensor(shape: [1], elements: [1]), type: .F64) }
+    expectPanic("a tensor of rank 2, not 1") { _ = Column(sharing: Tensor(shape: [1, 1], elements: [1])) }
 }

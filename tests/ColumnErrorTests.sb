@@ -9,4 +9,6 @@ fn eachSaysWhatWentWrong() {
     expect(ColumnError.Inexact(value: "1.5", type: .Date).description().hasPrefix("1.5 has more digits than "))
     expect(ColumnError.TypeMismatch(expected: .I8, found: .Bool).description().contains(" in a column of "))
     expect(ColumnError.InvalidBuffers(reason: "too short").description() == "invalid buffers: too short")
+    expect(ColumnError.HasNulls(count: 2).description() == "a tensor has no nulls, and the column has 2")
+    expect(ColumnError.SeveralChunks(count: 3).description().contains("the column is 3 chunks"))
 }

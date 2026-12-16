@@ -10,8 +10,8 @@ the Sable toolchain and its standard library.
 
 Columns are in: typed, nullable values in Arrow's memory layout, in one or more
 chunks, with builders and slices that share storage. So are frames: a
-`DataFrame` of named `Series`, with its `Schema`. Expressions and everything
-after them are not there yet.
+`DataFrame` of named `Series`, with its `Schema`. Numeric columns share their
+memory with `Tensor`. Expressions and everything after them are not there yet.
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |
@@ -59,6 +59,23 @@ assert(sizes.chunks[0].values(as: I32.self) == [0, 1, 0])
 A `Column` is a `DataType` and its `ColumnChunk`s, each one Arrow array whose
 `buffers` are the format's, ready for Arrow IPC. `ColumnBuilder` makes one
 value by value.
+
+## Tensors
+
+```sable
+import DataFrame
+import Sable.Math.Tensors
+
+let prices = Column([1.5, 2, 4])
+let view = try! prices.tensorView(of: F64.self)
+let doubled = Column(sharing: view * 2.0)
+assert(doubled.toArray(of: F64.self) == [3, 4, 8])
+```
+
+Neither direction copies. A tensor is one run of numbers, so a column with
+nulls or of several chunks has no tensor view: asking for one throws a
+`ColumnError`, and `rechunked` makes several chunks one. `view.toDLPack()` hands
+the memory on to NumPy, PyTorch and others, and `Tensor.fromDLPack` takes theirs.
 
 ## Building
 

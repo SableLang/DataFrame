@@ -1,6 +1,6 @@
 module DataFrame
 
-/// Why values could not be made a column.
+/// Why values could not be made a column, or a column a tensor.
 ///
 /// ```sable
 /// import Sable.Math
@@ -26,6 +26,13 @@ public union ColumnError: Error {
     /// Buffers that are not a chunk of the type, and what is wrong with them.
     InvalidBuffers(reason: String)
 
+    /// A column with nulls was asked for as a tensor, which has none.
+    HasNulls(count: Int)
+
+    /// A column of several chunks was asked for as a tensor, which is one run
+    /// of memory. `Column.rechunked` makes them one.
+    SeveralChunks(count: Int)
+
     /// What went wrong, for a person.
     public fn description() -> String {
         return match self {
@@ -33,6 +40,8 @@ public union ColumnError: Error {
             case .Inexact(let value, let type)          => "\(value) has more digits than \(type) keeps"
             case .TypeMismatch(let expected, let found) => "a chunk of \(found) in a column of \(expected)"
             case .InvalidBuffers(let reason)            => "invalid buffers: \(reason)"
+            case .HasNulls(let count)                   => "a tensor has no nulls, and the column has \(count)"
+            case .SeveralChunks(let count)              => "a tensor is one run of memory, and the column is \(count) chunks: rechunk it first"
         }
     }
 }
