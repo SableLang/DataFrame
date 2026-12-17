@@ -10,6 +10,8 @@
 | `src/<Folder>/<Type>.sb` | one file per type, named after it |
 | `tests/<Folder>/<Type>Tests.sb` | one per type, its module `<Type>Tests` |
 | `tools/` | the checks CI runs that the toolchain does not have, and what fetches or writes the files that tests read |
+| `tools/conformance/` | every operation's results compared with Polars's and pandas's, on random frames; `docs/conformance.md` is written from its notes |
+| `benchmarks/` | db-benchmark and TPC-H, by this package and by others, and the tables of their time and memory |
 | `tests/data/` | files that tests read; each is in `package.sb`'s `tests: TestSelection` |
 
 **One public type per file, named after it**, and nothing else in it: see
@@ -86,6 +88,37 @@ sable test --coverage
 ```bash
 python3 -I tools/check-coverage.py
 ```
+
+## Results beside Polars and pandas
+
+Every operation has a case in `tools/conformance`: what it is here in `src/*.sb`, and
+what it is in both libraries in `cases.py`. A new one that has none fails the check,
+which CI runs. It needs Python 3.11 or later:
+
+```bash
+python3 -m venv target/conformance
+```
+
+```bash
+target/conformance/bin/pip install -r tools/conformance/requirements.txt
+```
+
+```bash
+target/conformance/bin/python tools/conformance/check.py
+```
+
+Where the two libraries differ, or this package does on purpose, the case says so, and
+`docs/conformance.md` is made of what they say:
+
+```bash
+target/conformance/bin/python tools/conformance/check.py --differences > docs/conformance.md
+```
+
+## Benchmarks
+
+[benchmarks/README.md](benchmarks/README.md) has the commands and the last results.
+They are run by hand, on a machine of one's own, for a change that is to make
+something faster.
 
 ## Adding a module
 

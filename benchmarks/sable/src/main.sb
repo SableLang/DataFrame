@@ -1,0 +1,35 @@
+module Benchmarks
+
+import DataFrame
+import Sable.IO
+import Sable.Time
+
+/// `benchmarks DATA SUITE QUERY RUNS [RESULT]`: runs a query so many times and
+/// prints the seconds of each, then the rows of the result and what its columns of
+/// numbers add up to; RESULT is the Arrow file to write it to.
+fn main() {
+    let arguments = Environment.arguments()
+    let (data, suite, name) = (arguments[0], arguments[1], arguments[2])
+    let query = try! suite == "tpch" ? tpcH(name, Tables("\(data)/tpch/scale-1.0")) : dbBenchmark(suite, name, data)
+
+    var last: DataFrame? = none
+    for _ in 0..<(try! Int.parse(arguments[3])) {
+        last = none
+        let start = Instant.now()
+        let made = try! query.collect()
+        print("seconds \(start.elapsed.inSeconds)")
+        last = made
+    }
+
+    let result = last!
+    print("rows \(result.rowCount)")
+    if arguments.count > 4 {
+        try! result.writeArrow(to: arguments[4])
+    } else {
+        let sums = result.schema.fields.filter { $0.type == .F64 || $0.type == .F32 || $0.type == .I64 || $0.type == .I32 }.map { col($0.name).sum().cast(to: .F64) }
+        let made = try! result.lazy().select(sums).collect()
+        for (at, field) in made.schema.fields.enumerated() {
+            print("sum \(field.name) \(made.columns[at].value(at: 0, as: F64.self) ?? 0)")
+        }
+    }
+}

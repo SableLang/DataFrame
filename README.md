@@ -21,7 +21,9 @@ runs lazily as well: a `LazyFrame` makes the whole query one with less work
 before it runs, and runs it in parallel, some rows at a time. CSV, JSON, JSON
 Lines, Parquet, Arrow and xlsx are read and written. CSV, Parquet and Arrow are read
 lazily too, where a file may be larger than memory. The rows of a database's query make
-a frame as well. What comes after is not there yet.
+a frame as well. Every operation's results are checked against
+[Polars's and pandas's](docs/conformance.md), and time and memory are
+[measured next to theirs](benchmarks/README.md).
 [#1](https://github.com/SableLang/DataFrame/issues/1) tracks the work.
 
 | Part | Issues |

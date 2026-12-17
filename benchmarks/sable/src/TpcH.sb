@@ -1,0 +1,289 @@
+module Benchmarks
+
+import DataFrame
+import Sable.Text
+import Sable.Time
+
+/// TPC-H's query of the number, as polars-benchmark has it for Polars: the same
+/// steps in the same order, so that both optimizers are given the same. The sums are
+/// not rounded, which there is no expression for.
+fn tpcH(_ name: String, _ t: Tables) -> LazyFrame {
+    let (price, discount) = (col("l_extendedprice"), col("l_discount"))
+    let paid = price * (1 - discount)
+    match name {
+        case "1" => {
+            return t.lineitem.filter(col("l_shipdate") <= day(1998, 9, 2))
+                .grouped(by: [col("l_returnflag"), col("l_linestatus")])
+                .aggregated([
+                    col("l_quantity").sum().renamed("sum_qty"),
+                    price.sum().renamed("sum_base_price"),
+                    (price * (1.0 - discount)).sum().renamed("sum_disc_price"),
+                    (price * (1.0 - discount) * (1.0 + col("l_tax"))).sum().renamed("sum_charge"),
+                    col("l_quantity").mean().renamed("avg_qty"),
+                    price.mean().renamed("avg_price"),
+                    discount.mean().renamed("avg_disc"),
+                    Expr.rowCount.renamed("count_order"),
+                ])
+                .sorted(by: [col("l_returnflag").ascending(), col("l_linestatus").ascending()])
+        }
+        case "2" => {
+            let q1 = t.part.joined(with: t.partsupp, on: [col("p_partkey")], rightOn: [col("ps_partkey")])
+                .joined(with: t.supplier, on: [col("ps_suppkey")], rightOn: [col("s_suppkey")])
+                .joined(with: t.nation, on: [col("s_nationkey")], rightOn: [col("n_nationkey")])
+                .joined(with: t.regions, on: [col("n_regionkey")], rightOn: [col("r_regionkey")])
+                .filter(col("p_size") == 15)
+                .filter(col("p_type").hasSuffix("BRASS"))
+                .filter(col("r_name") == "EUROPE")
+            return q1.grouped(by: [col("p_partkey")]).aggregated([col("ps_supplycost").min()])
+                .joined(with: q1, on: [col("p_partkey"), col("ps_supplycost")])
+                .select(["s_acctbal", "s_name", "n_name", "p_partkey", "p_mfgr", "s_address", "s_phone", "s_comment"].map { col($0) })
+                .sorted(by: [col("s_acctbal").descending(), col("n_name").ascending(), col("s_name").ascending(), col("p_partkey").ascending()])
+                .head(100)
+        }
+        case "3" => {
+            return t.customer.filter(col("c_mktsegment") == "BUILDING")
+                .joined(with: t.orders, on: [col("c_custkey")], rightOn: [col("o_custkey")])
+                .joined(with: t.lineitem, on: [col("o_orderkey")], rightOn: [col("l_orderkey")])
+                .filter(col("o_orderdate") < day(1995, 3, 15))
+                .filter(col("l_shipdate") > day(1995, 3, 15))
+                .withColumns([paid.renamed("revenue")])
+                .grouped(by: [col("o_orderkey"), col("o_orderdate"), col("o_shippriority")])
+                .aggregated([col("revenue").sum()])
+                .select([col("o_orderkey").renamed("l_orderkey"), col("revenue"), col("o_orderdate"), col("o_shippriority")])
+                .sorted(by: [col("revenue").descending(), col("o_orderdate").ascending()])
+                .head(10)
+        }
+        case "4" => {
+            return t.orders
+                .joined(with: t.lineitem.filter(col("l_commitdate") < col("l_receiptdate")), on: [col("o_orderkey")], rightOn: [col("l_orderkey")], kind: .Semi)
+                .filter(isFrom(col("o_orderdate"), day(1993, 7, 1), before: day(1993, 10, 1)))
+                .grouped(by: [col("o_orderpriority")])
+                .aggregated([Expr.rowCount.renamed("order_count")])
+                .sorted(by: [col("o_orderpriority").ascending()])
+        }
+        case "5" => {
+            return t.regions.joined(with: t.nation, on: [col("r_regionkey")], rightOn: [col("n_regionkey")])
+                .joined(with: t.customer, on: [col("n_nationkey")], rightOn: [col("c_nationkey")])
+                .joined(with: t.orders, on: [col("c_custkey")], rightOn: [col("o_custkey")])
+                .joined(with: t.lineitem, on: [col("o_orderkey")], rightOn: [col("l_orderkey")])
+                .joined(with: t.supplier, on: [col("l_suppkey"), col("n_nationkey")], rightOn: [col("s_suppkey"), col("s_nationkey")])
+                .filter(col("r_name") == "ASIA")
+                .filter(isFrom(col("o_orderdate"), day(1994, 1, 1), before: day(1995, 1, 1)))
+                .withColumns([paid.renamed("revenue")])
+                .grouped(by: [col("n_name")])
+                .aggregated([col("revenue").sum()])
+                .sorted(by: [col("revenue").descending()])
+        }
+        case "6" => {
+            return t.lineitem.filter(isFrom(col("l_shipdate"), day(1994, 1, 1), before: day(1995, 1, 1)))
+                .filter(discount >= 0.05 & discount <= 0.07)
+                .filter(col("l_quantity") < 24)
+                .withColumns([(price * discount).renamed("revenue")])
+                .select([col("revenue").sum()])
+        }
+        case "7" => {
+            let (cust, supp) = (col("cust_nation"), col("supp_nation"))
+            let nations = t.nation.filter(isOne(col("n_name"), of: ["FRANCE", "GERMANY"]))
+            return t.customer.joined(with: nations, on: [col("c_nationkey")], rightOn: [col("n_nationkey")])
+                .renamed(["n_name": "cust_nation"])
+                .joined(with: t.orders, on: [col("c_custkey")], rightOn: [col("o_custkey")])
+                .joined(with: t.lineitem, on: [col("o_orderkey")], rightOn: [col("l_orderkey")])
+                .joined(with: t.supplier, on: [col("l_suppkey")], rightOn: [col("s_suppkey")])
+                .joined(with: nations, on: [col("s_nationkey")], rightOn: [col("n_nationkey")])
+                .renamed(["n_name": "supp_nation"])
+                .filter((cust == "FRANCE" & supp == "GERMANY") | (cust == "GERMANY" & supp == "FRANCE"))
+                .filter(col("l_shipdate") >= day(1995, 1, 1) & col("l_shipdate") <= day(1996, 12, 31))
+                .withColumns([paid.renamed("volume"), col("l_shipdate").part(.Year).renamed("l_year")])
+                .grouped(by: [supp, cust, col("l_year")])
+                .aggregated([col("volume").sum().renamed("revenue")])
+                .sorted(by: [supp.ascending(), cust.ascending(), col("l_year").ascending()])
+        }
+        case "8" => {
+            let n1 = t.nation.select([col("n_nationkey"), col("n_regionkey")])
+            let n2 = t.nation.select([col("n_nationkey"), col("n_name")])
+            return t.part.joined(with: t.lineitem, on: [col("p_partkey")], rightOn: [col("l_partkey")])
+                .joined(with: t.supplier, on: [col("l_suppkey")], rightOn: [col("s_suppkey")])
+                .joined(with: t.orders, on: [col("l_orderkey")], rightOn: [col("o_orderkey")])
+                .joined(with: t.customer, on: [col("o_custkey")], rightOn: [col("c_custkey")])
+                .joined(with: n1, on: [col("c_nationkey")], rightOn: [col("n_nationkey")])
+                .joined(with: t.regions, on: [col("n_regionkey")], rightOn: [col("r_regionkey")])
+                .filter(col("r_name") == "AMERICA")
+                .joined(with: n2, on: [col("s_nationkey")], rightOn: [col("n_nationkey")])
+                .filter(col("o_orderdate") >= day(1995, 1, 1) & col("o_orderdate") <= day(1996, 12, 31))
+                .filter(col("p_type") == "ECONOMY ANODIZED STEEL")
+                .select([col("o_orderdate").part(.Year).renamed("o_year"), paid.renamed("volume"), col("n_name").renamed("nation")])
+                .withColumns([when(col("nation") == "BRAZIL", then: col("volume"), otherwise: 0).renamed("_tmp")])
+                .grouped(by: [col("o_year")])
+                .aggregated([(col("_tmp").sum() / col("volume").sum()).renamed("mkt_share")])
+                .sorted(by: [col("o_year").ascending()])
+        }
+        case "9" => {
+            return t.part.joined(with: t.partsupp, on: [col("p_partkey")], rightOn: [col("ps_partkey")])
+                .joined(with: t.supplier, on: [col("ps_suppkey")], rightOn: [col("s_suppkey")])
+                .joined(with: t.lineitem, on: [col("p_partkey"), col("ps_suppkey")], rightOn: [col("l_partkey"), col("l_suppkey")])
+                .joined(with: t.orders, on: [col("l_orderkey")], rightOn: [col("o_orderkey")])
+                .joined(with: t.nation, on: [col("s_nationkey")], rightOn: [col("n_nationkey")])
+                .filter(col("p_name").contains("green"))
+                .select([col("n_name").renamed("nation"), col("o_orderdate").part(.Year).renamed("o_year"), (paid - col("ps_supplycost") * col("l_quantity")).renamed("amount")])
+                .grouped(by: [col("nation"), col("o_year")])
+                .aggregated([col("amount").sum().renamed("sum_profit")])
+                .sorted(by: [col("nation").ascending(), col("o_year").descending()])
+        }
+        case "10" => {
+            return t.customer.joined(with: t.orders, on: [col("c_custkey")], rightOn: [col("o_custkey")])
+                .joined(with: t.lineitem, on: [col("o_orderkey")], rightOn: [col("l_orderkey")])
+                .joined(with: t.nation, on: [col("c_nationkey")], rightOn: [col("n_nationkey")])
+                .filter(isFrom(col("o_orderdate"), day(1993, 10, 1), before: day(1994, 1, 1)))
+                .filter(col("l_returnflag") == "R")
+                .grouped(by: ["c_custkey", "c_name", "c_acctbal", "c_phone", "n_name", "c_address", "c_comment"].map { col($0) })
+                .aggregated([paid.sum().renamed("revenue")])
+                .select(["c_custkey", "c_name", "revenue", "c_acctbal", "n_name", "c_address", "c_phone", "c_comment"].map { col($0) })
+                .sorted(by: [col("revenue").descending()])
+                .head(20)
+        }
+        case "11" => {
+            let q1 = t.partsupp.joined(with: t.supplier, on: [col("ps_suppkey")], rightOn: [col("s_suppkey")])
+                .joined(with: t.nation, on: [col("s_nationkey")], rightOn: [col("n_nationkey")])
+                .filter(col("n_name") == "GERMANY")
+            let worth = (col("ps_supplycost") * col("ps_availqty")).sum()
+            let q2 = q1.select([(worth * 0.0001).renamed("tmp")])
+            return q1.grouped(by: [col("ps_partkey")]).aggregated([worth.renamed("value")])
+                .crossJoined(with: q2)
+                .filter(col("value") > col("tmp"))
+                .select([col("ps_partkey"), col("value")])
+                .sorted(by: [col("value").descending()])
+        }
+        case "12" => {
+            let isHigh = isOne(col("o_orderpriority"), of: ["1-URGENT", "2-HIGH"])
+            return t.orders.joined(with: t.lineitem, on: [col("o_orderkey")], rightOn: [col("l_orderkey")])
+                .filter(isOne(col("l_shipmode"), of: ["MAIL", "SHIP"]))
+                .filter(col("l_commitdate") < col("l_receiptdate"))
+                .filter(col("l_shipdate") < col("l_commitdate"))
+                .filter(isFrom(col("l_receiptdate"), day(1994, 1, 1), before: day(1995, 1, 1)))
+                .withColumns([isHigh.renamed("line_count")])
+                .grouped(by: [col("l_shipmode")])
+                .aggregated([col("line_count").sum().renamed("high_line_count"), (!col("line_count")).sum().renamed("low_line_count")])
+                .sorted(by: [col("l_shipmode").ascending()])
+        }
+        case "13" => {
+            let orders = t.orders.filter(!col("o_comment").contains(try! Regex("special.*requests")))
+            return t.customer.joined(with: orders, on: [col("c_custkey")], rightOn: [col("o_custkey")], kind: .Left)
+                .grouped(by: [col("c_custkey")]).aggregated([col("o_orderkey").count().renamed("c_count")])
+                .grouped(by: [col("c_count")]).aggregated([Expr.rowCount.renamed("custdist")])
+                .sorted(by: [col("custdist").descending(), col("c_count").descending()])
+        }
+        case "14" => {
+            return t.lineitem.joined(with: t.part, on: [col("l_partkey")], rightOn: [col("p_partkey")])
+                .filter(isFrom(col("l_shipdate"), day(1995, 9, 1), before: day(1995, 10, 1)))
+                .select([(100.0 * when(col("p_type").hasPrefix("PROMO"), then: paid, otherwise: 0).sum() / paid.sum()).renamed("promo_revenue")])
+        }
+        case "15" => {
+            let revenue = t.lineitem.filter(isFrom(col("l_shipdate"), day(1996, 1, 1), before: day(1996, 4, 1)))
+                .grouped(by: [col("l_suppkey")])
+                .aggregated([paid.sum().renamed("total_revenue")])
+                .select([col("l_suppkey").renamed("supplier_no"), col("total_revenue")])
+            return t.supplier.joined(with: revenue, on: [col("s_suppkey")], rightOn: [col("supplier_no")])
+                .filter(col("total_revenue") == col("total_revenue").max())
+                .select(["s_suppkey", "s_name", "s_address", "s_phone", "total_revenue"].map { col($0) })
+                .sorted(by: [col("s_suppkey").ascending()])
+        }
+        case "16" => {
+            let supplier = t.supplier.filter(col("s_comment").contains(try! Regex(".*Customer.*Complaints.*"))).select([col("s_suppkey")])
+            return t.part.joined(with: t.partsupp, on: [col("p_partkey")], rightOn: [col("ps_partkey")])
+                .filter(col("p_brand") != "Brand#45")
+                .filter(!col("p_type").contains(try! Regex("MEDIUM POLISHED*")))
+                .filter([49, 14, 23, 45, 19, 3, 36].reduce(into: col("p_size") == 9) { all, size in all = all | col("p_size") == size })
+                .joined(with: supplier, on: [col("ps_suppkey")], rightOn: [col("s_suppkey")], kind: .Anti)
+                .grouped(by: [col("p_brand"), col("p_type"), col("p_size")])
+                .aggregated([col("ps_suppkey").uniqueCount().renamed("supplier_cnt")])
+                .sorted(by: [col("supplier_cnt").descending(), col("p_brand").ascending(), col("p_type").ascending(), col("p_size").ascending()])
+        }
+        case "17" => {
+            let q1 = t.part.filter(col("p_brand") == "Brand#23").filter(col("p_container") == "MED BOX")
+                .joined(with: t.lineitem, on: [col("p_partkey")], rightOn: [col("l_partkey")])
+            return q1.grouped(by: [col("p_partkey")]).aggregated([(0.2 * col("l_quantity").mean()).renamed("avg_quantity")])
+                .select([col("p_partkey").renamed("key"), col("avg_quantity")])
+                .joined(with: q1, on: [col("key")], rightOn: [col("p_partkey")])
+                .filter(col("l_quantity") < col("avg_quantity"))
+                .select([(price.sum() / 7.0).renamed("avg_yearly")])
+        }
+        case "18" => {
+            let q1 = t.lineitem.grouped(by: [col("l_orderkey")]).aggregated([col("l_quantity").sum().renamed("sum_quantity")])
+                .filter(col("sum_quantity") > 300)
+            return t.orders.joined(with: q1, on: [col("o_orderkey")], rightOn: [col("l_orderkey")], kind: .Semi)
+                .joined(with: t.lineitem, on: [col("o_orderkey")], rightOn: [col("l_orderkey")])
+                .joined(with: t.customer, on: [col("o_custkey")], rightOn: [col("c_custkey")])
+                .grouped(by: ["c_name", "o_custkey", "o_orderkey", "o_orderdate", "o_totalprice"].map { col($0) })
+                .aggregated([col("l_quantity").sum().renamed("col6")])
+                .select([col("c_name"), col("o_custkey").renamed("c_custkey"), col("o_orderkey"), col("o_orderdate").renamed("o_orderdat"), col("o_totalprice"), col("col6")])
+                .sorted(by: [col("o_totalprice").descending(), col("o_orderdat").ascending()])
+                .head(100)
+        }
+        case "19" => {
+            let (brand, container, quantity, size) = (col("p_brand"), col("p_container"), col("l_quantity"), col("p_size"))
+            let small = brand == "Brand#12" & isOne(container, of: ["SM CASE", "SM BOX", "SM PACK", "SM PKG"]) & quantity >= 1 & quantity <= 11 & size >= 1 & size <= 5
+            let medium = brand == "Brand#23" & isOne(container, of: ["MED BAG", "MED BOX", "MED PKG", "MED PACK"]) & quantity >= 10 & quantity <= 20 & size >= 1 & size <= 10
+            let large = brand == "Brand#34" & isOne(container, of: ["LG CASE", "LG BOX", "LG PACK", "LG PKG"]) & quantity >= 20 & quantity <= 30 & size >= 1 & size <= 15
+            return t.part.joined(with: t.lineitem, on: [col("p_partkey")], rightOn: [col("l_partkey")])
+                .filter(isOne(col("l_shipmode"), of: ["AIR", "AIR REG"]))
+                .filter(col("l_shipinstruct") == "DELIVER IN PERSON")
+                .filter(small | medium | large)
+                .select([paid.sum().renamed("revenue")])
+        }
+        case "20" => {
+            let q1 = t.lineitem.filter(isFrom(col("l_shipdate"), day(1994, 1, 1), before: day(1995, 1, 1)))
+                .grouped(by: [col("l_partkey"), col("l_suppkey")])
+                .aggregated([(col("l_quantity").sum() * 0.5).renamed("sum_quantity")])
+            let q3 = t.supplier.joined(with: t.nation.filter(col("n_name") == "CANADA"), on: [col("s_nationkey")], rightOn: [col("n_nationkey")])
+            return t.part.filter(col("p_name").hasPrefix("forest"))
+                .select([col("p_partkey")]).unique()
+                .joined(with: t.partsupp, on: [col("p_partkey")], rightOn: [col("ps_partkey")])
+                .joined(with: q1, on: [col("ps_suppkey"), col("p_partkey")], rightOn: [col("l_suppkey"), col("l_partkey")])
+                .filter(col("ps_availqty") > col("sum_quantity"))
+                .select([col("ps_suppkey")]).unique()
+                .joined(with: q3, on: [col("ps_suppkey")], rightOn: [col("s_suppkey")])
+                .select([col("s_name"), col("s_address")])
+                .sorted(by: [col("s_name").ascending()])
+        }
+        case "21" => {
+            let isLate = col("l_receiptdate") > col("l_commitdate")
+            let l1 = t.lineitem.filter(isLate)
+                .joined(with: t.supplier, on: [col("l_suppkey")], rightOn: [col("s_suppkey")])
+                .joined(with: t.nation.filter(col("n_name") == "SAUDI ARABIA"), on: [col("s_nationkey")], rightOn: [col("n_nationkey")])
+                .joined(with: t.orders.filter(col("o_orderstatus") == "F"), on: [col("l_orderkey")], rightOn: [col("o_orderkey")], kind: .Semi)
+            // An aggregate has no filter of its own: the late ones are counted by how
+            // many of their suppliers differ.
+            let late = when(isLate, then: col("l_suppkey"), otherwise: Expr.null)
+            let perOrder = t.lineitem.joined(with: l1, on: [col("l_orderkey")], kind: .Semi)
+                .grouped(by: [col("l_orderkey")])
+                .aggregated([col("l_suppkey").uniqueCount().renamed("n_supp"), late.min().renamed("first"), late.max().renamed("last")])
+            return l1.joined(with: perOrder, on: [col("l_orderkey")])
+                .filter(col("n_supp") > 1).filter(col("first") == col("last"))
+                .grouped(by: [col("s_name")])
+                .aggregated([Expr.rowCount.renamed("numwait")])
+                .sorted(by: [col("numwait").descending(), col("s_name").ascending()])
+                .head(100)
+        }
+        default => {
+            let code = col("cntrycode")
+            let q1 = t.customer.withColumns([col("c_phone").firstMatch(of: try! Regex("^..")).renamed("cntrycode")])
+                .filter(code.contains(try! Regex("13|31|23|29|30|18|17")))
+                .select([col("c_acctbal"), col("c_custkey"), code])
+            let q2 = q1.filter(col("c_acctbal") > 0.0).select([col("c_acctbal").mean().renamed("avg_acctbal")])
+            return q1.joined(with: t.orders, on: [col("c_custkey")], rightOn: [col("o_custkey")], kind: .Anti)
+                .crossJoined(with: q2)
+                .filter(col("c_acctbal") > col("avg_acctbal"))
+                .grouped(by: [code])
+                .aggregated([col("c_acctbal").count().renamed("numcust"), col("c_acctbal").sum().renamed("totacctbal")])
+                .sorted(by: [code.ascending()])
+        }
+    }
+}
+
+fn day(_ year: Int, _ month: Int, _ day: Int) -> Date => Date.of(year: year, month: month, day: day)!
+
+fn isFrom(_ time: Expr, _ first: Date, before last: Date) -> Expr => time >= first & time < last
+
+fn isOne(_ text: Expr, of values: String[:]) -> Expr {
+    return values[1...].reduce(into: text == values[0]) { all, value in all = all | text == value }
+}

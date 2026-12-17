@@ -1,0 +1,12 @@
+import Sable.Build
+
+// The queries of db-benchmark and TPC-H on this package, for benchmarks/run.py (#29).
+
+let manifest = Package {
+    name: "benchmarks",
+    version: "0.1.0",
+    edition: 2027,
+    publish: false,
+    targets: [.executable("benchmarks", path: "src/main.sb")],
+    dependencies: [.path("dataframe", "../..")],
+}

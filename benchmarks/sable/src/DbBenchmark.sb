@@ -1,0 +1,44 @@
+module Benchmarks
+
+import DataFrame
+
+/// The queries of `groupby` and `join` by the numbers db-benchmark has them in;
+/// the suite's name ends in the rows: `groupby-1e7`.
+fn dbBenchmark(_ suite: String, _ name: String, _ data: String) throws(FrameError) -> LazyFrame {
+    if suite.hasPrefix("groupby") {
+        return groupBy(name, try LazyFrame.scanArrow("\(data)/\(suite).arrow"))
+    }
+
+    let x = try LazyFrame.scanArrow("\(data)/\(suite)-x.arrow")
+    let other = name == "1" ? "small" : name == "5" ? "big" : "medium"
+    let right = try LazyFrame.scanArrow("\(data)/\(suite)-\(other).arrow")
+    match name {
+        case "1" => return x.joined(with: right, on: [col("id1")])
+        case "2" => return x.joined(with: right, on: [col("id2")])
+        case "3" => return x.joined(with: right, on: [col("id2")], kind: .Left)
+        case "4" => return x.joined(with: right, on: [col("id5")])
+        default  => return x.joined(with: right, on: [col("id3")])
+    }
+}
+
+fn groupBy(_ name: String, _ x: LazyFrame) -> LazyFrame {
+    let (v1, v2, v3) = (col("v1"), col("v2"), col("v3"))
+    match name {
+        case "1" => return x.grouped(by: [col("id1")]).aggregated([v1.sum()])
+        case "2" => return x.grouped(by: [col("id1"), col("id2")]).aggregated([v1.sum()])
+        case "3" => return x.grouped(by: [col("id3")]).aggregated([v1.sum(), v3.mean()])
+        case "4" => return x.grouped(by: [col("id4")]).aggregated([v1.mean(), v2.mean(), v3.mean()])
+        case "5" => return x.grouped(by: [col("id6")]).aggregated([v1.sum(), v2.sum(), v3.sum()])
+        case "6" => return x.grouped(by: [col("id4"), col("id5")]).aggregated([v3.quantile(0.5).renamed("median"), v3.standardDeviation().renamed("deviation")])
+        case "7" => return x.grouped(by: [col("id3")]).aggregated([(v1.max() - v2.min()).renamed("range")])
+        case "8" => {
+            let place = v3.ranked(.Ordinal, isDescending: true).over([col("id6")])
+            return x.select([col("id6"), v3]).filter(v3.isNotNull).filter(place <= 2)
+        }
+        case "9" => {
+            let r = v1.correlation(with: v2)
+            return x.grouped(by: [col("id2"), col("id4")]).aggregated([(r * r).renamed("r2")])
+        }
+        default => return x.grouped(by: ["id1", "id2", "id3", "id4", "id5", "id6"].map { col($0) }).aggregated([v3.sum(), Expr.rowCount])
+    }
+}

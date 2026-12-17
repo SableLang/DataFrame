@@ -1,0 +1,26 @@
+module Benchmarks
+
+import DataFrame
+
+/// TPC-H's tables, each read when a query runs and only the columns it uses.
+struct Tables {
+    let customer: LazyFrame
+    let lineitem: LazyFrame
+    let nation: LazyFrame
+    let orders: LazyFrame
+    let part: LazyFrame
+    let partsupp: LazyFrame
+    let regions: LazyFrame
+    let supplier: LazyFrame
+
+    init(_ folder: String) throws(FrameError) {
+        self.customer = try LazyFrame.scanParquet("\(folder)/customer.parquet")
+        self.lineitem = try LazyFrame.scanParquet("\(folder)/lineitem.parquet")
+        self.nation = try LazyFrame.scanParquet("\(folder)/nation.parquet")
+        self.orders = try LazyFrame.scanParquet("\(folder)/orders.parquet")
+        self.part = try LazyFrame.scanParquet("\(folder)/part.parquet")
+        self.partsupp = try LazyFrame.scanParquet("\(folder)/partsupp.parquet")
+        self.regions = try LazyFrame.scanParquet("\(folder)/region.parquet")
+        self.supplier = try LazyFrame.scanParquet("\(folder)/supplier.parquet")
+    }
+}
