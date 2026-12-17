@@ -262,3 +262,19 @@ fn joinsAreThoseOfTwoLoops() {
         expect(counts == [inner, leftCount, inner + rows.count - leftCount, rows.count, semi, a.count - semi])
     }
 }
+
+@test
+fn integersNearEachOtherAreFound() throws {
+    // Those past either end, and around it, are not there.
+    let right = try DataFrame([Series("k", [-100 as I8, 100, none, -100]), Series("r", [1, 2, 3, 4])])
+    let left = try DataFrame([Series("k", [I8.min, 100, -100, 127, 0, none]), Series("l", [1, 2, 3, 4, 5, 6])])
+    let made = try left.joined(with: right, on: [col("k")])
+    expect(made.columns[1].toArray(of: Int.self) == [2, 3, 3])
+    expect(made.columns[2].toArray(of: Int.self) == [2, 1, 4])
+
+    let top = U64.max
+    let high = try DataFrame([Series("k", [top, top - 2]), Series("r", [1, 2])])
+    let low = try DataFrame([Series("k", [0, top - 1, top - 2, top])])
+    expect(try low.joined(with: high, on: [col("k")]).columns[1].toArray(of: Int.self) == [2, 1])
+    expect(try low.joined(with: high, on: [col("k")], kind: .Anti).rowCount == 2)
+}

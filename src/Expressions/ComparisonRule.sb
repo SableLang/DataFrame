@@ -1,0 +1,69 @@
+module DataFrame
+
+/// What a comparison asks of two numbers, NaN being equal to itself and greater than
+/// any other. A type for each, so that the loop over the values calls nothing.
+protocol ComparisonRule {
+    static fn holds<T: Comparable>(_ a: T, _ b: T) -> Bool
+}
+
+/// The numbers of the chunks' rows compared.
+fn comparedNumbers<T: FixedWidthElement & Comparable>(_ operation: BinaryOperation, _ group: ChunkGroup, _ type: T.Type) -> ColumnChunk {
+    let left = group.chunks[0].values(as: T.self)
+    let right = group.chunks[1].values(as: T.self)
+    let (first, second, count) = (group.steps[0], group.steps[1], group.count)
+    fn bits<R: ComparisonRule>(_ rule: R.Type) -> Bitmap {
+        var bytes = U8[>..](repeating: 0, count: (count + 7) / 8)
+        for index in 0..<(count / 8) {
+            let start = index * 8
+            var byte: U8 = 0
+            for at in 0..<8 {
+                byte |= (R.holds(left[(start + at) * first], right[(start + at) * second]) ? 1 : 0) << U8(at)
+            }
+
+            bytes[index] = byte
+        }
+
+        for at in (count / 8 * 8)..<count {
+            if R.holds(left[at * first], right[at * second]) {
+                bytes[at >> 3] |= 1 << (at & 7)
+            }
+        }
+
+        return Bitmap(bytes: bytes, count: count)
+    }
+
+    let made = match operation {
+        case .Equal       => bits(EqualRule.self)
+        case .NotEqual    => bits(NotEqualRule.self)
+        case .Less        => bits(LessRule.self)
+        case .LessOrEqual => bits(LessOrEqualRule.self)
+        case .Greater     => bits(GreaterRule.self)
+        default           => bits(GreaterOrEqualRule.self)
+    }
+
+    return bools(made, group.validity())
+}
+
+private struct EqualRule: ComparisonRule {
+    static fn holds<T: Comparable>(_ a: T, _ b: T) -> Bool => a == b || (a != a && b != b)
+}
+
+private struct NotEqualRule: ComparisonRule {
+    static fn holds<T: Comparable>(_ a: T, _ b: T) -> Bool => !EqualRule.holds(a, b)
+}
+
+private struct LessRule: ComparisonRule {
+    static fn holds<T: Comparable>(_ a: T, _ b: T) -> Bool => a < b || (b != b && a == a)
+}
+
+private struct LessOrEqualRule: ComparisonRule {
+    static fn holds<T: Comparable>(_ a: T, _ b: T) -> Bool => a <= b || b != b
+}
+
+private struct GreaterRule: ComparisonRule {
+    static fn holds<T: Comparable>(_ a: T, _ b: T) -> Bool => LessRule.holds(b, a)
+}
+
+private struct GreaterOrEqualRule: ComparisonRule {
+    static fn holds<T: Comparable>(_ a: T, _ b: T) -> Bool => LessOrEqualRule.holds(b, a)
+}

@@ -60,10 +60,18 @@ struct RowsById {
 
     /// The places of the ids that a row has, or of those that none has.
     fn present(_ ids: Int[:], _ isPresent: Bool) -> Int[>..] {
-        return (0..<ids.count).filter { at in
-            let id = ids[at]
-            return (id >= 0 && starts[id] < starts[id + 1]) == isPresent
+        // Not the property in a closure: threads would count that they hold it for each
+        // row, and wait for each other to.
+        let starts = starts
+        var rows: Int[>..] = []
+        for row in 0..<ids.count {
+            let id = ids[row]
+            if (id >= 0 && starts[id] < starts[id + 1]) == isPresent {
+                rows.append(row)
+            }
         }
+
+        return rows
     }
 
     /// About how many bytes it takes.

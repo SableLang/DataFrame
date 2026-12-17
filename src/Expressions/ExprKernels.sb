@@ -160,34 +160,8 @@ fn floats<T: FixedWidthElement & FloatingPoint>(_ operation: BinaryOperation, _ 
     }
 }
 
-/// Comparison of numbers of one type, as both are laid out.
-fn compared<T: FixedWidthElement & Comparable>(_ operation: BinaryOperation, _ group: ChunkGroup, _ type: T.Type) -> ColumnChunk {
-    let left = group.chunks[0].values(as: T.self)
-    let right = group.chunks[1].values(as: T.self)
-    let (first, second) = (group.steps[0], group.steps[1])
-    let bits = compared(operation, group.count, { left[$0 * first] == right[$0 * second] }) {
-        $1 ? right[$0 * second] < left[$0 * first] : left[$0 * first] < right[$0 * second]
-    }
-    return bools(bits, group.validity())
-}
-
 /// Whether a float comes before another, NaN after every number.
 fn isLess<T: FloatingPoint>(_ a: T, _ b: T) -> Bool => a < b || (b != b && a == a)
-
-/// As `compared`, with NaN equal to itself and after every number.
-fn comparedFloats<T: FixedWidthElement & FloatingPoint>(_ operation: BinaryOperation, _ group: ChunkGroup, _ type: T.Type) -> ColumnChunk {
-    let left = group.chunks[0].values(as: T.self)
-    let right = group.chunks[1].values(as: T.self)
-    let (first, second) = (group.steps[0], group.steps[1])
-    let bits = compared(operation, group.count, {
-        let (a, b) = (left[$0 * first], right[$0 * second])
-        return a == b || (a != a && b != b)
-    }) {
-        $1 ? isLess(right[$0 * second], left[$0 * first]) : isLess(left[$0 * first], right[$0 * second])
-    }
-
-    return bools(bits, group.validity())
-}
 
 /// As `compared`, of numbers that count in units of their own: Decimals of two
 /// scales, times of two units. Each is taken times its factor, a power of ten.

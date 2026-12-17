@@ -269,7 +269,7 @@ extension ArrowNode {
 /// A chunk of buffers that may have anything in them.
 private fn checked(_ type: DataType, _ count: Int, _ validity: Bitmap?, _ buffers: U8[:][>..], _ children: ColumnChunk[>..]) throws(ArrowFailure) -> ColumnChunk {
     do {
-        return try ColumnChunk(type: type, count: count, validity: validity, buffers: buffers, children: children)
+        return try ColumnChunk(checking: type, count: count, validity: validity, buffers: buffers, children: children)
     } catch {
         throw ArrowFailure { reason: error.description() }
     }

@@ -47,11 +47,11 @@ extension DataFrame {
 
         var rows: Int[>..] = []
         for (at, chunk) in holds.chunks.enumerated() {
-            let trues = trues(in: chunk)
-            for index in 0..<chunk.count {
-                if trues[index] {
-                    rows.append(holds.starts[at] + index)
-                }
+            let (start, places) = (holds.starts[at], trues(in: chunk).setPlaces)
+            if start == 0 {
+                rows = places
+            } else {
+                rows.append(contentsOf: places.map { start + $0 })
             }
         }
 

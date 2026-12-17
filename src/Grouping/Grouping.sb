@@ -20,16 +20,110 @@ struct Grouping {
 
     /// The rows grouped by their values in every chunk, which has one for each:
     /// null is a value, every NaN is the same, and 0 is -0.
-    static fn by(_ chunks: ColumnChunk[:]) -> Grouping {
-        var grouping = byValue(chunks[0])
-        for chunk in chunks[1...] {
-            // A pair of numbers is one number: both are below the row count.
-            let (before, next) = (grouping, byValue(chunk))
-            grouping = distinct(chunk.count) { before.ids[$0] * next.count + next.ids[$0] }
+    static fn by(_ chunks: ColumnChunk[:], degree: Int = 1) -> Grouping {
+        if chunks.count == 1 {
+            return byValue(chunks[0], degree: degree)
         }
 
-        return grouping
+        // The values of a row as one number, as if each were a digit of it.
+        var (keys, limit) = numbered(chunks[0], degree)
+        for chunk in chunks[1...] {
+            let (next, size) = numbered(chunk, degree)
+            if limit > (1 << 62) / larger(size, 1) {
+                // Too large: both are below the row count after.
+                let before = distinct(keys, below: limit, degree: degree)
+                (keys, limit) = (before.ids, before.count)
+                if limit > (1 << 62) / larger(size, 1) {
+                    let own = distinct(next, below: size, degree: degree)
+                    for row in 0..<keys.count {
+                        keys[row] = keys[row] * own.count + own.ids[row]
+                    }
+
+                    limit *= own.count
+                    continue
+                }
+            }
+
+            for row in 0..<keys.count {
+                keys[row] = keys[row] * size + next[row]
+            }
+
+            limit *= size
+        }
+
+        return distinct(keys, below: limit, degree: degree)
     }
+}
+
+/// A number for each row below the limit, the same for equal values.
+private fn numbered(_ chunk: ColumnChunk, _ degree: Int) -> (Int[>..], limit: Int) {
+    if let direct = digits(chunk) {
+        return direct
+    }
+
+    let groups = byValue(chunk, degree: degree)
+    return (groups.ids, limit: groups.count)
+}
+
+/// The same, worked out from each value alone; none where it cannot be.
+private fn digits(_ chunk: ColumnChunk) -> (Int[>..], limit: Int)? {
+    fn made(_ limit: Int, _ key: (Int) -> Int) -> (Int[>..], limit: Int) {
+        var keys = Int[>..](repeating: limit, count: chunk.count)
+        forEachValid(chunk) { keys[$0] = key($0) }
+        return (keys, limit: chunk.validity == none ? limit : limit + 1)
+    }
+
+    fn integers<T: FixedWidthElement & FixedWidthInteger>(_ type: T.Type) -> (Int[>..], limit: Int)? {
+        let values = chunk.values(as: T.self)
+        guard let (least, count) = span(values, chunk) else {
+            return none
+        }
+
+        return made(count) { Int.truncating(values[$0]) &- Int.truncating(least) }
+    }
+
+    if chunk.type == .Categorical {
+        let codes = chunk.values(as: I32.self)
+        return made(chunk.children[0].count) { Int(codes[$0]) }
+    }
+
+    return match chunk.type.physical {
+        case .I8  => integers(I8.self)
+        case .I16 => integers(I16.self)
+        case .I32 => integers(I32.self)
+        case .I64 => integers(I64.self)
+        case .U8  => integers(U8.self)
+        case .U16 => integers(U16.self)
+        case .U32 => integers(U32.self)
+        case .U64 => integers(U64.self)
+        default   => none
+    }
+}
+
+/// The rows grouped by a number of each, from 0 up to the limit. Where those are not
+/// many more than the rows, an array has the group of each.
+fn distinct(_ keys: Int[:], below limit: Int, degree: Int = 1) -> Grouping {
+    if !isDense(limit, keys.count) {
+        return distinct(keys, degree: degree)
+    }
+
+    var known = I32[>..](repeating: -1, count: limit)
+    var ids: Int[>..] = []
+    var firsts: Int[>..] = []
+    ids.reserveCapacity(keys.count)
+    for row in 0..<keys.count {
+        let key = keys[row]
+        var id = Int(known[key])
+        if id < 0 {
+            id = firsts.count
+            known[key] = I32(id)
+            firsts.append(row)
+        }
+
+        ids.append(id)
+    }
+
+    return Grouping { ids: ids, step: 1, count: firsts.count, firsts: firsts }
 }
 
 /// The rows grouped by a key of each.
@@ -50,7 +144,34 @@ fn distinct<K: Hashable>(_ count: Int, _ key: (Int) -> K) -> Grouping {
     return Grouping { ids: ids, step: 1, count: firsts.count, firsts: firsts }
 }
 
-fn byValue(_ chunk: ColumnChunk) -> Grouping {
+/// Whether an array with a place for each of so many numbers is better than a
+/// dictionary of those of the rows.
+fn isDense(_ limit: Int, _ rowCount: Int) -> Bool => limit <= 4 * rowCount + 1024 && rowCount < 1 << 31
+
+/// The least of the values that are not null, and how many there are from it to the
+/// greatest; none where that is more than an Int has, or there are none.
+fn span<T: FixedWidthElement & FixedWidthInteger>(_ values: T[:], _ chunk: ColumnChunk) -> (least: T, count: Int)? {
+    var (least, greatest, isFound) = (T.max, T.min, false)
+    forEachValid(chunk) {
+        let value = values[$0]
+        least = value < least ? value : least
+        greatest = value > greatest ? value : greatest
+        isFound = true
+    }
+
+    if !isFound {
+        return none
+    }
+
+    let distance = I128.truncating(greatest) &- I128.truncating(least)
+    if distance < 0 || distance >= 1 << 40 {
+        return none
+    }
+
+    return (least, Int.truncating(distance) + 1)
+}
+
+fn byValue(_ chunk: ColumnChunk, degree: Int = 1) -> Grouping {
     fn grouped<K: Hashable>(_ key: (Int) -> K) -> Grouping {
         if chunk.validity == none {
             return distinct(chunk.count, key)
@@ -64,10 +185,8 @@ fn byValue(_ chunk: ColumnChunk) -> Grouping {
         return grouped { values[$0] }
     }
 
-    if chunk.type == .Categorical {
-        let codes = chunk.values(as: I32.self)
-        let ranks = ranks(of: chunk.children[0])
-        return grouped { ranks[Int(codes[$0])] }
+    if let (keys, limit) = digits(chunk) {
+        return distinct(keys, below: limit, degree: degree)
     }
 
     return match chunk.type.physical {

@@ -204,3 +204,56 @@ fn groupsAreThoseOfAPlainCount() {
         expect(total == keys.count)
     }
 }
+
+/// Each group's keys and how many rows it has, found one row at a time.
+private fn counted(_ keys: String[:]) -> (String, Int)[>..] {
+    var places: Dictionary<String, Int> = [:]
+    var made: (String, Int)[>..] = []
+    for key in keys {
+        let place = places.orInsert(key, made.count)
+        if place == made.count {
+            made.append((key, 0))
+        }
+
+        made[place].1 += 1
+    }
+
+    return made
+}
+
+@test
+fn anyIntegersAreGrouped() throws {
+    // Near each other and far apart, and so many keys that no number has them all.
+    let far: Int?[>..] = [.min, .max, 0, none, .max, .min]
+    let near: I8?[>..] = [-128, 127, -128, none, 127, -128]
+    let large: U64?[>..] = [.max, .max - 1, .max, 0, .max - 1, .max]
+    let wide: Int?[>..] = [5, 1 << 38, 5, 0, none, 5]
+    let frame = try DataFrame([Series("a", far), Series("b", near), Series("c", large), Series("d", wide), Series("e", wide)])
+    for names in [["a"], ["b"], ["c"], ["d"], ["a", "b", "c"], ["d", "e", "b"]] as String[>..][>..] {
+        let found = try frame.grouped(by: names.map { col($0) }).aggregated([Expr.rowCount.renamed("n")])
+        let keys = (0..<6).map { row in
+            names.map { name in name == "a" ? "\(far[row])" : name == "b" ? "\(near[row])" : name == "c" ? "\(large[row])" : "\(wide[row])" }.joined(separator: " ")
+        }
+
+        expect(found.columns[names.count].toArray(of: Int.self) == counted(keys).map { $0.1 })
+    }
+}
+
+@test
+fn manyGroupsAreThoseOfEachRow() throws {
+    let count = 300_000
+    let a = (0..<count).map { ($0 * 7919) % 100_003 }
+    let b = (0..<count).map { ($0 % 3 == 0) ? none : ($0 % 1000) * 1_000_003 }
+    let frame = try DataFrame([Series("a", a), Series("b", b as Int?[>..])])
+    let keys = (0..<count).map { "\(a[$0]) \(b[$0])" }
+    let expected = counted(keys)
+    for degree in [1, 4] {
+        var options = QueryOptions()
+        options.degree = degree
+        let made = try frame.lazy().grouped(by: [col("a"), col("b")]).aggregated([Expr.rowCount.renamed("n")]).collect(options)
+        expect(made.columns[2].toArray(of: Int.self) == expected.map { $0.1 })
+        let first = made.columns[0].toArray(of: Int.self)
+        let second = made.columns[1].toArray(of: Int.self)
+        expect((0..<made.rowCount).allSatisfy { "\(first[$0]!) \(second[$0])" == expected[$0].0 })
+    }
+}

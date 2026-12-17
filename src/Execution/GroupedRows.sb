@@ -65,7 +65,7 @@ struct GroupedRows {
             }
 
             // Those there are come first, so they keep their numbers.
-            let all = Grouping.by(chunks)
+            let all = Grouping.by(chunks, degree: degree)
             var row = count
             for morsel in morsels {
                 groups.append(all.ids[row..<(row + morsel.groups.count)].toArray())

@@ -70,7 +70,7 @@ struct ArrowMorsels: MorselReader {
 
         let rows = 0..<batch.rowCount
         do {
-            let own = try reading.dictionaries(of: reading.nodes, in: batch, &dictionaries)
+            let own = try reading.dictionaries(of: reading.nodes, in: batch, &dictionaries, degree: options.degree)
             var body = try reading.open(batch)
             // A thread that reads all of a batch decompresses it.
             if body.isCompressed && batch.rowCount > size {

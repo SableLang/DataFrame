@@ -1,0 +1,66 @@
+module DataFrame
+
+import Sable.Concurrency
+
+// The categories of a Categorical chunk, of which no two are of one text: values are
+// the same where their codes are.
+
+extension ColumnChunk {
+    /// A Categorical chunk with one category for each text.
+    var withDistinctCategories: ColumnChunk {
+        get {
+            guard let (texts, places) = children[0].withoutRepeats() else {
+                return self
+            }
+
+            // What a null's place holds is no code.
+            let codes = self.values(as: I32.self)
+            let own = (0..<count).map { self.isNull(at: $0) ? 0 as I32 : places[Int(codes[$0])] }
+            return ColumnChunk(type: type, count: count, validity: validity, data: own.bytes, bits: bits, offsets: offsets, children: [texts])
+        }
+    }
+
+    /// The texts of a String chunk without nulls, each once, and where each of its own
+    /// is among them; none where there is none twice.
+    fn withoutRepeats(degree: Int = 1) -> (ColumnChunk, I32[>..])? {
+        // Without one of the hashes twice there is none of the texts.
+        if !hasRepeats(self.hashes(degree), degree: degree) {
+            return none
+        }
+
+        let texts = distinct(count) { U8[:].load(from: self, at: $0) }
+        return texts.count == count ? none : (self.taking(texts.firsts), texts.ids.map { I32($0) })
+    }
+
+    /// A number for each text, the same for equal ones.
+    private fn hashes(_ degree: Int) -> Int[>..] {
+        let offsets = offsets
+        return unsafe {
+            data.withPointer { bytes in
+                (0..<count).parallel.withDegree(degree).withGrain(1 << 14).map { at in
+                    var hash: U64 = 0xCBF2_9CE4_8422_2325
+                    for place in Int(offsets[at])..<Int(offsets[at + 1]) {
+                        hash = (hash ^ U64(bytes.load(at: place))) &* 0x100_0000_01B3
+                    }
+
+                    return .truncating(hash)
+                }
+            }
+        }
+    }
+
+    /// Whether a String chunk without nulls has the texts of another in the same
+    /// order, in buffers alike.
+    fn hasTexts(of other: ColumnChunk) -> Bool {
+        return count == other.count && (isSame(offsets, other.offsets) || offsets == other.offsets) && (isSame(data, other.data) || data == other.data)
+    }
+}
+
+/// Whether both are the same memory.
+private fn isSame<T: PlainData>(_ a: T[:], _ b: T[:]) -> Bool {
+    return unsafe {
+        a.count == b.count && a.withPointer { own in
+            b.withPointer { own.address == $0.address }
+        }
+    }
+}

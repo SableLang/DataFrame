@@ -1,0 +1,167 @@
+module DataFrame
+
+import Sable.Concurrency
+
+/// The first row of each different number, found by the number: no more is kept than
+/// the row, as the numbers themselves are in an array.
+struct RowTable {
+    // As many as a power of 2, less than half of them used; -1 for one that is not.
+    private var rows: I32[>..]
+    private var shift: Int
+    private var count: Int = 0
+
+    /// With room for so many numbers before it grows.
+    init(room: Int = 0) {
+        var bits = leastBits
+        while 1 << bits < 2 * room {
+            bits += 1
+        }
+
+        rows = I32[>..](repeating: -1, count: 1 << bits)
+        shift = 64 - bits
+    }
+
+    /// The first row with the same number as this, which may be itself.
+    mutating fn first(_ keys: Int[:], _ row: Int) -> Int {
+        let key = keys[row]
+        var at = Int.truncating((mixed(key) << partBits) >> shift)
+        while rows[at] >= 0 {
+            let known = Int(rows[at])
+            if keys[known] == key {
+                return known
+            }
+
+            at = (at + 1) & (rows.count - 1)
+        }
+
+        rows[at] = I32(row)
+        count += 1
+        if 2 * count > rows.count {
+            self.grow(keys)
+        }
+
+        return row
+    }
+
+    private mutating fn grow(_ keys: Int[:]) {
+        shift -= 2
+        var more = I32[>..](repeating: -1, count: rows.count * 4)
+        for row in rows {
+            if row >= 0 {
+                var at = Int.truncating((mixed(keys[Int(row)]) << partBits) >> shift)
+                while more[at] >= 0 {
+                    at = (at + 1) & (more.count - 1)
+                }
+
+                more[at] = row
+            }
+        }
+
+        rows = more
+    }
+}
+
+/// The rows grouped by a number of each, on so many threads.
+fn distinct(_ keys: Int[:], degree: Int) -> Grouping {
+    let count = keys.count
+    precondition(count < 1 << 31, "\(count) rows to group at once")
+    var firsts: Int[>..] = []
+    if degree == 1 || count < fewKeys {
+        var table = RowTable()
+        var ids = Int[>..](repeating: 0, count: count)
+        for row in 0..<count {
+            let first = table.first(keys, row)
+            if first == row {
+                ids[row] = firsts.count
+                firsts.append(row)
+            } else {
+                ids[row] = ids[first]
+            }
+        }
+
+        return Grouping { ids: ids, step: 1, count: firsts.count, firsts: firsts }
+    }
+
+    // Each thread takes the numbers of some parts, so that all equal ones are its own.
+    let parts = divided(keys, degree: degree)
+    var ids = Int[>..](repeating: 0, count: count)
+    unsafe {
+        ids.withMutablePointer { place in
+            (0..<(1 << partBits)).toArray().parallel.withDegree(degree).withGrain(1).forEach { own in
+                var table = RowTable()
+                for rows in parts {
+                    for row in rows[own] {
+                        place.store(table.first(keys, Int(row)), at: Int(row))
+                    }
+                }
+            }
+        }
+    }
+
+    // The first of a group is before its others, so it has its number by then.
+    for row in 0..<count {
+        if ids[row] == row {
+            ids[row] = firsts.count
+            firsts.append(row)
+        } else {
+            ids[row] = ids[ids[row]]
+        }
+    }
+
+    return Grouping { ids: ids, step: 1, count: firsts.count, firsts: firsts }
+}
+
+/// Whether two of the numbers are the same, worked out on so many threads.
+fn hasRepeats(_ keys: Int[:], degree: Int) -> Bool {
+    let count = keys.count
+    if count < fewKeys {
+        return distinct(keys, degree: 1).count < count
+    }
+
+    let parts = divided(keys, degree: degree)
+    return (0..<(1 << partBits)).toArray().parallel.withDegree(degree).withGrain(1).contains(where: { own in
+        var table = RowTable(room: (count >> partBits) + (count >> (partBits + 3)))
+        for rows in parts {
+            for row in rows[own] {
+                if table.first(keys, Int(row)) != Int(row) {
+                    return true
+                }
+            }
+        }
+
+        return false
+    })
+}
+
+/// The rows whose numbers are in each part, ascending: those of some rows, then those
+/// of the next.
+private fn divided(_ keys: Int[:], degree: Int) -> I32[>..][>..][>..] {
+    let count = keys.count
+    let ranges = (0..<((count + rangeSize - 1) / rangeSize)).toArray()
+    return ranges.parallel.withDegree(degree).withGrain(1).map { at in
+        var rows = I32[>..][>..](repeating: [], count: 1 << partBits)
+        for part in 0..<rows.count {
+            rows[part].reserveCapacity((rangeSize >> partBits) * 9 / 8)
+        }
+
+        for row in (at * rangeSize)..<smaller((at + 1) * rangeSize, count) {
+            rows[Int.truncating(mixed(keys[row]) >> partShift)].append(I32(row))
+        }
+
+        return rows
+    }
+}
+
+/// Spreads numbers near each other, over the upper bits most of all.
+private fn mixed(_ key: Int) -> U64 {
+    let bits = U64.truncating(key)
+    return (bits ^ (bits >> 32)) &* 0x9E37_79B9_7F4A_7C15
+}
+
+private let leastBits: Int = 10
+private let partBits: Int = 5
+private let partShift: Int = 64 - partBits
+
+/// Fewer are grouped sooner by one thread.
+private let fewKeys: Int = 1 << 17
+private let rangeSize: Int = 1 << 17

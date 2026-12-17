@@ -45,7 +45,8 @@ public struct ColumnChunk {
     /// for String and Binary the offsets, then the bytes; for Categorical the
     /// codes; for List the offsets; for Struct none. 'children' are as the
     /// property has them, and categories have no nulls. Buffers and children may
-    /// be longer than the values need, as padded ones are.
+    /// be longer than the values need, as padded ones are. Categories of one text
+    /// become one, with the codes changed to match.
     ///
     /// Everything a later read relies on is checked, so the buffers may be
     /// anyone's: lengths, offsets, UTF-8 and codes. A buffer that is not
@@ -58,6 +59,12 @@ public struct ColumnChunk {
     /// assert(names.value(at: 1, as: String.self) == "mark")
     /// ```
     public init(type: DataType, count: Int, validity: Bitmap?, buffers: U8[:][:], children: ColumnChunk[:] = []) throws(ColumnError) {
+        let chunk = try ColumnChunk(checking: type, count: count, validity: validity, buffers: buffers, children: children)
+        self = type == .Categorical ? chunk.withDistinctCategories : chunk
+    }
+
+    /// The same for categories that are known to have no text twice.
+    init(checking type: DataType, count: Int, validity: Bitmap?, buffers: U8[:][:], children: ColumnChunk[:]) throws(ColumnError) {
         try check(type.isValid, "there is no type \(type)")
         try check(count >= 0, "a count of \(count)")
         if let validity {

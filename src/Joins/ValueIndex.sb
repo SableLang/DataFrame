@@ -1,5 +1,7 @@
 module DataFrame
 
+import Sable.Concurrency
+
 /// The values of a chunk, numbered, to find those of others among them. Values are
 /// equal as `Grouping.by` has them: every NaN is the same, and 0 is -0.
 protocol ValueIndex: Sendable {
@@ -13,8 +15,23 @@ protocol ValueIndex: Sendable {
 
 /// The index of the chunk's values, and their numbers; -1 for a null.
 fn valueIndex(of chunk: ColumnChunk) -> (any ValueIndex, Int[>..]) {
-    fn integers<T: FixedWidthElement & Hashable & Sendable>(_ type: T.Type) -> (any ValueIndex, Int[>..]) {
+    fn integers<T: FixedWidthElement & FixedWidthInteger & Hashable & Sendable>(_ type: T.Type) -> (any ValueIndex, Int[>..]) {
         let values = chunk.values(as: T.self)
+        if let (least, count) = span(values, chunk), isDense(count, chunk.count) {
+            var places = I32[>..](repeating: -1, count: count)
+            var found = 0
+            forEachValid(chunk) {
+                let place = Int.truncating(values[$0]) &- Int.truncating(least)
+                if places[place] < 0 {
+                    places[place] = I32(found)
+                    found += 1
+                }
+            }
+
+            let index = DenseIndex<T> { least: least, places: places, count: found }
+            return (index, index.ids(of: chunk))
+        }
+
         let (known, ids) = numbered(chunk) { values[$0] }
         return (NumberIndex<T> { known: known }, ids)
     }
@@ -65,6 +82,22 @@ private struct NumberIndex<T: FixedWidthElement & Hashable & Sendable>: ValueInd
     }
 }
 
+/// Integers that are near each other.
+private struct DenseIndex<T: FixedWidthElement & FixedWidthInteger & Sendable>: ValueIndex {
+    let least: T
+
+    /// The number of each value from the least on, -1 for one that there is not.
+    let places: I32[>..]
+    let count: Int
+
+    fn ids(of chunk: ColumnChunk) -> Int[>..] {
+        let values = chunk.values(as: T.self)
+        // Not the property: each time, threads would count that they hold it.
+        let (least, greatest, places) = (least, least &+ T.truncating(places.count - 1), places)
+        return eachValid(chunk) { values[$0] < least || values[$0] > greatest ? -1 : Int(places[Int.truncating(values[$0]) &- Int.truncating(least)]) }
+    }
+}
+
 /// Floats by their bits, and Bools.
 private struct OtherIndex: ValueIndex {
     let numbers: any ValueIndex
@@ -82,13 +115,24 @@ private struct BytesIndex: ValueIndex {
     fn ids(of chunk: ColumnChunk) -> Int[>..] => found(chunk, known) { U8[:].load(from: chunk, at: $0) }
 }
 
-/// Each chunk has categories of its own, so it goes by their texts.
+/// Each chunk has categories of its own, so it goes by their texts. Those of one column
+/// mostly have the same, whose texts are looked up once.
 private struct CategoryIndex: ValueIndex {
     let texts: any ValueIndex
+    let last: Mutex<(categories: ColumnChunk, ids: Int[>..])?> = Mutex(none)
 
     var count: Int => texts.count
 
-    fn ids(of chunk: ColumnChunk) -> Int[>..] => picked(texts.ids(of: chunk.children[0]), by: chunk)
+    fn ids(of chunk: ColumnChunk) -> Int[>..] {
+        let categories = chunk.children[0]
+        if let known = last.withLock({ $0 }), known.categories.hasTexts(of: categories) {
+            return picked(known.ids, by: chunk)
+        }
+
+        let ids = texts.ids(of: categories)
+        last.withLock { $0 = (categories: categories, ids: ids) }
+        return picked(ids, by: chunk)
+    }
 }
 
 private struct StructIndex: ValueIndex {

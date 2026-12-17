@@ -84,14 +84,12 @@ fn sortedRows<K>(_ rows: Int[:], _ isDescending: Bool, _ key: (Int) -> K, _ befo
     return keyed.map { $0.row }
 }
 
-/// Where each category comes among them all by its text, the same for two of
-/// one text, which another program's may have.
+/// Where each category comes among them all by its text.
 fn ranks(of categories: ColumnChunk) -> Int[>..] {
     let order = sortedRows((0..<categories.count).map { $0 }, by: categories, isDescending: false)
     var ranks = Int[>..](repeating: 0, count: categories.count)
-    for at in 1..<larger(order.count, 1) {
-        let isSame = U8[:].load(from: categories, at: order[at - 1]) == U8[:].load(from: categories, at: order[at])
-        ranks[order[at]] = ranks[order[at - 1]] + (isSame ? 0 : 1)
+    for at in 0..<order.count {
+        ranks[order[at]] = at
     }
 
     return ranks

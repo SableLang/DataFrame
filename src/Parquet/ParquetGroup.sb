@@ -46,6 +46,11 @@ struct ParquetGroup {
                 next += 1
             }
 
+            if found == none && rowCount - start <= smaller(usual * 2, most) {
+                // Two of them would both decompress what they share.
+                end = rowCount
+            }
+
             if let found {
                 end = found
                 // Those gone past may be near the next end.

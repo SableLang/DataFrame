@@ -199,6 +199,13 @@ public struct Column {
             return self
         }
 
+        if type == .Categorical {
+            let categories = chunks[0].children[0]
+            if chunks[1...].allSatisfy({ $0.children[0].hasTexts(of: categories) }) {
+                return Column(joined(chunks, categories))
+            }
+        }
+
         var builder = ColumnBuilder(type)
         for chunk in chunks {
             // Every chunk is of the column's type.
@@ -236,4 +243,15 @@ private fn typeMade<T: ColumnElement>(of values: T?[:]) -> DataType {
     }
 
     return T.defaultType
+}
+
+/// The values of Categorical chunks that all have those categories.
+private fn joined(_ chunks: ColumnChunk[:], _ categories: ColumnChunk) -> ColumnChunk {
+    var builder = ColumnBuilder(.I32)
+    for chunk in chunks {
+        try! builder.append(contentsOf: ColumnChunk(type: .I32, count: chunk.count, validity: chunk.validity, data: chunk.data, bits: chunk.bits, offsets: [], children: []))
+    }
+
+    let codes = builder.finish()
+    return ColumnChunk(type: .Categorical, count: codes.count, validity: codes.validity, data: codes.data, bits: codes.bits, offsets: [], children: [categories])
 }

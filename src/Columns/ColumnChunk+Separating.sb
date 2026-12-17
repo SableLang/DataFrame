@@ -9,8 +9,9 @@ extension ColumnChunk {
     var separated: ColumnChunk {
         get {
             if type == .Categorical {
-                // Where there are more than values, few are read.
-                return children[0].count > count ? self : self.with(data, offsets, [children[0].separated])
+                // Its codes say which values are the same: where there are many, few
+                // are read, and to share them says that those of two chunks are.
+                return children[0].count > count / 16 ? self : self.with(data, offsets, [children[0].separated])
             }
 
             match type.physical {
