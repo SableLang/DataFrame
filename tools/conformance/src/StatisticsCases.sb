@@ -1,0 +1,18 @@
+module Conformance
+
+import DataFrame
+
+fn statisticsCases(_ cases: Cases) {
+    let numbers = [col("int"), col("y"), col("id")]
+    cases.both("statistics.described") { frame throws(FrameError) in try frame.described([col("int"), col("y")]) } lazily: { $0.described([col("int"), col("y")]) }
+    cases.both("statistics.describedOthers") { frame throws(FrameError) in
+        try frame.described([col("key"), col("day")])
+    } lazily: { $0.described([col("key"), col("day")]) }
+
+    cases.both("statistics.correlations") { frame throws(FrameError) in try frame.correlations(numbers) } lazily: { $0.correlations(numbers) }
+    cases.both("statistics.covariances") { frame throws(FrameError) in try frame.covariances(numbers) } lazily: { $0.covariances(numbers) }
+    cases.both("statistics.histogram") { frame throws(FrameError) in try frame.histogram(of: col("y"), bins: 8) } lazily: { $0.histogram(of: col("y"), bins: 8) }
+    cases.both("statistics.histogramOverRange") { frame throws(FrameError) in
+        try frame.histogram(of: col("y"), bins: 5, range: -1...1)
+    } lazily: { $0.histogram(of: col("y"), bins: 5, range: -1...1) }
+}

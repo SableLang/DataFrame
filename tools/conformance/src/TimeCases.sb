@@ -1,0 +1,61 @@
+module Conformance
+
+import DataFrame
+import Sable.Time
+
+fn timeCases(_ cases: Cases) {
+    let (day, at, there, took) = (col("day"), col("at"), col("there"), col("took"))
+    let dayParts: (String, TimePart)[>..] = [
+        ("year", .Year), ("quarter", .Quarter), ("month", .Month), ("week", .Week), ("isoYear", .IsoYear),
+        ("day", .Day), ("dayOfYear", .DayOfYear), ("weekday", .Weekday),
+    ]
+    let clockParts: (String, TimePart)[>..] = [("hour", .Hour), ("minute", .Minute), ("second", .Second), ("millisecond", .Millisecond), ("microsecond", .Microsecond), ("nanosecond", .Nanosecond)]
+    for (name, part) in dayParts {
+        cases.select("time.\(name)", [day.part(part).renamed("day"), at.part(part).renamed("at"), there.part(part).renamed("there")])
+    }
+
+    for (name, part) in clockParts {
+        cases.select("time.\(name)", [at.part(part).renamed("at"), there.part(part).renamed("there")])
+    }
+
+    let steps: (String, TimeStep)[>..] = [
+        ("year", .years(1)), ("quarter", .quarters(1)), ("month", .months(1)), ("fiveMonths", .months(5)), ("week", .weeks(1)), ("day", .days(1)),
+        ("hour", .hours(1)), ("sixHours", .hours(6)), ("quarterHour", .minutes(15)), ("second", .seconds(1)),
+    ]
+    for (name, step) in steps {
+        cases.select("truncated.\(name)", [at.truncated(to: step).renamed("at"), there.truncated(to: step).renamed("there")])
+    }
+
+    cases.select("truncated.dates", [day.truncated(to: .months(1)).renamed("month"), day.truncated(to: .weeks(2)).renamed("fortnight"), day.truncated(to: .days(10)).renamed("tenDays")])
+
+    cases.select("time.withZone", [there.withZone("Asia/Tokyo").renamed("tokyo"), there.withZone("Asia/Tokyo").part(.Hour).renamed("hour")])
+    cases.select("time.local", [there.local().renamed("local")])
+    cases.select("time.zoned", [at.zoned(in: "Europe/Prague", .Later).renamed("later"), at.zoned(in: "Europe/Prague", .Earlier).renamed("earlier"), at.zoned(in: "UTC").renamed("utc")])
+    cases.select("time.arithmetic", [(at + took).renamed("after"), (at - took).renamed("before"), (at - at.min()).renamed("since"), (took * 2).renamed("twice"), (took + took).renamed("sum")])
+    cases.select("time.moved", [(at + Duration.minutes(90)).renamed("later"), (day + Duration.days(3)).renamed("days"), (day - day.min()).renamed("apart")])
+    cases.select("time.compared", [(at > at.mean()).renamed("late"), (day == day.max()).renamed("last")])
+
+    let sums = [col("y").sum(), Expr.rowCount]
+    let grids: (String, TimeStep, TimeStep?, TimeStep, WindowEdges)[>..] = [
+        ("days", .days(1), none, .days(0), .Start), ("months", .months(1), none, .days(0), .Start), ("weeks", .weeks(1), none, .days(0), .Start),
+        ("overlapping", .days(2), .days(5), .days(0), .Start), ("apart", .days(7), .days(2), .days(0), .Start),
+        ("offset", .days(1), none, .hours(6), .Start), ("endEdge", .hours(6), none, .days(0), .End), ("bothEdges", .hours(6), none, .days(0), .Both),
+    ]
+    for (name, every, period, offset, edges) in grids {
+        cases.both("windows.\(name)") { frame throws(FrameError) in
+            try frame.grouped(inWindowsOf: at, every: every, period: period, offset: offset, edges: edges).aggregated(sums)
+        } lazily: { $0.grouped(inWindowsOf: at, every: every, period: period, offset: offset, edges: edges).aggregated(sums) }
+    }
+
+    cases.both("windows.zoned") { frame throws(FrameError) in
+        try frame.grouped(inWindowsOf: there, every: .days(1)).aggregated(sums)
+    } lazily: { $0.grouped(inWindowsOf: there, every: .days(1)).aggregated(sums) }
+
+    cases.both("windows.byKey") { frame throws(FrameError) in
+        try frame.grouped(inWindowsOf: at, every: .weeks(1), by: [col("key")]).aggregated(sums)
+    } lazily: { $0.grouped(inWindowsOf: at, every: .weeks(1), by: [col("key")]).aggregated(sums) }
+
+    cases.both("windows.empty") { frame throws(FrameError) in
+        try frame.grouped(inWindowsOf: at, every: .days(1), includesEmpty: true, endNamed: "end").aggregated(sums)
+    } lazily: { $0.grouped(inWindowsOf: at, every: .days(1), includesEmpty: true, endNamed: "end").aggregated(sums) }
+}

@@ -1,0 +1,61 @@
+module Conformance
+
+import DataFrame
+
+fn expressionCases(_ cases: Cases) {
+    let (i, j, x, y, f) = (col("int"), col("small"), col("x"), col("y"), col("f"))
+    let (tiny, uint, flag, flag2) = (col("tiny"), col("uint"), col("flag"), col("flag2"))
+    let (money, rate) = (col("money"), col("rate"))
+
+    cases.select("expr.add", [(i + j).renamed("ints"), (x + y).renamed("floats"), (tiny + i).renamed("widened"), (i + x).renamed("mixed"), (f + 1.5).renamed("single"), (1 + i).renamed("left")])
+    cases.select("expr.subtract", [(i - j).renamed("ints"), (x - y).renamed("floats"), (uint.cast(to: .I64) - i).renamed("widened"), (10 - x).renamed("left")])
+    cases.select("expr.multiply", [(i * j).renamed("ints"), (x * y).renamed("floats"), (f * f).renamed("single"), (i * 0.5).renamed("half")])
+    cases.select("expr.divide", [(i / j).renamed("ints"), (x / y).renamed("floats"), (f / 2).renamed("single"), (i / 0).renamed("zero")])
+    cases.select("expr.floorDivide", [i.floorDivided(by: j).renamed("ints"), y.floorDivided(by: 0.5).renamed("floats"), i.floorDivided(by: -7).renamed("negative")])
+    cases.select("expr.remainder", [(i % j).renamed("ints"), (y % 0.75).renamed("floats"), (i % -7).renamed("negative")])
+    cases.select("expr.negate", [(-i).renamed("ints"), (-x).renamed("floats"), (-money).renamed("money")])
+    cases.select("expr.addPastType", [(col("big") * col("big")).renamed("big")])
+    cases.select("expr.decimal", [(money + rate).renamed("sum"), (money - rate).renamed("difference"), (money * rate).renamed("product"), (money * 2).renamed("twice")])
+    cases.select("expr.decimalDivide", [(money / rate).renamed("quotient")])
+
+    cases.select("expr.equal", [(i == j).renamed("ints"), (x == x).renamed("floats"), (col("key") == "b").renamed("text"), (flag == flag2).renamed("flags"), (col("cat") == "red").renamed("cat")])
+    cases.select("expr.notEqual", [(i != j).renamed("ints"), (x != 0).renamed("floats"), (col("key") != "b").renamed("text")])
+    cases.select("expr.less", [(i < j).renamed("ints"), (x < y).renamed("floats"), (col("key") < "c").renamed("text"), (money < rate).renamed("money")])
+    cases.select("expr.lessOrEqual", [(i <= j).renamed("ints"), (x <= y).renamed("floats"), (i <= 2.5).renamed("mixed")])
+    cases.select("expr.greater", [(i > j).renamed("ints"), (x > y).renamed("floats"), (col("text") > "m").renamed("text")])
+    cases.select("expr.greaterOrEqual", [(i >= j).renamed("ints"), (x >= y).renamed("floats"), (col("day") >= col("day").min()).renamed("days")])
+    cases.select("expr.and", [flag & flag2])
+    cases.select("expr.or", [flag | flag2])
+    cases.select("expr.xor", [flag ^ flag2])
+    cases.select("expr.not", [!flag])
+
+    cases.select("expr.isNull", [i.isNull, x.isNull, col("text").isNull, col("items").isNull])
+    cases.select("expr.isNotNull", [i.isNotNull, x.isNotNull])
+    cases.select("expr.isNaN", [x.isNaN, f.isNaN])
+    cases.select("expr.when", [
+        when(i > 0, then: i, otherwise: j).renamed("ints"),
+        when(flag, then: "yes", otherwise: when(flag.isNull, then: Expr.null, otherwise: "no")).renamed("chain"),
+        when(x > y, then: i, otherwise: y).renamed("mixed"),
+    ])
+    cases.select("expr.literal", [i, lit(7).renamed("seven"), lit("word").renamed("word")])
+    cases.select("expr.null", [i, Expr.null.cast(to: .F64).renamed("none")])
+    cases.select("expr.struct", [structOf([i, col("key")]).renamed("made")])
+    cases.select("expr.field", [col("pair").field("a"), col("pair").field("b")])
+    cases.select("expr.element", [col("items").element(at: 0).renamed("first"), col("items").element(at: -1).renamed("last"), col("items").element(at: 2).renamed("third")])
+    cases.select("expr.elementCount", [col("items").elementCount()])
+
+    cases.both("frame.select") { frame throws(FrameError) in try frame.select([col("text"), col("id")]) } lazily: { $0.select([col("text"), col("id")]) }
+    cases.both("frame.withColumns") { frame throws(FrameError) in
+        try frame.withColumns([(i * 2).renamed("int"), (i + 1).renamed("next")])
+    } lazily: { $0.withColumns([(i * 2).renamed("int"), (i + 1).renamed("next")]) }
+
+    cases.both("frame.filter") { frame throws(FrameError) in try frame.filter(i > 3 & y < 1) } lazily: { $0.filter(i > 3 & y < 1) }
+    cases.both("frame.filterByMean") { frame throws(FrameError) in try frame.filter(y > y.mean()) } lazily: { $0.filter(y > y.mean()) }
+    cases.both("frame.renamed") { frame throws(FrameError) in try frame.renamed(["int": "number", "key": "name"]) } lazily: { $0.renamed(["int": "number", "key": "name"]) }
+    // Polars takes a slice past the end; here it is an error of the program.
+    let rows = cases.main.rowCount
+    let range = (rows < 2 ? rows : 2)..<(rows < 150 ? rows : 150)
+    cases.both("frame.sliced") { frame throws(FrameError) in frame.sliced(range) } lazily: { $0.sliced(range) }
+    cases.both("frame.head") { frame throws(FrameError) in frame.head(3) } lazily: { $0.head(3) }
+    cases.both("frame.tail") { frame throws(FrameError) in frame.tail(3) } lazily: { $0.tail(3) }
+}

@@ -1,0 +1,5 @@
+# What check.py compares with. Raise one with docs/conformance.md written anew.
+numpy==2.5.5
+pandas==3.1.2
+polars==2.2.0
+pyarrow==26.0.1

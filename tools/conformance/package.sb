@@ -1,0 +1,14 @@
+import Sable.Build
+
+// The program that tools/conformance/check.py runs: every operation of the
+// package on the frames that the script makes, its results written for the
+// script to compare with those of Polars and pandas (#28).
+
+let manifest = Package {
+    name: "conformance",
+    version: "0.1.0",
+    edition: 2027,
+    publish: false,
+    targets: [.executable("conformance", path: "src/main.sb")],
+    dependencies: [.path("dataframe", "../..")],
+}

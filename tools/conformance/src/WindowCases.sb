@@ -1,0 +1,41 @@
+module Conformance
+
+import DataFrame
+
+fn windowCases(_ cases: Cases) {
+    let (i, y, x, text) = (col("int"), col("y"), col("x"), col("text"))
+    let keys = [col("key")]
+    cases.select("over.aggregates", [i.sum().over(keys).renamed("sum"), y.mean().over(keys).renamed("mean"), y.max().over(keys).renamed("max"), text.first().over(keys).renamed("first"), Expr.rowCount.over(keys).renamed("rows")])
+    cases.select("over.share", [(y - y.mean()).over(keys)])
+    cases.select("over.several", [i.sum().over([col("key"), col("flag")])])
+    cases.select("over.ordered", [i.shifted().over(keys, orderedBy: [col("id").descending()]).renamed("before"), i.first().over(keys, orderedBy: [col("id").descending()]).renamed("first")])
+
+    let windows: (String, Expr)[>..] = [
+        ("sum", y.sum()), ("mean", y.mean()), ("min", y.min()), ("max", y.max()),
+        ("variance", y.variance()), ("standardDeviation", y.standardDeviation()), ("median", y.quantile(0.5)),
+    ]
+    for (name, aggregate) in windows {
+        cases.select("rolling.\(name)", [
+            aggregate.rolling(4).renamed("whole"),
+            aggregate.rolling(4, minimumCount: 2).renamed("some"),
+            aggregate.rolling(5, minimumCount: 2, isCentered: true).renamed("centred"),
+            aggregate.rolling(3, minimumCount: 2).over(keys).renamed("keyed"),
+        ])
+        cases.select("cumulative.\(name)", [aggregate.cumulative(minimumCount: 2).renamed("some"), aggregate.cumulative(minimumCount: 2).over(keys).renamed("keyed")])
+    }
+
+    cases.select("rolling.correlation", [y.correlation(with: col("id")).rolling(20, minimumCount: 3).renamed("correlation"), y.covariance(with: col("id")).rolling(20, minimumCount: 3).renamed("covariance")])
+    cases.select("cumulative.count", [y.count().cumulative().renamed("values"), Expr.rowCount.cumulative().renamed("rows"), i.sum().cumulative().renamed("sum")])
+    cases.select("window.shifted", [i.shifted().renamed("one"), i.shifted(by: -3).renamed("back"), text.shifted(by: 2).renamed("text"), i.shifted().over(keys).renamed("keyed")])
+    cases.select("window.difference", [i.difference().renamed("ints"), y.difference(by: 3).renamed("floats"), y.difference().over(keys).renamed("keyed"), col("at").difference().renamed("times")])
+    cases.select("window.relativeChange", [y.relativeChange().renamed("one"), y.relativeChange(by: 2).renamed("two")])
+    let methods: (String, RankMethod)[>..] = [("average", .Average), ("minimum", .Minimum), ("maximum", .Maximum), ("dense", .Dense), ("ordinal", .Ordinal)]
+    for (name, method) in methods {
+        cases.select("ranked.\(name)", [
+            i.ranked(method).renamed("ints"), i.ranked(method, isDescending: true).renamed("descending"),
+            y.ranked(method).renamed("floats"), text.ranked(method).renamed("text"), i.ranked(method).over(keys).renamed("keyed"),
+        ])
+    }
+
+    cases.select("ranked.nan", [x.ranked(.Minimum)])
+}

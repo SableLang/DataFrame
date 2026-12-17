@@ -1,0 +1,40 @@
+module Conformance
+
+import DataFrame
+
+fn groupCases(_ cases: Cases) {
+    let (i, x, y, f, flag) = (col("int"), col("x"), col("y"), col("f"), col("flag"))
+    let (text, money, at, took, day) = (col("text"), col("money"), col("at"), col("took"), col("day"))
+    let aggregates: (String, Expr[>..])[>..] = [
+        ("sum", [i.sum(), x.sum(), y.sum(), f.sum(), flag.sum(), money.sum(), took.sum(), col("tiny").sum(), col("uint").sum()]),
+        ("mean", [i.mean(), y.mean(), x.mean(), f.mean(), flag.mean(), took.mean(), at.mean()]),
+        ("decimalMean", [money.mean()]),
+        ("min", [i.min(), x.min(), y.min(), text.min(), flag.min(), money.min(), at.min(), took.min(), day.min()]),
+        ("max", [i.max(), x.max(), y.max(), text.max(), flag.max(), money.max(), at.max(), took.max(), day.max()]),
+        ("count", [i.count(), x.count(), text.count(), Expr.rowCount]),
+        ("uniqueCount", [i.uniqueCount(), x.uniqueCount(), text.uniqueCount(), flag.uniqueCount(), day.uniqueCount(), money.uniqueCount()]),
+        ("firstLast", [i.first().renamed("first"), i.last().renamed("last"), text.first().renamed("text"), x.last().renamed("x")]),
+        ("quantile", [y.quantile(0.5).renamed("median"), y.quantile(0.1).renamed("tenth"), i.quantile(0.75).renamed("ints"), y.quantile(0).renamed("least"), y.quantile(1).renamed("most")]),
+        ("variance", [y.variance().renamed("sample"), y.variance(.Population).renamed("population"), i.variance().renamed("ints"), f.variance().renamed("single")]),
+        ("standardDeviation", [y.standardDeviation().renamed("sample"), y.standardDeviation(.Population).renamed("population")]),
+        ("covariance", [y.covariance(with: i).renamed("sample"), y.covariance(with: i, .Population).renamed("population")]),
+        ("correlation", [y.correlation(with: i)]),
+        ("expression", [(i * 2 + 1).sum().renamed("inner"), (i.sum() + i.max()).renamed("outer"), when(i > 0, then: y, otherwise: 0).sum().renamed("when")]),
+        ("list", [i.list()]),
+    ]
+    for (name, expressions) in aggregates {
+        cases.group("group.\(name)", by: [col("key")], expressions)
+        cases.select("whole.\(name)", expressions)
+    }
+
+    let total = [y.sum(), Expr.rowCount]
+    cases.group("group.byInt", by: [col("small")], total)
+    cases.group("group.byFloat", by: [x], total)
+    cases.group("group.byBool", by: [flag], total)
+    cases.group("group.byCategorical", by: [col("cat")], total)
+    cases.group("group.byDate", by: [day], total)
+    cases.group("group.byDecimal", by: [money], total)
+    cases.group("group.bySeveral", by: [col("key"), flag, col("small")], total)
+    cases.group("group.byExpression", by: [(i % 5).renamed("rest")], total)
+    cases.group("group.byStruct", by: [col("pair")], total)
+}

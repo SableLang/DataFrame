@@ -1,0 +1,36 @@
+module Conformance
+
+import DataFrame
+
+fn reshapeCases(_ cases: Cases) {
+    let (main, wide) = (cases.main, cases.wide)
+    cases.one("reshape.pivoted") { () throws(FrameError) in
+        try main.grouped(by: [col("small")]).pivoted(by: col("key"), [col("y").sum()])
+    }
+
+    cases.one("reshape.pivotedSeveral") { () throws(FrameError) in
+        try main.grouped(by: [col("key"), col("flag")]).pivoted(by: col("cat"), [col("int").max().renamed("most"), col("int").first().renamed("first")])
+    }
+
+    cases.both("reshape.unpivoted", on: wide) { frame throws(FrameError) in
+        try frame.unpivoted([col("may"), col("june"), col("july")], keeping: [col("shop")], names: "month", values: "sales")
+    } lazily: { $0.unpivoted([col("may"), col("june"), col("july")], keeping: [col("shop")], names: "month", values: "sales") }
+
+    let these = try! main.select([col("id"), col("int"), col("y")])
+    let others = try! main.select([col("id"), col("int"), col("key")])
+    let narrow = try! main.select([col("id"), col("tiny").renamed("int"), col("f").renamed("y")])
+    cases.one("reshape.vertical") { () throws(FrameError) in try DataFrame.concatenated([these, these]) }
+    cases.one("reshape.vertical@lazy") { () throws(FrameError) in try LazyFrame.concatenated([these.lazy(), these.lazy()]).collect(inParts()) }
+    cases.one("reshape.diagonal") { () throws(FrameError) in try DataFrame.concatenated([these, others], kind: .Diagonal) }
+    cases.one("reshape.diagonal@lazy") { () throws(FrameError) in try LazyFrame.concatenated([these.lazy(), others.lazy()], kind: .Diagonal).collect(inParts()) }
+    cases.one("reshape.horizontal") { () throws(FrameError) in
+        try DataFrame.concatenated([these, try others.select([col("key")]).head(5)], kind: .Horizontal)
+    }
+
+    cases.one("reshape.widened") { () throws(FrameError) in try DataFrame.concatenated([these, narrow], widensTypes: true) }
+
+    let lists = try! main.select([col("id"), col("items")])
+    cases.both("reshape.exploded", on: lists) { frame throws(FrameError) in try frame.exploded(["items"]) } lazily: { $0.exploded(["items"]) }
+    let pairs = try! main.select([col("id"), col("pair")])
+    cases.both("reshape.unnested", on: pairs) { frame throws(FrameError) in try frame.unnested("pair") } lazily: { $0.unnested("pair") }
+}

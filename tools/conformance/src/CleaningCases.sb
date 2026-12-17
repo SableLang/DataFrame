@@ -1,0 +1,30 @@
+module Conformance
+
+import DataFrame
+
+fn cleaningCases(_ cases: Cases) {
+    let (i, y, text) = (col("int"), col("y"), col("text"))
+    let keys = [col("key")]
+    cases.select("clean.filled", [i.filled(with: 0).renamed("value"), i.filled(with: col("small")).renamed("column"), y.filled(with: y.mean()).renamed("mean"), text.filled(with: "?").renamed("text")])
+    cases.select("clean.filledForward", [i.filledForward().renamed("all"), i.filledForward(limit: 1).renamed("one"), text.filledForward().renamed("text"), i.filledForward().over(keys).renamed("keyed")])
+    cases.select("clean.filledBackward", [i.filledBackward().renamed("all"), i.filledBackward(limit: 1).renamed("one"), i.filledBackward().over(keys).renamed("keyed")])
+    cases.select("clean.interpolated", [i.interpolated().renamed("ints"), y.interpolated().renamed("floats")])
+    cases.select("clean.isDuplicated", [i.isDuplicated().renamed("first"), i.isDuplicated(keeping: .Last).renamed("last"), i.isDuplicated(keeping: .None).renamed("none"), col("x").isDuplicated(keeping: .None).renamed("floats")])
+    cases.both("clean.droppingNulls") { frame throws(FrameError) in try frame.droppingNulls() } lazily: { $0.droppingNulls() }
+    cases.both("clean.droppingNullsIn") { frame throws(FrameError) in try frame.droppingNulls(in: [i, y]) } lazily: { $0.droppingNulls(in: [i, y]) }
+    let kinds: (String, KeptDuplicate)[>..] = [("first", .First), ("last", .Last), ("none", .None)]
+    for (name, kept) in kinds {
+        cases.both("clean.unique.\(name)") { frame throws(FrameError) in
+            try frame.unique(by: [col("key"), col("small")], keeping: kept)
+        } lazily: { $0.unique(by: [col("key"), col("small")], keeping: kept) }
+    }
+
+    cases.both("clean.uniqueRows") { frame throws(FrameError) in
+        try frame.select([col("key"), col("flag")]).unique()
+    } lazily: { $0.select([col("key"), col("flag")]).unique() }
+
+    cases.both("clean.valueCounts") { frame throws(FrameError) in try frame.valueCounts(of: [col("key")]) } lazily: { $0.valueCounts(of: [col("key")]) }
+    cases.both("clean.valueCountsOfTwo") { frame throws(FrameError) in
+        try frame.valueCounts(of: [col("key"), col("flag")], named: "n")
+    } lazily: { $0.valueCounts(of: [col("key"), col("flag")], named: "n") }
+}

@@ -1,0 +1,66 @@
+module Conformance
+
+import DataFrame
+import Sable.IO
+
+/// The frames of a folder, and where the results of the cases on them go.
+///
+/// What can be run both at once and as a lazy query is run both ways: the query's
+/// result goes to `<case>@lazy`. It takes few rows at a time, so that what the
+/// threads make of their parts is put together even for a small frame.
+public final class Cases {
+    public let main: DataFrame
+    public let other: DataFrame
+    public let quotes: DataFrame
+    public let wide: DataFrame
+    let folder: String
+
+    public init(_ folder: String) throws(FrameError) {
+        self.folder = folder
+        self.main = try DataFrame.readArrow("\(folder)/main.arrow")
+        self.other = try DataFrame.readArrow("\(folder)/other.arrow")
+        self.quotes = try DataFrame.readArrow("\(folder)/quotes.arrow")
+        self.wide = try DataFrame.readArrow("\(folder)/wide.arrow")
+    }
+
+    /// A case of one result.
+    public fn one(_ name: String, _ make: () throws(FrameError) -> DataFrame) {
+        do {
+            try make().writeArrow(to: "\(folder)/out/\(name).arrow")
+        } catch {
+            try! File.write("\(folder)/out/\(name).error", error.description())
+        }
+    }
+
+    /// A step on a frame, and the same on a query.
+    public fn both(
+        _ name: String,
+        on frame: DataFrame? = none,
+        _ eager: (DataFrame) throws(FrameError) -> DataFrame,
+        lazily: (LazyFrame) -> LazyFrame
+    ) {
+        let start = frame ?? main
+        self.one(name) { () throws(FrameError) in try eager(start) }
+        self.one("\(name)@lazy") { () throws(FrameError) in try lazily(start.lazy()).collect(inParts()) }
+    }
+
+    /// Columns made of those of the main frame.
+    public fn select(_ name: String, _ expressions: Expr[:]) {
+        let all = expressions.toArray()
+        self.both(name) { frame throws(FrameError) in try frame.select(all) } lazily: { $0.select(all) }
+    }
+
+    /// Aggregates of the main frame's groups.
+    public fn group(_ name: String, by keys: Expr[:], _ expressions: Expr[:]) {
+        let (keys, all) = (keys.toArray(), expressions.toArray())
+        self.both(name) { frame throws(FrameError) in
+            try frame.grouped(by: keys).aggregated(all)
+        } lazily: { $0.grouped(by: keys).aggregated(all) }
+    }
+}
+
+fn inParts() -> QueryOptions {
+    var options = QueryOptions()
+    options.morselSize = 97
+    return options
+}

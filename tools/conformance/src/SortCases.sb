@@ -1,0 +1,29 @@
+module Conformance
+
+import DataFrame
+
+fn sortCases(_ cases: Cases) {
+    let keys: (String, SortKey[>..])[>..] = [
+        ("sort.ints", [col("int").ascending()]),
+        ("sort.descending", [col("int").descending()]),
+        ("sort.nullsLast", [col("int").ascending(nulls: .Last)]),
+        ("sort.descendingNullsLast", [col("int").descending(nulls: .Last)]),
+        ("sort.floats", [col("x").ascending()]),
+        ("sort.floatsDescending", [col("x").descending()]),
+        ("sort.text", [col("text").ascending()]),
+        ("sort.categorical", [col("cat").ascending()]),
+        ("sort.bools", [col("flag").descending()]),
+        ("sort.decimal", [col("money").ascending()]),
+        ("sort.times", [col("at").descending(nulls: .Last)]),
+        ("sort.several", [col("key").ascending(nulls: .Last), col("small").descending(), col("y").ascending()]),
+        ("sort.byExpression", [(col("int") * col("int")).ascending()]),
+    ]
+    for (name, key) in keys {
+        cases.both(name) { frame throws(FrameError) in try frame.sorted(by: key) } lazily: { $0.sorted(by: key) }
+    }
+
+    // What an optimizer may make less of than a sort of every row.
+    cases.both("sort.head") { frame throws(FrameError) in
+        try frame.sorted(by: [col("int").descending()]).head(7)
+    } lazily: { $0.sorted(by: [col("int").descending()]).head(7) }
+}

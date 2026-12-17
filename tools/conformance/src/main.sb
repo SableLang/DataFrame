@@ -1,0 +1,24 @@
+module Conformance
+
+import DataFrame
+import Sable.IO
+
+/// Works out every case on the frames of each folder named, and writes each
+/// case's result into the folder's `out`: `<case>.arrow`, or `<case>.error` with
+/// what was thrown.
+fn main() {
+    for folder in Environment.arguments() {
+        let cases = try! Cases(folder)
+        expressionCases(cases)
+        castCases(cases)
+        sortCases(cases)
+        groupCases(cases)
+        joinCases(cases)
+        reshapeCases(cases)
+        windowCases(cases)
+        timeCases(cases)
+        textCases(cases)
+        cleaningCases(cases)
+        statisticsCases(cases)
+    }
+}

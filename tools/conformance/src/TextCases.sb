@@ -1,0 +1,34 @@
+module Conformance
+
+import DataFrame
+import Sable.Globalization
+import Sable.Text
+
+fn textCases(_ cases: Cases) {
+    let text = col("text")
+    let word = try! Regex(#"[a-z]+\d+"#)
+    let parts = try! Regex(#"([a-zA-Z]+)(\d+)"#)
+    let named = try! Regex(#"(?<letters>[a-zA-Z]+)(?<digits>\d+)"#)
+    cases.select("text.contains", [text.contains("a").renamed("plain"), text.contains(".").renamed("dot"), text.contains(word).renamed("regex"), col("cat").contains("r").renamed("cat")])
+    cases.select("text.hasPrefix", [text.hasPrefix("a").renamed("one"), text.hasPrefix(" ").renamed("space")])
+    cases.select("text.hasSuffix", [text.hasSuffix("e").renamed("one"), text.hasSuffix("1").renamed("digit")])
+    cases.select("text.matchCount", [text.matchCount(of: "a").renamed("plain"), text.matchCount(of: try! Regex(#"\d"#)).renamed("regex")])
+    cases.select("text.firstMatch", [text.firstMatch(of: word).renamed("whole"), text.firstMatch(of: parts, group: 2).renamed("group")])
+    cases.select("text.matches", [text.matches(of: parts)])
+    cases.select("text.captures", [text.captures(of: named)])
+    cases.select("text.replacing", [
+        text.replacing("a", with: "<>").renamed("all"), text.replacing("a", with: "<>", maxCount: 1).renamed("first"),
+        text.replacing(parts, with: "$2${1}").renamed("regex"), text.replacing(".", with: "$1").renamed("plain"),
+    ])
+    cases.select("text.split", [text.split(by: " ")])
+    cases.select("text.trimmed", [text.trimmed().renamed("both"), text.trimmedStart().renamed("start"), text.trimmedEnd().renamed("end")])
+    cases.select("text.trimmedSet", [text.trimmed(CharSet("ae ")).renamed("both"), text.trimmedStart(CharSet("ae ")).renamed("start"), text.trimmedEnd(CharSet("ae1")).renamed("end")])
+    cases.select("text.trimmingPrefix", [text.trimmingPrefix("a").renamed("prefix"), text.trimmingSuffix("1").renamed("suffix")])
+    cases.select("text.uppercased", [text.uppercased()])
+    cases.select("text.lowercased", [text.lowercased()])
+    cases.select("text.titlecased", [text.titlecased()])
+    cases.select("text.caseFolded", [text.caseFolded()])
+    cases.select("text.normalized", [text.normalized(.NFC).renamed("nfc"), text.normalized(.NFD).renamed("nfd"), text.normalized(.NFKC).renamed("nfkc"), text.normalized(.NFKD).renamed("nfkd")])
+    cases.select("text.length", [text.length(in: .Bytes).renamed("bytes"), text.length(in: .Scalars).renamed("scalars")])
+    cases.select("text.concatenated", [(col("key") + "-" + text).renamed("joined")])
+}

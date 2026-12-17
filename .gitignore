@@ -5,3 +5,11 @@
 
 # What Python leaves beside a script.
 __pycache__/
+
+# The programs of the conformance and the benchmarks.
+/tools/conformance/target
+/tools/conformance/sable.lock
+/benchmarks/*/target
+/benchmarks/*/sable.lock
+/benchmarks/dotnet/bin
+/benchmarks/dotnet/obj

@@ -99,6 +99,29 @@ jobs:
       - name: doc examples
         run: sable test --doc $AFFECTED
 
+  # Every operation's results next to Polars's and pandas's, on random frames that
+  # are the same in every run, and the list of where they differ on purpose.
+  conformance:
+    name: conformance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Rikarin/Sable@v0.17.0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Polars and pandas
+        run: pip install -r tools/conformance/requirements.txt
+
+      - name: the same results
+        run: python tools/conformance/check.py
+
+      - name: docs/conformance.md is up to date
+        run: python tools/conformance/check.py --check-differences
+
   # Every test, on one platform: a share of the whole package means nothing
   # over the few tests a change reaches.
   coverage:

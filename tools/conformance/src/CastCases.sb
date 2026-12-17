@@ -1,0 +1,29 @@
+module Conformance
+
+import DataFrame
+
+fn castCases(_ cases: Cases) {
+    let (i, y, x) = (col("int"), col("y"), col("x"))
+    cases.select("cast.toInteger", [y.cast(to: .I64).renamed("floats"), col("flag").cast(to: .I32).renamed("flags"), i.cast(to: .I16).renamed("ints"), col("money").cast(to: .I64).renamed("money")])
+    cases.select("cast.toFloat", [i.cast(to: .F64).renamed("ints"), y.cast(to: .F32).renamed("floats"), col("flag").cast(to: .F64).renamed("flags"), col("money").cast(to: .F64).renamed("money")])
+    cases.select("cast.toBool", [i.cast(to: .Bool).renamed("ints"), y.cast(to: .Bool).renamed("floats")])
+    cases.select("cast.toDecimal", [i.cast(to: .Decimal(precision: 10, scale: 2)).renamed("ints"), col("money").cast(to: .Decimal(precision: 12, scale: 1)).renamed("money")])
+    cases.select("cast.toString", [i.cast(to: .String).renamed("ints"), col("day").cast(to: .String).renamed("days"), col("cat").cast(to: .String).renamed("cat"), col("money").cast(to: .String).renamed("money")])
+    cases.select("cast.floatToString", [y.cast(to: .String)])
+    cases.select("cast.boolToString", [col("flag").cast(to: .String)])
+    cases.select("cast.textToInteger", [col("digits").cast(to: .I64, orNull: true)])
+    cases.select("cast.textToFloat", [col("digits").cast(to: .F64, orNull: true)])
+    cases.select("cast.textToDate", [col("day").cast(to: .String).cast(to: .Date)])
+    cases.select("cast.orNull", [i.cast(to: .U8, orNull: true).renamed("ints"), x.cast(to: .I64, orNull: true).renamed("floats")])
+    cases.select("cast.failing", [(i * 1000).cast(to: .I8)])
+    cases.select("cast.times", [
+        col("at").cast(to: .Date).renamed("day"),
+        col("at").cast(to: .Datetime(.Millisecond, zone: none)).renamed("milliseconds"),
+        col("day").cast(to: .Datetime(.Microsecond, zone: none)).renamed("midnight"),
+        col("took").cast(to: .Duration(.Millisecond)).renamed("took"),
+        col("day").cast(to: .I32).renamed("days"),
+        col("at").cast(to: .I64).renamed("count"),
+    ])
+    cases.select("cast.toCategorical", [col("key").cast(to: .Categorical)])
+    cases.select("cast.list", [col("items").cast(to: .List(.F64))])
+}

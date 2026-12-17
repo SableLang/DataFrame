@@ -24,7 +24,9 @@ is what to hold to while changing things.
   closes. Label it `blocked: sable`.
 - **Polars and pandas are the reference for results** (#28), and Polars for
   time and memory (#29). Where the two disagree, or this package differs on
-  purpose, the choice is documented.
+  purpose, the choice is documented. Every operation has a case in
+  `tools/conformance`, whose notes `docs/conformance.md` is written from; the
+  tables of `benchmarks/README.md` are written by `benchmarks/run.py`.
 - **Buffers match Arrow's columnar format specification** (#3), so that they
   are written to Arrow IPC without conversion.
 - **Breaking changes are fine:** there are no users. No deprecation shims.

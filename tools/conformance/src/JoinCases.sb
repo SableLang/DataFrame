@@ -1,0 +1,40 @@
+module Conformance
+
+import DataFrame
+
+fn joinCases(_ cases: Cases) {
+    let left = try! cases.main.select([col("id"), col("small"), col("key"), col("x"), col("y"), col("day")])
+    let right = cases.other
+    let kinds: (String, JoinKind)[>..] = [("inner", .Inner), ("left", .Left), ("right", .Right), ("full", .Full), ("semi", .Semi), ("anti", .Anti)]
+    for (name, kind) in kinds {
+        cases.both("join.\(name)", on: left) { frame throws(FrameError) in
+            try frame.joined(with: right, on: [col("small")], kind: kind)
+        } lazily: { $0.joined(with: right.lazy(), on: [col("small")], kind: kind) }
+
+        cases.both("join.\(name)ByTwo", on: left) { frame throws(FrameError) in
+            try frame.joined(with: right, on: [col("small"), col("key")], rightOn: [col("small"), col("name")], kind: kind)
+        } lazily: { $0.joined(with: right.lazy(), on: [col("small"), col("key")], rightOn: [col("small"), col("name")], kind: kind) }
+    }
+
+    cases.both("join.matchesNulls", on: left) { frame throws(FrameError) in
+        try frame.joined(with: right, on: [col("key")], rightOn: [col("name")], kind: .Left, matchesNulls: true)
+    } lazily: { $0.joined(with: right.lazy(), on: [col("key")], rightOn: [col("name")], kind: .Left, matchesNulls: true) }
+
+    cases.both("join.byFloat", on: left) { frame throws(FrameError) in
+        try frame.joined(with: right, on: [col("x")], rightOn: [col("w")])
+    } lazily: { $0.joined(with: right.lazy(), on: [col("x")], rightOn: [col("w")]) }
+
+    cases.both("join.cross", on: left.head(40)) { frame throws(FrameError) in try frame.crossJoined(with: right) } lazily: { $0.crossJoined(with: right.lazy()) }
+
+    let quotes = cases.quotes
+    let directions: (String, AsOfDirection)[>..] = [("backward", .Backward), ("forward", .Forward), ("nearest", .Nearest)]
+    for (name, direction) in directions {
+        cases.both("asof.\(name)", on: left) { frame throws(FrameError) in
+            try frame.joinedAsOf(with: quotes, on: col("y"), rightOn: col("at"), direction: direction)
+        } lazily: { $0.joinedAsOf(with: quotes.lazy(), on: col("y"), rightOn: col("at"), direction: direction) }
+
+        cases.both("asof.\(name)ByKey", on: left) { frame throws(FrameError) in
+            try frame.joinedAsOf(with: quotes, on: col("y"), rightOn: col("at"), by: [col("key")], direction: direction, within: 0.25)
+        } lazily: { $0.joinedAsOf(with: quotes.lazy(), on: col("y"), rightOn: col("at"), by: [col("key")], direction: direction, within: 0.25) }
+    }
+}
