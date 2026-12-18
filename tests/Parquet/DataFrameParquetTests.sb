@@ -538,7 +538,7 @@ fn longTextsAreCutInWhatIsSaidOfThem() throws {
 @test
 fn whatParquetCannotHoldIsAnError() throws {
     // One of these is past what milliseconds reach, in row 4 or within it.
-    let seconds = try ColumnChunk(type: .Datetime(unit: .Second, zone: none), count: 5, validity: Bitmap(bytes: [0b11101], count: 5), buffers: [[1 as I64, 2, 3, 4, I64.max].bytes])
+    let seconds = try ColumnChunk(type: .Datetime(unit: .Second, zone: none), count: 5, validity: Bitmap(bytes: [0b11101], count: 5), buffers: [[1 as I64, 2, 3, 4, .max].bytes])
     var options = ParquetWriteOptions()
     options.rowGroupSize = 2
     let flat = error { () throws(FrameError) in _ = try DataFrame([Series("at", Column(seconds))]).toParquet(options) }

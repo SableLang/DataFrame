@@ -18,11 +18,10 @@ struct CsvLayout {
         // A copy for each thread: they would wait for each other to count who
         // holds what they share.
         let own = bytes.toArray()
-        let (text, mark) = marked(own, dialect)
         let nullTexts = nullTexts.map { $0 }
         let isFlexible = dialect.flexible
         var made = columns.map { CsvColumn($0.0, $0.1, invalidAsNull: invalidAsNull) }
-        var reader = CsvReader(bytes: text, dialect: plain)
+        var reader = CsvReader(bytes: own, dialect: plain)
         var rows = 0
         do {
             while rows < limit && (try reader.next()) {
@@ -31,13 +30,13 @@ struct CsvLayout {
                 }
 
                 for at in 0..<made.count {
-                    made[at].add(reader, nullTexts, mark: mark)
+                    made[at].add(reader, nullTexts)
                 }
 
                 rows += 1
             }
         } catch {
-            return .Failed(self.failure(bytes, error))
+            return .Failed(syntaxFailure(error))
         }
 
         return self.finished(&made, rows, bytes)
@@ -68,20 +67,6 @@ struct CsvLayout {
         return .Failed(.Value(column: column, row: failure.row, line: reader.position.line, reason: failure.reason))
     }
 
-    /// The error as the text has it: with marks put in, places in a line are not
-    /// those of the text.
-    private fn failure(_ bytes: U8[:], _ error: CsvError) -> CsvFailure {
-        var found = error
-        do {
-            var reader = CsvReader(bytes: bytes, dialect: plain)
-            while try reader.next() { }
-        } catch {
-            found = error
-        }
-
-        return syntaxFailure(found)
-    }
-
     // The header is read apart, and the numbers of fields are compared with the
     // columns, not with a piece's first record.
     private var plain: CsvDialect => withoutHeader(dialect)
@@ -99,57 +84,4 @@ fn withoutHeader(_ dialect: CsvDialect) -> CsvDialect {
     plain.hasHeader = false
     plain.flexible = true
     return plain
-}
-
-/// The text with a mark between the quotes of each quoted field that is empty,
-/// and the mark, which is nowhere else in it; none where there is no such field.
-///
-/// `CsvReader` does not say which fields were quoted (Rikarin/Sable#1107, to undo in
-/// #40), and an empty text is no null.
-private fn marked(_ bytes: U8[:], _ dialect: CsvDialect) -> (U8[:], String?) {
-    guard let quote = dialect.quote, hasPair(bytes, quote) else {
-        return (bytes, none)
-    }
-
-    var places: Int[>..] = []
-    var quotes = CsvQuotes(bytes, dialect)
-    while let field = quotes.next(before: bytes.count) {
-        if field.close == field.open + 1 {
-            places.append(field.close)
-        }
-    }
-
-    if places.isEmpty {
-        return (bytes, none)
-    }
-
-    var mark: U8[>..] = [0]
-    while bytes.firstRange(of: mark) != none {
-        mark.append(0)
-    }
-
-    var text: U8[>..] = []
-    text.reserveCapacity(bytes.count + places.count * mark.count)
-    var from = 0
-    for place in places {
-        text.append(contentsOf: bytes[from..<place])
-        text.append(contentsOf: mark)
-        from = place
-    }
-
-    text.append(contentsOf: bytes[from...])
-    return (text, "\0".repeated(mark.count))
-}
-
-/// Whether two quotes are next to each other anywhere.
-private fn hasPair(_ bytes: U8[:], _ quote: U8) -> Bool {
-    var at = 0
-    while let found = bytes[at...].firstIndex(of: quote) {
-        at += found + 1
-        if at < bytes.count && bytes[at] == quote {
-            return true
-        }
-    }
-
-    return false
 }

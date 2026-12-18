@@ -67,16 +67,20 @@ final class RowDescriber: Describer {
         self.say(.Boolean)
     }
 
-    fn describeInt(bits: Int) {
-        self.say(.Signed(bits: bits))
+    fn describeInt(bits: Int, format: String?) {
+        self.say(format == "nanoseconds" ? .Elapsed : .Signed(bits: bits))
     }
 
     fn describeUInt(bits: Int) {
         self.say(.Unsigned(bits: bits))
     }
 
-    fn describeFloat() {
-        self.say(.Number)
+    fn describeFloat(bits: Int) {
+        self.say(.Float(bits: bits))
+    }
+
+    fn describeNumber() {
+        self.say(.Exact)
     }
 
     fn describeString(format: String?) {

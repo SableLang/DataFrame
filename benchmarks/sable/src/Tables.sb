@@ -14,13 +14,13 @@ struct Tables {
     let supplier: LazyFrame
 
     init(_ folder: String) throws(FrameError) {
-        self.customer = try LazyFrame.scanParquet("\(folder)/customer.parquet")
-        self.lineitem = try LazyFrame.scanParquet("\(folder)/lineitem.parquet")
-        self.nation = try LazyFrame.scanParquet("\(folder)/nation.parquet")
-        self.orders = try LazyFrame.scanParquet("\(folder)/orders.parquet")
-        self.part = try LazyFrame.scanParquet("\(folder)/part.parquet")
-        self.partsupp = try LazyFrame.scanParquet("\(folder)/partsupp.parquet")
-        self.regions = try LazyFrame.scanParquet("\(folder)/region.parquet")
-        self.supplier = try LazyFrame.scanParquet("\(folder)/supplier.parquet")
+        self.customer = try .scanParquet("\(folder)/customer.parquet")
+        self.lineitem = try .scanParquet("\(folder)/lineitem.parquet")
+        self.nation = try .scanParquet("\(folder)/nation.parquet")
+        self.orders = try .scanParquet("\(folder)/orders.parquet")
+        self.part = try .scanParquet("\(folder)/part.parquet")
+        self.partsupp = try .scanParquet("\(folder)/partsupp.parquet")
+        self.regions = try .scanParquet("\(folder)/region.parquet")
+        self.supplier = try .scanParquet("\(folder)/supplier.parquet")
     }
 }

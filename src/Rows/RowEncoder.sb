@@ -148,7 +148,7 @@ final class RowEncoder: Encoder {
     fn encodeNumber(text: String) throws(SerializeError) {
         let type = try self.next()
         guard case .Decimal(_, _) = type else {
-            throw invalid("\(text) is an exact number, and \(type) would not keep it so: ask for a Decimal column, by 'types'")
+            throw unfit("an exact number", type)
         }
 
         try self.put(try? Decimal.parse(text))

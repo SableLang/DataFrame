@@ -110,7 +110,7 @@ fn trades() -> Trade[>..] {
     return [
         Trade {
             id: 1, price: Decimal(1999, scale: 2), side: .Sell, isOpen: true, raw: [1, 255], day: moment.date, at: moment.assumingUtc(),
-            local: moment, took: Duration.milliseconds(1500), ratio: 0.1, venue: Venue { place: "Praha", fee: 0.25 },
+            local: moment, took: .milliseconds(1500), ratio: 0.1, venue: Venue { place: "Praha", fee: 0.25 },
         },
         Trade {
             id: -2, price: Decimal(-5), side: none, isOpen: none, raw: none, day: none, at: none, local: none, took: none, ratio: none,
@@ -119,15 +119,15 @@ fn trades() -> Trade[>..] {
     ]
 }
 
-let price: DataType = DataType.Decimal(precision: 10, scale: 2)
+let price: DataType = .Decimal(precision: 10, scale: 2)
 
 @test
 fn rowsComeBackAsTheyWent() throws {
     let frame = try DataFrame(rows: trades(), types: ["px": price])
     expect(frame.schema == try Schema([
         Field("id", .I64), Field("px", price), Field("side", .Categorical), Field("isOpen", .Bool), Field("raw", .Binary), Field("day", .Date),
-        Field("at", .Datetime(unit: .Nanosecond, zone: "UTC")), Field("local", .String), Field("took", .I64), Field("ratio", .F64),
-        Field("place", .String), Field("fee", .F64),
+        Field("at", .Datetime(unit: .Nanosecond, zone: "UTC")), Field("local", .Datetime(unit: .Nanosecond, zone: none)),
+        Field("took", .Duration(unit: .Nanosecond)), Field("ratio", .F64), Field("place", .String), Field("fee", .F32),
     ]))
     for column in frame.columns {
         let isNullable = !["id", "px", "place"].contains(column.name)
@@ -157,8 +157,8 @@ fn typesAskedForAreUsed() throws {
 @test
 fn integersOfEveryWidth() throws {
     let ends = [
-        Integers { a: I8.min, b: I16.min, c: I32.min, d: I64.min, e: 0, f: 0, g: 0, h: 0 },
-        Integers { a: I8.max, b: I16.max, c: I32.max, d: I64.max, e: U8.max, f: U16.max, g: U32.max, h: U64.max },
+        Integers { a: .min, b: .min, c: .min, d: .min, e: 0, f: 0, g: 0, h: 0 },
+        Integers { a: .max, b: .max, c: .max, d: .max, e: .max, f: .max, g: .max, h: .max },
     ]
     let frame = try DataFrame(rows: ends)
     expect(frame.columns.map { $0.type } == [.I8, .I16, .I32, .I64, .U8, .U16, .U32, .U64])
@@ -170,12 +170,13 @@ fn noRowsMakeAnEmptyFrame() throws {
     let nobody: Trade[>..] = []
     let frame = try DataFrame(rows: nobody, types: ["px": price])
     expect(frame.rowCount == 0 && frame.schema == try Schema(of: Trade.self, types: ["px": price]))
+    expect(try Schema(of: Trade.self).type(of: "px") == .Decimal(precision: 38, scale: 18))
     expect(try frame.rows(as: Trade.self).isEmpty)
 }
 
 @test
 fn anyOptionalIntegersComeBack() {
-    forAll(Gen<Int>.number(in: 0...1_000_000)) { (seed: Int) in
+    forAll(Gen.number(in: 0...1_000_000)) { seed in
         var random = SeededRandomNumberGenerator(seed: U64(seed))
         var rows: One<Int?>[>..] = []
         for _ in 0..<Int.random(in: 0...20, using: &random) {
@@ -201,7 +202,7 @@ fn aFrameThatDoesNotMatchNamesTheColumn() throws {
     let frame = DataFrame(schema: try Schema([Field("x", .String)]))
     expectThrows(FrameError.WrongType(name: "x", type: .String, field: "an integer")) { _ = try frame.rows(as: One<Int?>.self) }
     expectThrows(FrameError.WrongType(name: "x", type: .String, field: "a Bool")) { _ = try frame.rows(as: One<Bool>.self) }
-    expectThrows(FrameError.WrongType(name: "x", type: .String, field: "a number with decimals")) { _ = try frame.rows(as: One<F64>.self) }
+    expectThrows(FrameError.WrongType(name: "x", type: .String, field: "a float")) { _ = try frame.rows(as: One<F64>.self) }
     expectThrows(FrameError.WrongType(name: "x", type: .String, field: "bytes")) { _ = try frame.rows(as: One<U8[>..]>.self) }
     let numbers = DataFrame(schema: try Schema([Field("x", .I64)]))
     expectThrows(FrameError.WrongType(name: "x", type: .I64, field: "text")) { _ = try numbers.rows(as: One<String>.self) }
@@ -228,17 +229,17 @@ fn aValueTheFieldDoesNotTakeNamesTheRow() throws {
     expectThrows(invalid(0, "there is no case 'Hold'")) { _ = try DataFrame([Series("x", ["Hold"])]).rows(as: One<Side>.self) }
     expectThrows(invalid(0, "'soon' is not an ISO 8601 date")) { _ = try DataFrame([Series("x", ["soon"])]).rows(as: One<Date>.self) }
 
-    let ends: I64[>..] = [I64.min]
+    let ends: I64[>..] = [.min]
     let far = try DataFrame([Series("x", Column(sharing: ends, type: .Datetime(unit: .Second, zone: "UTC")))])
     expectThrows(invalid(0, "a year that ISO 8601 does not write")) { _ = try far.rows(as: One<UtcDateTime>.self) }
     let long = try DataFrame([Series("x", Column(sharing: ends, type: .Duration(unit: .Second)))])
     expectThrows(invalid(0, "-9223372036854775808s is past what a Duration holds")) { _ = try long.rows(as: One<Duration>.self) }
 
-    // What the type alone does not tell apart (#35) is found by value.
+    // Floats and exact numbers are not taken for each other.
     let exact = try DataFrame([Series("x", [Decimal(1)])])
-    expectThrows(invalid(0, "expected a float, found Decimal(38, 18)")) { _ = try exact.rows(as: One<F64>.self) }
+    expectThrows(FrameError.WrongType(name: "x", type: .Decimal(precision: 38, scale: 18), field: "a float")) { _ = try exact.rows(as: One<F64>.self) }
     let nearly = try DataFrame([Series("x", [1.5])])
-    expectThrows(invalid(0, "expected an exact number, found F64")) { _ = try nearly.rows(as: One<Decimal>.self) }
+    expectThrows(FrameError.WrongType(name: "x", type: .F64, field: "an exact number")) { _ = try nearly.rows(as: One<Decimal>.self) }
 }
 
 @test
@@ -256,13 +257,10 @@ fn aValueTheColumnCannotHoldNamesTheRow() {
         _ = try DataFrame(rows: [One { x: Decimal(12345, scale: 3) }], types: ["x": price])
     }
 
-    expectThrows(invalid(0, "a float does not go into Decimal(10, 2)")) { _ = try DataFrame(rows: [One { x: 0.5 }], types: ["x": price]) }
-    // Rather than lose its digits.
-    expectThrows(invalid(0, "0.1 is an exact number, and F64 would not keep it so: ask for a Decimal column, by 'types'")) {
-        _ = try DataFrame(rows: [One { x: Decimal(1, scale: 1) }])
+    // A field that says nothing of itself reaches its column, as text.
+    expectThrows(invalid(0, "'a' is no Datetime(s)")) {
+        _ = try DataFrame(rows: [One { x: Secret { text: "a" } }], types: ["x": .Datetime(unit: .Second, zone: none)])
     }
-
-    expectThrows(invalid(0, "'a' is no Datetime(s)")) { _ = try DataFrame(rows: [One { x: "a" }], types: ["x": .Datetime(unit: .Second, zone: none)]) }
 }
 
 @test
@@ -270,6 +268,16 @@ fn typesThatDoNotSuitAreRefused() {
     expectThrows(FrameError.WrongType(name: "x", type: .String, field: "an integer")) { _ = try Schema(of: One<Int>.self, types: ["x": .String]) }
     expectThrows(FrameError.WrongType(name: "x", type: .Datetime(unit: .Second, zone: none), field: "a moment in UTC")) {
         _ = try Schema(of: One<UtcDateTime>.self, types: ["x": .Datetime(unit: .Second, zone: none)])
+    }
+
+    expectThrows(FrameError.WrongType(name: "x", type: price, field: "a float")) { _ = try Schema(of: One<F64>.self, types: ["x": price]) }
+    expectThrows(FrameError.WrongType(name: "x", type: .F64, field: "an exact number")) { _ = try Schema(of: One<Decimal>.self, types: ["x": .F64]) }
+    expectThrows(FrameError.WrongType(name: "x", type: .Datetime(unit: .Second, zone: none), field: "text")) {
+        _ = try Schema(of: One<String>.self, types: ["x": .Datetime(unit: .Second, zone: none)])
+    }
+
+    expectThrows(FrameError.WrongType(name: "x", type: .Datetime(unit: .Second, zone: "UTC"), field: "a local date and time")) {
+        _ = try Schema(of: One<LocalDateTime>.self, types: ["x": .Datetime(unit: .Second, zone: "UTC")])
     }
 
     expectThrows(FrameError.UnknownColumn(name: "y", known: ["x"])) { _ = try Schema(of: One<Int>.self, types: ["y": .I8]) }

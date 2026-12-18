@@ -33,6 +33,6 @@ fn decimalsAndTimesAreAsNarrowAsTheirValue() {
 
 @test
 fn aTimeNoColumnHoldsTraps() {
-    let far = LocalDateTime.of(year: 3000, month: 1, day: 1, hour: 0, minute: 0, second: 0)!.adding(Duration.nanoseconds(1))
+    let far = LocalDateTime.of(year: 3000, month: 1, day: 1, hour: 0, minute: 0, second: 0)!.adding(.nanoseconds(1))
     expectPanic { _ = lit(far) }
 }

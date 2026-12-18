@@ -161,10 +161,10 @@ fn buffersThatAreNotTheTypesAreRefused() {
     isRefused("2 buffers for") { try made(.I8, 1, [[1], [2]]) }
     isRefused("1 buffers for") { try made(.Binary, 0, [none8]) }
     isRefused("7 bytes for 2 values") { try made(.I32, 2, [[1, 2, 3, 4, 5, 6, 7]]) }
-    isRefused("bytes for") { try made(.I64, Int.max, [none8]) }
+    isRefused("bytes for") { try made(.I64, .max, [none8]) }
     isRefused("1 bytes for 9 bits") { try made(.Bool, 9, [[1]]) }
     isRefused("offsets of 0 values") { try made(.String, 0, [none8, none8]) }
-    isRefused("offsets of") { try made(.String, Int.max, [none8, none8]) }
+    isRefused("offsets of") { try made(.String, .max, [none8, none8]) }
 }
 
 @test

@@ -35,7 +35,7 @@ fn timeCases(_ cases: Cases) {
     cases.select("time.moved", [(at + Duration.minutes(90)).renamed("later"), (day + Duration.days(3)).renamed("days"), (day - day.min()).renamed("apart")])
     cases.select("time.compared", [(at > at.mean()).renamed("late"), (day == day.max()).renamed("last")])
 
-    let sums = [col("y").sum(), Expr.rowCount]
+    let sums = [col("y").sum(), .rowCount]
     let grids: (String, TimeStep, TimeStep?, TimeStep, WindowEdges)[>..] = [
         ("days", .days(1), none, .days(0), .Start), ("months", .months(1), none, .days(0), .Start), ("weeks", .weeks(1), none, .days(0), .Start),
         ("overlapping", .days(2), .days(5), .days(0), .Start), ("apart", .days(7), .days(2), .days(0), .Start),

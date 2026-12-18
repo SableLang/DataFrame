@@ -37,7 +37,7 @@ class DataFrameSqlTests {
                 [
                     .Bool(true), .Int(-7), .Float(0.5), .Decimal(Decimal(1999, scale: 2)), .Text("漢字"), .Bytes([0, 255]), .Uuid(id), .Date(day),
                     .Time(TimeOfDay.of(hour: 6, minute: 30)!), .DateTime(moment("2026-12-17T13:45:30.25")),
-                    .Timestamp(moment("2026-12-17T13:45:30").assumingUtc()), .Interval(Duration.hours(36)), .Null, .Int(1),
+                    .Timestamp(moment("2026-12-17T13:45:30").assumingUtc()), .Interval(.hours(36)), .Null, .Int(1),
                 ],
             ]).query()
         )
@@ -141,7 +141,7 @@ class DataFrameSqlTests {
         expect(try await met([.Decimal(Decimal(15, scale: 1)), .Decimal(Decimal(1234, scale: 3)), .Int(2)]) == (.Decimal(precision: 38, scale: 3), ["1.500", "1.234", "2.000"]))
         expect(try await met([.Int(2), .Decimal(Decimal(15, scale: 1))]) == (.Decimal(precision: 38, scale: 1), ["2.0", "1.5"]))
         // 29 digits before the point and 28 after it are past 38.
-        let wide = try await met([.Decimal(Decimal.max), .Decimal(Decimal(1, scale: 28))])
+        let wide = try await met([.Decimal(.max), .Decimal(Decimal(1, scale: 28))])
         expect(wide == (.String, ["79228162514264337593543950335", "0.0000000000000000000000000001"]))
         expect(try await met([.Date(day), .DateTime(day.at(TimeOfDay.of(hour: 10, minute: 0)!))]).0 == micro)
         expect(try await met([.DateTime(moment("2026-12-17T10:00:00")), .Date(day), .DateTime(moment("2026-12-17T10:00:00.000000001"))]).0 == nano)

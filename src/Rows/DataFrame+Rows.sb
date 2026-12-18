@@ -12,13 +12,13 @@ extension Schema {
     /// | Field | Column |
     /// |---|---|
     /// | `Bool`, the integers, `String` | the type of that name; `Int` is I64 |
-    /// | `F32`, `F64` | F64 |
+    /// | `F32`, `F64` | the type of that name |
     /// | an enum | Categorical, of its cases' names |
     /// | `Date` | Date |
     /// | `UtcDateTime` | Datetime(ns, UTC) |
-    /// | `LocalDateTime` | String; or a Datetime without a zone, asked for |
-    /// | `Duration` | I64, its nanoseconds; or a Duration, asked for |
-    /// | `Decimal` | a Decimal, which must be asked for |
+    /// | `LocalDateTime` | Datetime(ns), without a zone |
+    /// | `Duration` | Duration(ns) |
+    /// | `Decimal` | Decimal(38, 18) |
     /// | `U8[>..]` | Binary |
     ///
     /// An optional is as what it holds. 'types' asks for other types, by

@@ -159,8 +159,10 @@ fn whatIsNotFiniteIsInNoBin() throws {
     let made = try frame.histogram(of: col("a"), bins: 1)
     expect(floats(made, 0) == [1] && floats(made, 1) == [2] && ints(made, 2) == [2])
 
+    // Further apart than an F64 can be great.
     let wide = try DataFrame([Series("a", [-1.7e308, 0, 1.7e308])])
-    expect(error { _ = try wide.histogram(of: col("a")) } == "histogram(of: col(\"a\")): the numbers are too far apart: give it a range")
+    let halves = try wide.histogram(of: col("a"), bins: 2)
+    expect(floats(halves, 0) == [-1.7e308, 0] && floats(halves, 1) == [0, 1.7e308] && ints(halves, 2) == [1, 2])
     expect(ints(try wide.histogram(of: col("a"), bins: 1, range: -1.0...1.0), 2) == [1])
     expect(error { _ = try DataFrame([Series("a", ["x"])]).histogram(of: col("a")) } == "histogram(of: col(\"a\")): there is no such operation on String")
     expectPanic { _ = try! DataFrame([Series("a", [1])]).histogram(of: col("a"), bins: 0) }

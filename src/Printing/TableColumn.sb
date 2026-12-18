@@ -80,23 +80,23 @@ fn isNumber(_ type: DataType) -> Bool {
 /// The values at the rows as a table shows them.
 fn cellTexts(_ column: Column, _ rows: Int[:], _ textWidth: Int) -> String[>..] {
     return match column.type {
-        case .I8                           => texts(column, rows, I8.self) { "\($0)" }
-        case .I16                          => texts(column, rows, I16.self) { "\($0)" }
-        case .I32                          => texts(column, rows, I32.self) { "\($0)" }
-        case .I64                          => texts(column, rows, I64.self) { "\($0)" }
-        case .U8                           => texts(column, rows, U8.self) { "\($0)" }
-        case .U16                          => texts(column, rows, U16.self) { "\($0)" }
-        case .U32                          => texts(column, rows, U32.self) { "\($0)" }
-        case .U64                          => texts(column, rows, U64.self) { "\($0)" }
-        case .F32                          => floatTexts(column, rows, F32.self)
-        case .F64                          => floatTexts(column, rows, F64.self)
-        case .Bool                         => texts(column, rows, Bool.self) { "\($0)" }
-        case .String | .Categorical        => texts(column, rows, String.self) { terminalText($0, width: textWidth) }
-        case .Binary                       => texts(column, rows, U8[:].self) { binaryText($0, textWidth) }
-        case .Decimal(_, let scale)        => decimalTexts(column, rows, scale)
-        case .Date                         => texts(column, rows, Date.self) { $0.toString() }
-        case .Datetime(let unit, let zone) => momentTexts(column, rows, unit, zone)
-        case .Duration(let unit)           => durationTexts(column, rows, unit)
+        case .I8                    => texts(column, rows, I8.self) { "\($0)" }
+        case .I16                   => texts(column, rows, I16.self) { "\($0)" }
+        case .I32                   => texts(column, rows, I32.self) { "\($0)" }
+        case .I64                   => texts(column, rows, I64.self) { "\($0)" }
+        case .U8                    => texts(column, rows, U8.self) { "\($0)" }
+        case .U16                   => texts(column, rows, U16.self) { "\($0)" }
+        case .U32                   => texts(column, rows, U32.self) { "\($0)" }
+        case .U64                   => texts(column, rows, U64.self) { "\($0)" }
+        case .F32                   => floatTexts(column, rows, F32.self)
+        case .F64                   => floatTexts(column, rows, F64.self)
+        case .Bool                  => texts(column, rows, Bool.self) { "\($0)" }
+        case .String | .Categorical => texts(column, rows, String.self) { terminalText($0, width: textWidth) }
+        case .Binary                => texts(column, rows, U8[:].self) { binaryText($0, textWidth) }
+        case .Decimal(_, let scale) => decimalTexts(column, rows, scale)
+        case .Date                  => texts(column, rows, Date.self) { $0.toString() }
+        case .Datetime(_, let zone) => momentTexts(column, rows, zone)
+        case .Duration(let unit)    => durationTexts(column, rows, unit)
         // One more value than there is room for, so that the rest is cut.
         case .List(_) | .Struct(_) => rows.map {
             let text = nestedTexts(column.sliced($0..<$0 + 1).whole, limit: textWidth + 1)[0]
@@ -185,10 +185,8 @@ fn binaryText(_ bytes: U8[:], _ textWidth: Int) -> String {
 
 /// Dates and times, with as many digits of the second's fraction, in threes, as
 /// the one that needs most. One with a zone is that zone's time and its offset,
-/// or UTC's where Sable does not know the zone. One billions of years from now
-/// is its count of the unit: Sable.Time overflows for the furthest of them
-/// (Rikarin/Sable#1080, to undo in #33).
-fn momentTexts(_ column: Column, _ rows: Int[:], _ unit: TimeUnit, _ zone: String?) -> String[>..] {
+/// or UTC's where Sable does not know the zone.
+fn momentTexts(_ column: Column, _ rows: Int[:], _ zone: String?) -> String[>..] {
     let known = zone == none ? none : try? TimeZone.find(zone!)
     var moments: UtcDateTime?[>..] = []
     var digits = 0
@@ -207,14 +205,9 @@ fn momentTexts(_ column: Column, _ rows: Int[:], _ unit: TimeUnit, _ zone: Strin
     }
 
     var made: String[>..] = []
-    for (at, moment) in moments.enumerated() {
+    for moment in moments {
         guard let moment else {
             made.append("null")
-            continue
-        }
-
-        if moment.secondsSinceEpoch.magnitude >= 1 << 60 {
-            made.append("\(column.number(at: rows[at], as: I64.self))\(unit.symbol)")
             continue
         }
 

@@ -8,12 +8,17 @@ union FieldKind {
     Signed(bits: Int)
     Unsigned(bits: Int)
 
-    /// A float; or a Decimal, which says it is one (Rikarin/Sable#1081, to undo in
-    /// #35).
-    Number
+    /// An F32 or an F64.
+    Float(bits: Int)
 
-    /// Text: a date's, a moment's or a UUID's where the format says so. A
-    /// LocalDateTime does not say it is one (as above).
+    /// A Decimal.
+    Exact
+
+    /// A Duration, which is written as its nanoseconds.
+    Elapsed
+
+    /// Text: a date's, a moment's, a local date and time's or a UUID's where the
+    /// format says so.
     Text(format: String?)
     Bytes
 
@@ -34,9 +39,15 @@ union FieldKind {
                 case .Boolean            => .Bool
                 case .Signed(let bits)   => bits == 8 ? .I8 : bits == 16 ? .I16 : bits == 32 ? .I32 : .I64
                 case .Unsigned(let bits) => bits == 8 ? .U8 : bits == 16 ? .U16 : bits == 32 ? .U32 : .U64
-                case .Number             => .F64
-                case .Text(let format) =>
-                    format == "date" ? .Date : format == "date-time" ? .Datetime(unit: .Nanosecond, zone: "UTC") : .String
+                case .Float(let bits)    => bits == 32 ? .F32 : .F64
+                case .Exact              => .Decimal(precision: 38, scale: 18)
+                case .Elapsed            => .Duration(unit: .Nanosecond)
+                case .Text(let format) => match format {
+                    case .Some("date")            => .Date
+                    case .Some("date-time")       => .Datetime(unit: .Nanosecond, zone: "UTC")
+                    case .Some("local-date-time") => .Datetime(unit: .Nanosecond, zone: none)
+                    default                       => .String
+                }
                 case .Bytes => .Binary
                 case .Case  => .Categorical
                 default     => none
@@ -50,18 +61,19 @@ union FieldKind {
         let isText = type == .String || type == .Categorical
         return match self {
             case .Boolean => type == .Bool
-            case .Signed(_) | .Unsigned(_) => match type {
+            case .Signed(_) | .Unsigned(_) | .Elapsed => match type {
                 case .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 | .U64 | .Duration(_) => true
                 default                                                                 => false
             }
-            case .Number => match type {
-                case .F32 | .F64 | .Decimal(_, _) => true
-                default                           => false
+            case .Float(_) => type == .F32 || type == .F64
+            case .Exact => match type {
+                case .Decimal(_, _) => true
+                default             => false
             }
             case .Text(let format) => match type {
                 case .String | .Categorical => true
                 case .Date                  => format == "date"
-                case .Datetime(_, let zone) => zone == none ? format == none : format == "date-time"
+                case .Datetime(_, let zone) => format == (zone == none ? "local-date-time" : "date-time")
                 default                     => false
             }
             case .Bytes          => type == .Binary
@@ -77,12 +89,19 @@ union FieldKind {
             return match self {
                 case .Boolean                  => "a Bool"
                 case .Signed(_) | .Unsigned(_) => "an integer"
-                case .Number                   => "a number with decimals"
-                case .Text(let format)         => format == "date" ? "a date" : format == "date-time" ? "a moment in UTC" : "text"
-                case .Bytes                    => "bytes"
-                case .Case                     => "an enum's case"
-                case .Anything                 => "a value that does not say what it is: ask for a type, by 'types'"
-                case .Unsupported(let reason)  => reason
+                case .Float(_)                 => "a float"
+                case .Exact                    => "an exact number"
+                case .Elapsed                  => "a Duration"
+                case .Text(let format) => match format {
+                    case .Some("date")            => "a date"
+                    case .Some("date-time")       => "a moment in UTC"
+                    case .Some("local-date-time") => "a local date and time"
+                    default                       => "text"
+                }
+                case .Bytes                   => "bytes"
+                case .Case                    => "an enum's case"
+                case .Anything                => "a value that does not say what it is: ask for a type, by 'types'"
+                case .Unsupported(let reason) => reason
             }
         }
     }

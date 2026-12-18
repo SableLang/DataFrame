@@ -77,9 +77,10 @@ extension DataFrame {
     /// `nullText`.
     ///
     /// Read with the frame's schema (`CsvOptions.schema`), it is the frame again.
-    /// An empty text is quoted, so that it is no null, but for a dialect that
-    /// quotes always or never, and in a frame of one column, where a null is
-    /// quoted too, as a blank line is no record: give such ones a `nullText`.
+    /// An empty text is quoted, so that it is no null, and a null with no
+    /// `nullText` is not, where the dialect quotes always too. A dialect that
+    /// quotes never, and a frame of one column, where a null is quoted as a
+    /// blank line is no record, need a `nullText` to tell them apart.
     ///
     /// Throws `FrameError.UnsupportedOperation` for a column of Lists or Structs,
     /// and `.InvalidValue` for Binary that is no text.

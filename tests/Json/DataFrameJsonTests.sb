@@ -245,8 +245,8 @@ fn everything() throws -> DataFrame {
     }
 
     let frame = try numbers.select(columns)
-    let floats: F64?[>..] = [0.1, -0.0, F64.nan, none, -F64.infinity]
-    let singles: F32?[>..] = [0.1, F32.infinity, 3.4e38, none, 1e-30]
+    let floats: F64?[>..] = [0.1, -0.0, .nan, none, -F64.infinity]
+    let singles: F32?[>..] = [0.1, .infinity, 3.4e38, none, 1e-30]
     let words: String?[>..] = ["", none, "a,\"b\"\r\n\\c", "\u{1}\u{7F}", "#日本"]
     var bytes = ColumnBuilder(.Binary)
     for part in [[0xFF, 0], [], [1], [2, 3, 4], [5]] as U8[>..][>..] {
@@ -259,7 +259,7 @@ fn everything() throws -> DataFrame {
     ])
     let all = try DataFrame.concatenated([frame, others], kind: .Horizontal)
     let nested = try DataFrame.parseJson(#"[{"l":[1,null],"s":{"x":[{"y":"a"},null],"z":1}},{"l":[],"s":null},{"l":null,"s":{"x":null,"z":null}},{},{"l":[3],"s":{"x":[]}}]"#)
-    return try DataFrame.concatenated([all, nested], kind: .Horizontal)
+    return try .concatenated([all, nested], kind: .Horizontal)
 }
 
 @test
@@ -312,7 +312,7 @@ fn whatHasNoTextIsNotWritten() throws {
 
 @test
 fn threadsAndPiecesChangeNothing() {
-    forAll(Gen<Int>.number(in: 0...1_000_000)) { (seed: Int) in
+    forAll(Gen.number(in: 0...1_000_000)) { seed in
         var random = SeededRandomNumberGenerator(seed: U64(seed))
         fn value(_ depth: Int) -> String {
             let parts: String[>..] = ["1", "-7", "2.5", "\"x\\n\\\"\"", "\"日\"", "null", "true", "18446744073709551615", "\"2024-01-02\"", " [ ] ", "{}"]
@@ -332,8 +332,8 @@ fn threadsAndPiecesChangeNothing() {
         }
 
         // Some of them no rows, for the errors to be compared.
-        if Int.random(in: 0..<4, using: &random) == 0 {
-            lines.insert(["{\"a\":1", "[]", "{\"a\":1,\"a\":2}", "{} {}", "{\"b\":\"x}"][Int.random(in: 0..<5, using: &random)], at: Int.random(in: 0...lines.count, using: &random))
+        if .random(in: 0..<4, using: &random) == 0 {
+            lines.insert(["{\"a\":1", "[]", "{\"a\":1,\"a\":2}", "{} {}", "{\"b\":\"x}"][Int.random(in: 0..<5, using: &random)], at: .random(in: 0...lines.count, using: &random))
         }
 
         let text = lines.joined(separator: "\n\n")

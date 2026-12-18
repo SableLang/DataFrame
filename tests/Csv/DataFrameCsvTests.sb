@@ -233,13 +233,13 @@ fn everything() throws -> DataFrame {
     }
 
     let frame = try numbers.select(columns)
-    let floats: F64?[>..] = [0.1, -0.0, F64.nan, none, 1e300]
+    let floats: F64?[>..] = [0.1, -0.0, .nan, none, 1e300]
     let words: String?[>..] = ["", none, "a,\"b\"\r\nc", " x ", "#日本"]
     let others = try DataFrame([
         Series("floats", floats), Series("words", words), Series("kinds", words, type: .Categorical),
     ])
     let all = try others.withColumns([col("words").cast(to: .Binary).renamed("bytes")])
-    return try DataFrame.concatenated([frame, all], kind: .Horizontal)
+    return try .concatenated([frame, all], kind: .Horizontal)
 }
 
 @test
@@ -268,6 +268,12 @@ fn framesRoundTrip() throws {
     })
 
     expect(written(back) == written(frame))
+
+    // Quoting always, a null with no text of its own is still an empty field.
+    let pair = try DataFrame([Series("a", ["", none] as String?[>..]), Series("b", [1, 2])])
+    expect(try pair.toCsv(dialect: always) == "\"a\",\"b\"\r\n\"\",\"1\"\r\n,\"2\"\r\n")
+    expect(texts(try DataFrame.parseCsv(pair.toCsv(dialect: always), options { $0.schema = pair.schema }), 0) == ["", none])
+
     let one = try frame.select([col("words")])
     expect(texts(try DataFrame.parseCsv(one.toCsv(nullText: "NULL"), options { $0.nullTexts = ["NULL"] }), 0) == texts(one, 0))
     expect(texts(try DataFrame.parseCsv(one.toCsv()), 0)[1] == "")
@@ -290,18 +296,18 @@ fn whatHasNoTextIsNotWritten() throws {
 
 @test
 fn threadsAndPiecesChangeNothing() {
-    forAll(Gen<Int>.number(in: 0...1_000_000)) { (seed: Int) in
+    forAll(Gen.number(in: 0...1_000_000)) { seed in
         var random = SeededRandomNumberGenerator(seed: U64(seed))
         let parts: String[>..] = ["x", "\"", ",", "\n", "\r\n", "\r", "#", " ", "", "日", "\\", "\"\""]
         var (numbers, words): (Int?[>..], String?[>..]) = ([], [])
         for _ in 0..<Int.random(in: 0...40, using: &random) {
-            numbers.append(Bool.random(using: &random) ? none : Int.random(in: -5...500, using: &random))
+            numbers.append(Bool.random(using: &random) ? none : .random(in: -5...500, using: &random))
             var word = ""
             for _ in 0..<Int.random(in: 0...4, using: &random) {
                 word += parts[Int.random(in: 0..<parts.count, using: &random)]
             }
 
-            words.append(Int.random(in: 0..<5, using: &random) == 0 ? none : word)
+            words.append(.random(in: 0..<5, using: &random) == 0 ? none : word)
         }
 
         let frame = try! DataFrame([Series("w", words), Series("n", numbers), Series("v", words)])
@@ -336,7 +342,7 @@ fn threadsAndPiecesChangeNothing() {
 @test
 fn anyBytesReadTheSameInPieces() {
     // No CSV that anything wrote: an error is the same too.
-    forAll(Gen<Int>.number(in: 0...1_000_000)) { (seed: Int) in
+    forAll(Gen.number(in: 0...1_000_000)) { seed in
         var random = SeededRandomNumberGenerator(seed: U64(seed))
         let parts: String[>..] = ["x", "\"", ",", "\n", "\n", "\r", "#", " ", "1", "\"\"", "\\"]
         for _ in 0..<5 {

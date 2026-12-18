@@ -10,7 +10,7 @@ fn texted(_ operation: TextOperation, _ chunk: ColumnChunk, _ type: DataType) th
         return try textedCategories(operation, chunk, type)
     }
 
-    return try operation.pattern.with { (pattern) throws(RowFailure) in try texted(operation.maker.make(pattern), pattern as? Regex, chunk, type) }
+    return try operation.pattern.with { (pattern) throws(RowFailure) in try texted(operation.make(pattern), pattern as? Regex, chunk, type) }
 }
 
 /// With the function, and the regex it searches with, if any.

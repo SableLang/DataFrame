@@ -46,7 +46,7 @@ fn left() -> DataFrame {
         Series("x", [0.5, F64.nan, none, 2.5, -1.0, 0.1]),
         Series("s", ["x y", "", "z", none, "x", "y x"]),
     ])
-    return try! DataFrame.concatenated([whole.sliced(0..<3), whole.sliced(3..<6)])
+    return try! .concatenated([whole.sliced(0..<3), whole.sliced(3..<6)])
 }
 
 fn right() -> DataFrame {

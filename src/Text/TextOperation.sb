@@ -13,12 +13,12 @@ struct TextOperation {
     /// What it searches for, if anything, and what it does, made for one thread
     /// of that.
     let pattern: SearchedPattern
-    let maker: TextFunctionMaker
+    let make: @Sendable ((any Pattern)?) -> TextFunction
 
     init(_ text: String, searching pattern: (any Pattern)?, _ function: @escaping @Sendable ((any Pattern)?) -> TextFunction) {
         self.text = text
         self.pattern = SearchedPattern(pattern)
-        maker = TextFunctionMaker(function)
+        make = function
         type = function(pattern).type
     }
 

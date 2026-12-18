@@ -82,7 +82,7 @@ fn everyOrderedTypeIsAKey() throws {
 @test
 fn timesAreKeys() throws {
     let noon = UtcDateTime.unixEpoch
-    fn after(_ seconds: Int) -> UtcDateTime => noon.adding(Duration.seconds(seconds))
+    fn after(_ seconds: Int) -> UtcDateTime => noon.adding(.seconds(seconds))
     let quotes = try Column([after(0), after(10)], type: .Datetime(unit: .Second, zone: "Europe/Prague"))
     let trades = try Column([after(9), after(10), after(30)])
     expect(try found(trades, quotes) == [0, 1, 1] && found(trades, quotes, .Nearest) == [1, 1, 1])
@@ -97,7 +97,7 @@ fn timesAreKeys() throws {
 fn aNaNIsNearNothing() throws {
     expect(try found(Column([F64.nan, 2]), Column([1, F64.nan])) == [none, 0])
     expect(try found(Column([F64.nan, 2]), Column([1, F64.nan]), .Forward) == [none, none])
-    let (a, b): (F32[>..], F32[>..]) = ([F32.nan, 2], [F32.nan, 3])
+    let (a, b): (F32[>..], F32[>..]) = ([.nan, 2], [.nan, 3])
     expect(try found(Column(a), Column(b), .Nearest) == [none, 1])
 }
 

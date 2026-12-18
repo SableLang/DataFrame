@@ -54,22 +54,18 @@ private fn written(_ frame: DataFrame, _ rows: Range<Int>, _ dialect: CsvDialect
 
     var writer = CsvWriter(dialect: dialect)
     var made = MemoryStream()
-    let quote = texts.count > 1 && dialect.quoting == .Necessary ? dialect.quote : none
+    // An empty text in quotes, and a null with no text of its own without them.
+    let empty: CsvQuoting = dialect.quoting == .Never ? .Never : .Always
+    let null = nullText.isEmpty && dialect.quoting == .Always ? .Necessary : dialect.quoting
     for row in 0..<rows.count {
         for text in texts {
             if text.isNull(at: row) {
-                writer.writeField(nullText)
+                writer.writeField(nullText, quoting: null)
                 continue
             }
 
             let value = String.load(from: text, at: row)
-            writer.writeField(value)
-            if let quote, value.isEmpty {
-                // `CsvWriter` quotes none that is empty (Rikarin/Sable#1107, to undo
-                // in #40).
-                try! writer.flush(to: &made)
-                try! made.write([quote, quote])
-            }
+            writer.writeField(value, quoting: value.isEmpty ? empty : dialect.quoting)
         }
 
         writer.endRecord()

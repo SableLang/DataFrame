@@ -93,7 +93,8 @@ assert(try! frame.rows(as: Trade.self)[0].price == trades[0].price)
 ```
 
 A field makes a column, an optional one with nulls; `types` asks for another
-type than the field's own, which a `Decimal` needs (#35). A frame that does not
+type than the field's own, here a `Decimal` of less precision than the 38
+digits a `Decimal` field makes by itself. A frame that does not
 match the type gives an error that names the column, before any row is read.
 Frames themselves have no row type: #7 says why, and #34 is to check single
 columns at compile time.

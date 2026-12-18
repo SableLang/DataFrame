@@ -19,7 +19,7 @@ fn frame() -> DataFrame {
         Series("n", [1, 2, 2, 1, 2, none]),
         Series("row", [0, 1, 2, 3, 4, 5]),
     ])
-    return try! DataFrame.concatenated([whole.sliced(0..<3), whole.sliced(3..<6)])
+    return try! .concatenated([whole.sliced(0..<3), whole.sliced(3..<6)])
 }
 
 fn rows(_ frame: DataFrame) -> Int[>..] => frame.columns[2].toArray(of: Int.self).map { $0! }

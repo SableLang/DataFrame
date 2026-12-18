@@ -25,7 +25,7 @@ fn frame() -> DataFrame {
         Series("size", ["L", "a", none], type: .Categorical),
         Series("flag", [true, false, none]),
         Series("date", [first.date, Date.of(year: 2024, month: 2, day: 29)!, none]),
-        Series("time", [first, first.adding(Duration.milliseconds(1500)), none], type: .Datetime(unit: .Millisecond, zone: none)),
+        Series("time", [first, first.adding(.milliseconds(1500)), none], type: .Datetime(unit: .Millisecond, zone: none)),
         Series("there", [first.assumingUtc(), first.assumingUtc(), none], type: .Datetime(unit: .Second, zone: "Europe/Prague")),
         Series("span", [Duration.seconds(90), Duration.seconds(-7), none], type: .Duration(unit: .Second)),
         Series("all", [1, 2, 3]),

@@ -229,7 +229,7 @@ fn whatNeedsNoColumnIsWorkedOutOnce() {
     runs(sales().filter(lit(1) > 2 | (col("price") > 1)), "scan 4 rows, where col(\"price\") > 1")
     runs(sales().filter(lit(2) > 1 | (col("price") > 1)), "scan 4 rows")
     runs(sales().filter(!(!(col("price") > 1))), "scan 4 rows, where col(\"price\") > 1")
-    runs(sales().filter(Expr.null), "scan 0 rows")
+    runs(sales().filter(.null), "scan 0 rows")
     // Its name and type stay.
     runs(
         sales().select([(lit(1) + 2).renamed("three"), lit(true) & Expr.null, col("price")]),
@@ -279,7 +279,7 @@ fn whatDiffersInAnythingIsNotTheSame() throws {
         price.shifted().over([col("shop")], orderedBy: [share.descending()]),
         structOf([price, share]).field("price"), structOf([share, price]).field("share"), note.split(by: " ").element(at: 0), note.split(by: "a").element(at: 0),
         note.split(by: "a").elementCount(), structOf([price.renamed("a")]).field("a"), time.part(.Year), time.part(.Second), time.truncated(to: .minutes(1)),
-        price.filled(with: 1), Expr.rowCount, Expr.rowCount + 1,
+        price.filled(with: 1), .rowCount, Expr.rowCount + 1,
     ]
     // Each is there twice, so that all are asked about.
     var columns: Expr[>..] = []
@@ -431,12 +431,12 @@ fn uniqueKeysAreKnownThroughOtherSteps() {
 struct QueryMaker {
     var random: SeededRandomNumberGenerator
 
-    mutating fn pick(_ count: Int) -> Int => Int.random(in: 0..<count, using: &random)
+    mutating fn pick(_ count: Int) -> Int => .random(in: 0..<count, using: &random)
 
     mutating fn frame() -> LazyFrame {
         let count = self.pick(10) == 0 ? 0 : 4 + self.pick(9)
         var (keys, numbers, floats): (String?[>..], Int?[>..], F64?[>..]) = ([], [], [])
-        let values: F64?[>..] = [0.0, -0.0, 1.5, F64.nan, none, -2.0]
+        let values: F64?[>..] = [0.0, -0.0, 1.5, .nan, none, -2.0]
         for _ in 0..<count {
             let (key, number) = (self.pick(4), self.pick(6))
             keys.append(key == 3 ? none : ["a", "b", "c"][key])
@@ -490,7 +490,7 @@ struct QueryMaker {
             case 9         => return query.unique(by: [any], keeping: [KeptDuplicate.First, .Last, .None][self.pick(3)])
             case 10        => return query.droppingNulls(in: [any])
             case 11        => return query.grouped(by: [any]).aggregated([self.number(schema).sum().renamed("sum"), (self.number(schema).max() + 1).renamed("max")])
-            case 12        => return LazyFrame.concatenated([query, query.filter(self.condition(schema))])
+            case 12        => return .concatenated([query, query.filter(self.condition(schema))])
             case 13        => return query.renamed([schema.names[0]: "z\(self.pick(100))"])
             case 14 | 15 => {
                 let other = depth > 1 ? self.frame() : self.query(depth + 1, steps: 2)
@@ -538,7 +538,7 @@ fn outcome(_ query: LazyFrame, optimized: Bool, _ options: QueryOptions = QueryO
 
 @test
 fn queriesMakeTheSameFrame() {
-    forAll(Gen<Int>.number(in: 0...1_000_000_000)) { (seed: Int) in
+    forAll(Gen.number(in: 0...1_000_000_000)) { seed in
         var maker = QueryMaker { random: SeededRandomNumberGenerator(seed: U64(seed)) }
         for _ in 0..<5 {
             let query = maker.query(0, steps: 6)

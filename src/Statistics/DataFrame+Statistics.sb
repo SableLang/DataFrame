@@ -87,9 +87,8 @@ extension DataFrame {
     /// Where all are the same the bins are about that one, and where there are
     /// none from 0 to 1, as in NumPy.
     ///
-    /// Throws as `select` does, `FrameError.UnsupportedOperation` for what is no
-    /// number, and `.EvaluationFailed` where the numbers are further apart than
-    /// an F64 can be great. Traps for fewer than one bin and for a range that is
+    /// Throws as `select` does, and `FrameError.UnsupportedOperation` for what
+    /// is no number. Traps for fewer than one bin and for a range whose ends are
     /// not finite.
     ///
     /// ```sable
@@ -101,19 +100,14 @@ extension DataFrame {
     /// ```
     public fn histogram(of expression: Expr, bins: Int = 10, range: ClosedRange<F64>? = none) throws(FrameError) -> DataFrame {
         precondition(bins >= 1, "a histogram of \(bins) bins")
-        precondition(range == none || (range!.upperBound - range!.lowerBound).isFinite, "a histogram's range is finite")
+        precondition(range == none || range!.lowerBound.isFinite && range!.upperBound.isFinite, "a histogram's range is finite")
         let bound = try ExprBinder(schema).bind(expression.node)
         if !isNumeric(bound.type) {
             throw .UnsupportedOperation(expression: "histogram(of: \(expression))", types: [bound.type])
         }
 
-        let values = numbersThere(try ExprEvaluator(self).rows(of: cast(bound, .F64)).whole).filter { $0.isFinite }
-        let covered = binned(range ?? spanned(values))
-        if !(covered.upperBound - covered.lowerBound).isFinite {
-            throw .EvaluationFailed(expression: "histogram(of: \(expression))", row: none, reason: "the numbers are too far apart: give it a range")
-        }
-
-        let made = Sable.Math.histogram(values, bins: bins, range: covered)
+        let values = numbersThere(try ExprEvaluator(self).rows(of: cast(bound, .F64)).whole)
+        let made = range == none ? Sable.Math.histogram(values, bins: bins) : Sable.Math.histogram(values, bins: bins, range: range!)
         return try DataFrame([
             Series("start", made.edges[0..<bins]),
             Series("end", made.edges[1...]),
@@ -208,34 +202,4 @@ fn numbersThere(_ chunk: ColumnChunk) -> F64[>..] {
     made.reserveCapacity(chunk.count)
     forEachValid(chunk) { made.append(values[$0]) }
     return made
-}
-
-/// From the least to the greatest of finite numbers; 0 to 1 without any.
-fn spanned(_ values: F64[:]) -> ClosedRange<F64> {
-    if values.isEmpty {
-        return 0.0...1.0
-    }
-
-    var (low, high) = (values[0], values[0])
-    for value in values {
-        low = value < low ? value : low
-        high = value > high ? value : high
-    }
-
-    return low...high
-}
-
-/// A range that bins have a width in: about one number, half of 1 to each side,
-/// or as much as tells it from its neighbours where that is more.
-///
-/// Sable's own `histogram` adds the half alone, which is nothing to a great
-/// number, and traps (Rikarin/Sable#1101, to undo in #39).
-fn binned(_ range: ClosedRange<F64>) -> ClosedRange<F64> {
-    if range.lowerBound != range.upperBound {
-        return range
-    }
-
-    let least = range.lowerBound.abs() * 1e-12
-    let side = least > 0.5 ? least : 0.5
-    return range.lowerBound - side...range.upperBound + side
 }

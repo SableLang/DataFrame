@@ -12,7 +12,7 @@ fn hours(_ hours: Int?[>..]) -> DataFrame {
     // Windows are counted from here.
     let midnight = LocalDateTime.of(year: 1970, month: 1, day: 1)!
     return try! DataFrame([
-        Series("at", hours.map { hour in hour == none ? none : midnight.adding(Duration.hours(hour!)) }),
+        Series("at", hours.map { hour in hour == none ? none : midnight.adding(.hours(hour!)) }),
         Series("v", (0..<hours.count).map { $0 }),
     ])
 }
@@ -133,7 +133,7 @@ fn daysOverAChangeOfTheClocks() throws {
             total += count
         }
 
-        let frame = try DataFrame([Series("at", (0..<total).map { start.adding(Duration.hours($0)) })]).select([at.withZone("Europe/Prague")])
+        let frame = try DataFrame([Series("at", (0..<total).map { start.adding(.hours($0)) })]).select([at.withZone("Europe/Prague")])
         let days = try frame.grouped(inWindowsOf: at, every: .days(1), endNamed: "end").aggregated([Expr.rowCount, (at.max() - at.min()).renamed("span")])
         expect(days.columns[2].toArray(of: Int.self) == counts.map { $0 as Int? }, first)
         expect(days.schema.fields[0].type == .Datetime(unit: .Nanosecond, zone: "Europe/Prague"))

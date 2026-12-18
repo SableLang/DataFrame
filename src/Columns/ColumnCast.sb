@@ -274,13 +274,7 @@ fn castToText(_ source: CastSource) throws(RowFailure) -> ColumnChunk {
             return true
         }
         case .Datetime(_, let zone) => try source.built { at, builder in
-            // Sable.Time overflows further out (Rikarin/Sable#1080, to undo in
-            // #33).
             let moment = moment(in: chunk, at: at)
-            if moment.secondsSinceEpoch.magnitude >= 1 << 60 {
-                return false
-            }
-
             builder.append(zone == none ? moment.local.toString() : moment.toString())
             return true
         }

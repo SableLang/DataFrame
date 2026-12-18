@@ -22,7 +22,7 @@ fn bitsPastTheEndAreZero() {
 
 @test
 fn anyMixOfAppendsIsTheBitsInOrder() {
-    forAll(Gen<Int>.number(in: 0...1_000_000)) { (seed: Int) in
+    forAll(Gen.number(in: 0...1_000_000)) { seed in
         var random = SeededRandomNumberGenerator(seed: U64(seed))
         var model: Bool[>..] = []
         var builder = BitmapBuilder()
@@ -39,7 +39,7 @@ fn anyMixOfAppendsIsTheBitsInOrder() {
                     model.append(repeating: bit, count: count)
                 }
                 default => {
-                    let bytes: U8[>..] = [U8.random(in: 0...255, using: &random), U8.random(in: 0...255, using: &random), 0xA5]
+                    let bytes: U8[>..] = [.random(in: 0...255, using: &random), .random(in: 0...255, using: &random), 0xA5]
                     let from = Int.random(in: 0...4, using: &random)
                     let added = Bitmap(bytes: bytes, count: 24).sliced(from..<(from + count))
                     builder.append(contentsOf: added)

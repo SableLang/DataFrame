@@ -131,7 +131,7 @@ fn timesAreAggregated() throws {
     let noon = LocalDateTime.of(year: 1969, month: 12, day: 30, hour: 12, minute: 0, second: 0)!
     expect(try one(days) { $0.mean() }.toArray(of: LocalDateTime.self) == [noon])
 
-    let moments = try Column([noon.assumingUtc(), none, noon.adding(Duration.seconds(1)).assumingUtc()], type: .Datetime(unit: .Second, zone: "Europe/Prague"))
+    let moments = try Column([noon.assumingUtc(), none, noon.adding(.seconds(1)).assumingUtc()], type: .Datetime(unit: .Second, zone: "Europe/Prague"))
     let mean = try one(moments) { $0.mean() }
     expect(mean.type == moments.type && mean.toArray(of: UtcDateTime.self) == [noon.assumingUtc()])
 

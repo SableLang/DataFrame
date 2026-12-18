@@ -138,12 +138,12 @@ class DataFrameXlsxTests {
         var made: (String, String)[>..] = []
         for entry in parts.entries {
             let isStyles = entry.name == "xl/styles.xml"
-            let code = code.replacing("\"", with: "&quot;")
+            let quoted = code.replacing("\"", with: "&quot;")
             made.append((
                 entry.name,
                 isStyles
-                ? "<styleSheet xmlns=\"\(space)\"><numFmts><numFmt numFmtId=\"170\" formatCode=\"\(code)\"/></numFmts><cellXfs><xf numFmtId=\"170\"/></cellXfs></styleSheet>"
-                : try String.fromUtf8(try parts.read(entry))
+                ? "<styleSheet xmlns=\"\(space)\"><numFmts><numFmt numFmtId=\"170\" formatCode=\"\(quoted)\"/></numFmts><cellXfs><xf numFmtId=\"170\"/></cellXfs></styleSheet>"
+                : try .fromUtf8(try parts.read(entry))
             ))
         }
 

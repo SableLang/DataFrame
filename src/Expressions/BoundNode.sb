@@ -4,49 +4,35 @@ import Sable.Time
 
 /// What a bound expression does. What the operands' types may be is
 /// `ExprBinder`'s to know.
-///
-/// The cases say '@indirect' only until Sable boxes them itself
-/// (Rikarin/Sable#1084, to undo in #37).
 union BoundNode {
     Column(index: Int)
     Value(Column)
     RowCount
 
-    @indirect
     Unary(UnaryOperation, BoundExpr)
 
-    @indirect
     Binary(BinaryOperation, BoundExpr, BoundExpr)
 
-    @indirect
     Conditional(condition: BoundExpr, value: BoundExpr, other: BoundExpr)
 
-    @indirect
     Cast(BoundExpr, orNull: Bool)
 
-    @indirect
     Nested(NestedOperation, BoundExpr)
 
     /// With the zone whose clocks it goes by, if any.
-    @indirect
     Temporal(TimeOperation, BoundExpr, TimeZone?)
 
-    @indirect
     Text(TextOperation, BoundExpr)
 
     /// A Struct is null where any of its fields is, if it has to be whole.
     Structure(BoundExpr[>..], isWhole: Bool)
 
-    @indirect
     Aggregate(Aggregation, BoundExpr)
 
     /// An aggregate of each row's window.
-    @indirect
     Moving(Aggregation, BoundExpr, RowWindow)
 
-    @indirect
     Windowed(WindowFunction, BoundExpr)
 
-    @indirect
     Over(BoundExpr, by: BoundExpr[>..], orderedBy: BoundExpr[>..], SortKey[>..])
 }

@@ -36,10 +36,7 @@ struct TimeGrid {
             margin += 2 * (length < 0 ? -length : length)
         }
 
-        // Sable.Time overflows further out (Rikarin/Sable#1080, to undo in #33).
-        let furthest = I128(1 << 60) * I128(perSecond)
-        let most = furthest < I128(Int.max) ? furthest : I128(Int.max)
-        limit = Int.exactly(most - margin) ?? -1
+        limit = Int.exactly(I128(Int.max) - margin) ?? -1
         self.step = step
         self.offset = offset
         self.day = day

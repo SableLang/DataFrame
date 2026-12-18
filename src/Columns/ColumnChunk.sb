@@ -65,6 +65,14 @@ public struct ColumnChunk {
 
     /// The same for categories that are known to have no text twice.
     init(checking type: DataType, count: Int, validity: Bitmap?, buffers: U8[:][:], children: ColumnChunk[:]) throws(ColumnError) {
+        // Throws unless what the buffers must be holds. The reason is written
+        // only then: some of these are asked for every value.
+        fn check(_ holds: Bool, _ reason: @autoclosure () -> String) throws(ColumnError) {
+            if !holds {
+                throw .InvalidBuffers(reason: reason())
+            }
+        }
+
         try check(type.isValid, "there is no type \(type)")
         try check(count >= 0, "a count of \(count)")
         if let validity {
@@ -168,10 +176,7 @@ public struct ColumnChunk {
     /// values, and where the chunk's type is not read as a T
     /// (`T.isStored(in:)`).
     public fn value<T: ColumnElement>(at index: Int, as type: T.Type) -> T? {
-        // As in `values`.
-        if !T.isStored(in: self.type) {
-            preconditionFailure("a column of \(self.type) is not read as \(T.self)")
-        }
+        precondition(T.isStored(in: self.type), "a column of \(self.type) is not read as \(T.self)")
 
         return self.isNull(at: index) ? none : T.load(from: self, at: index)
     }
@@ -188,11 +193,7 @@ public struct ColumnChunk {
     /// assert(chunk.values(as: I64.self) == [2000])
     /// ```
     public fn values<T: FixedWidthElement>(as type: T.Type) -> T[:] {
-        // The message of a precondition would hold a copy of the chunk, made at every
-        // call (Rikarin/Sable#1108, to undo in #40).
-        if T.physicalType != self.type.physical {
-            preconditionFailure("a column of \(self.type) is not laid out as \(T.self)")
-        }
+        precondition(T.physicalType == self.type.physical, "a column of \(self.type) is not laid out as \(T.self)")
 
         return data.reinterpreted(as: T.self)
     }
@@ -287,15 +288,4 @@ fn aligned(_ bytes: U8[:], to width: Int) -> U8[:] {
     }
 
     return isAligned ? bytes : bytes.toArray()
-}
-
-/// Throws unless what a chunk's buffers must be holds. The reason is written
-/// only then: some of these are asked for every value.
-///
-/// For the initialiser alone, and at file level only until a local function can
-/// take an '@autoclosure' (Rikarin/Sable#1077, to undo in #30).
-private fn check(_ holds: Bool, _ reason: @autoclosure () -> String) throws(ColumnError) {
-    if !holds {
-        throw .InvalidBuffers(reason: reason())
-    }
 }

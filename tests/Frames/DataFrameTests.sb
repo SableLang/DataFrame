@@ -260,12 +260,13 @@ fn datesAndTimesAreConsistent() throws {
 fn durationsAreInTheirOwnUnits() throws {
     expect(try cells(Series("a", [Duration.seconds(90), none, Duration.milliseconds(-12)])) == ["      1m 30s", "        null", "       -12ms"])
     // What another program may have written, and no type of Sable's holds.
-    let ends = [I64.max, I64.min] as I64[>..]
+    let ends = [.max, .min] as I64[>..]
     expect(cells(Series("a", Column(sharing: ends, type: .Duration(unit: .Second)))) == [" 9223372036854775807s", "-9223372036854775808s"])
-    for zone in [none, "Europe/Prague"] as String?[>..] {
-        let far = Column(sharing: ends, type: .Datetime(unit: .Second, zone: zone))
-        expect(cells(Series("a", far)).map { $0.trimmed() } == ["9223372036854775807s", "-9223372036854775808s"])
-    }
+    // A moment any second an Int counts is, a local time past the last one too.
+    let far = Column(sharing: ends, type: .Datetime(unit: .Second, zone: none))
+    expect(cells(Series("a", far)) == ["+292277026596-12-04 15:30:07", "-292277022657-01-27 08:29:52"])
+    let there = Column(sharing: ends, type: .Datetime(unit: .Second, zone: "Europe/Prague"))
+    expect(cells(Series("a", there)).map { $0.trimmed() } == ["+292277026596-12-04 16:30:07 +01:00", "-292277022657-01-27 09:27:36 +00:57:44"])
 
     let furthest = Column(sharing: ends, type: .Datetime(unit: .Nanosecond, zone: none))
     expect(cells(Series("a", furthest)) == ["2262-04-11 23:47:16.854775807", "1677-09-21 00:12:43.145224192"])
@@ -287,14 +288,14 @@ fn categoriesAreTheirText() {
 
 @test
 fn noTableIsWiderThanAsked() {
-    forAll(Gen<Int>.number(in: 0...1_000_000)) { (seed: Int) in
+    forAll(Gen.number(in: 0...1_000_000)) { seed in
         var random = SeededRandomNumberGenerator(seed: U64(seed))
         var columns: Series[>..] = []
         for at in 0..<Int.random(in: 1...6, using: &random) {
             var values: String[>..] = []
             for _ in 0..<3 {
                 let letter = Bool.random(using: &random) ? "x" : "日"
-                values.append(letter.repeated(Int.random(in: 0...20, using: &random)))
+                values.append(letter.repeated(.random(in: 0...20, using: &random)))
             }
 
             columns.append(Series("c\(at)", values))

@@ -37,7 +37,7 @@ let a: Expr = col("a")
 fn every(_ a: Expr) -> Expr[>..] {
     return [
         a.sum(), a.mean(), a.min(), a.max(), a.count(), a.uniqueCount(), a.first(), a.last(), a.quantile(0.5), a.quantile(0.3),
-        a.variance(), a.standardDeviation(.Population), a.list().elementCount(), a.list().element(at: -1), Expr.rowCount,
+        a.variance(), a.standardDeviation(.Population), a.list().elementCount(), a.list().element(at: -1), .rowCount,
     ]
 }
 

@@ -48,7 +48,7 @@ fn values() -> DataFrame {
         Series("k", rows.map { $0 % 11 == 0 ? none : ["a", "b", "ä", ""][$0 * 7 % 4] as String? }),
         Series("g", rows.map { $0 * 31 % 97 }),
         Series("n", rows.map { $0 % 13 == 5 ? none as Int? : $0 * 37 % 101 - 50 }),
-        Series("x", rows.map { $0 % 17 == 3 ? none as F64? : $0 == 60 ? F64.nan : F64.converting($0 * 7919 % 1000) * ($0 % 3 == 0 ? 1e15 : 0.1) }),
+        Series("x", rows.map { $0 % 17 == 3 ? none as F64? : $0 == 60 ? .nan : F64.converting($0 * 7919 % 1000) * ($0 % 3 == 0 ? 1e15 : 0.1) }),
         Series("t", rows.map { "\($0 % 23)" }),
     ])
 }
@@ -61,7 +61,7 @@ fn aggregatesAreThoseOfTheFrame() throws {
         col("x").cast(to: .F32).renamed("f"),
         (col("n") > 0).renamed("b"),
     ])
-    var all: Expr[>..] = [Expr.rowCount]
+    var all: Expr[>..] = [.rowCount]
     for name in ["k", "n", "x", "d", "c", "f", "b"] {
         let one = col(name)
         for (kind, made) in [("min", one.min()), ("max", one.max()), ("count", one.count()), ("unique", one.uniqueCount()), ("first", one.first()), ("last", one.last()), ("list", one.list())] {

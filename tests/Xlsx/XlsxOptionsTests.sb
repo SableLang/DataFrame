@@ -102,6 +102,6 @@ class XlsxOptionsTests {
         options.skippedRows = 1
         expect(try DataFrame.parseXlsx(bytes: twice, options).schema.names == ["column_1", "column_2"])
         options.hasHeader = true
-        _ = expectThrows(FrameError.self) { _ = try DataFrame.parseXlsx(bytes: twice, options) }
+        expectThrows(FrameError.self) { _ = try DataFrame.parseXlsx(bytes: twice, options) }
     }
 }

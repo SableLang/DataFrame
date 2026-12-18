@@ -25,7 +25,7 @@ fn bitsPastTheEndAreNotCounted() {
 
 @test
 fn anySliceIsTheSameBits() {
-    forAll(Gen<Int>.number(in: 0...1_000_000)) { (seed: Int) in
+    forAll(Gen.number(in: 0...1_000_000)) { seed in
         var random = SeededRandomNumberGenerator(seed: U64(seed))
         let count = Int.random(in: 0...300, using: &random)
         var model: Bool[>..] = []

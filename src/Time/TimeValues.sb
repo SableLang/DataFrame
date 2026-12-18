@@ -87,7 +87,6 @@ struct TimeValues {
     }
 
     /// How far from 0 a count may be for a zone's clocks: four days within what
-    /// is counted to, and what Sable.Time reaches (Rikarin/Sable#1080, to undo in
-    /// #33).
-    fn limit(_ perSecond: Int) -> Int => ((1 << 60).checkedMul(perSecond) ?? Int.max) - 4 * 86400 * perSecond
+    /// is counted to.
+    fn limit(_ perSecond: Int) -> Int => Int.max - 4 * 86400 * perSecond
 }

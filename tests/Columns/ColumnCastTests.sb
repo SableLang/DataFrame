@@ -44,7 +44,7 @@ fn everyTypeIsReadBackFromItsText() throws {
         Column([bytes, none]),
         Column([0.1, -1e300, none, F64.infinity]),
         try Column([noon.date, none]),
-        try Column([noon.adding(Duration.nanoseconds(5)), none]),
+        try Column([noon.adding(.nanoseconds(5)), none]),
         try Column([noon.assumingUtc(), none]),
         try Column([Duration.milliseconds(-90500), none]),
         try Column([Decimal(-5, scale: 2), none], type: .Decimal(precision: 4, scale: 2)),
@@ -107,7 +107,7 @@ fn longDecimalsBecomeTheNearestFloat() throws {
 
 @test
 fn timesChangeUnits() throws {
-    let before = LocalDateTime.of(year: 1969, month: 12, day: 31, hour: 23, minute: 59, second: 59)!.adding(Duration.milliseconds(500))
+    let before = LocalDateTime.of(year: 1969, month: 12, day: 31, hour: 23, minute: 59, second: 59)!.adding(.milliseconds(500))
     let column = try Column([before, none], type: .Datetime(unit: .Millisecond, zone: none))
     expect(try cast(column, .Datetime(unit: .Second, zone: none)).toArray(of: LocalDateTime.self)[0]!.time.second == 59)
     expect(try cast(column, .Datetime(unit: .Nanosecond, zone: none)).toArray(of: LocalDateTime.self) == [before, none])
@@ -121,7 +121,9 @@ fn timesChangeUnits() throws {
     expect(try cast(span, .Duration(unit: .Second)).toArray(of: Duration.self) == [Duration.seconds(-1)])
     expect(reason(try cast(Column([Int.max]), .Duration(unit: .Second)), .Duration(unit: .Nanosecond)).hasSuffix("does not make Duration(ns)"))
     expect(reason(try cast(Column([Int.max]), .Duration(unit: .Second)), .String).hasSuffix("does not make String"))
-    expect(reason(try cast(Column([Int.min]), .Datetime(unit: .Second, zone: none)), .String).hasSuffix("does not make String"))
+    // Any second an Int counts is a moment of some year.
+    let first = try cast(Column([Int.min]), .Datetime(unit: .Second, zone: "UTC"))
+    expect(try cast(first, .String).toArray(of: String.self) == ["-292277022657-01-27T08:29:52Z"])
 }
 
 @test

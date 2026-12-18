@@ -17,10 +17,10 @@ public final class Cases {
 
     public init(_ folder: String) throws(FrameError) {
         self.folder = folder
-        self.main = try DataFrame.readArrow("\(folder)/main.arrow")
-        self.other = try DataFrame.readArrow("\(folder)/other.arrow")
-        self.quotes = try DataFrame.readArrow("\(folder)/quotes.arrow")
-        self.wide = try DataFrame.readArrow("\(folder)/wide.arrow")
+        self.main = try .readArrow("\(folder)/main.arrow")
+        self.other = try .readArrow("\(folder)/other.arrow")
+        self.quotes = try .readArrow("\(folder)/quotes.arrow")
+        self.wide = try .readArrow("\(folder)/wide.arrow")
     }
 
     /// A case of one result.
@@ -52,10 +52,10 @@ public final class Cases {
 
     /// Aggregates of the main frame's groups.
     public fn group(_ name: String, by keys: Expr[:], _ expressions: Expr[:]) {
-        let (keys, all) = (keys.toArray(), expressions.toArray())
+        let (by, all) = (keys.toArray(), expressions.toArray())
         self.both(name) { frame throws(FrameError) in
-            try frame.grouped(by: keys).aggregated(all)
-        } lazily: { $0.grouped(by: keys).aggregated(all) }
+            try frame.grouped(by: by).aggregated(all)
+        } lazily: { $0.grouped(by: by).aggregated(all) }
     }
 }
 

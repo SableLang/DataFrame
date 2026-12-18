@@ -78,9 +78,9 @@ fn everyTypeIsAKey() throws {
         Column(["x", none, "y", "x", none]),
         Column(["x", none, "y", "x", none], type: .Categorical),
         Column([one, none, two, one, none]),
-        try Column([noon, none, noon.adding(Duration.seconds(1)), noon, none]),
-        try Column([noon.local, none, noon.adding(Duration.seconds(1)).local, noon.local, none]),
-        try Column([noon.local.date, none, noon.adding(Duration.days(1)).local.date, noon.local.date, none]),
+        try Column([noon, none, noon.adding(.seconds(1)), noon, none]),
+        try Column([noon.local, none, noon.adding(.seconds(1)).local, noon.local, none]),
+        try Column([noon.local.date, none, noon.adding(.days(1)).local.date, noon.local.date, none]),
         try Column([Duration.zero, none, Duration.seconds(1), Duration.zero, none]),
     ]
     let numbers = try DataFrame([Series("a", [1, none, 2, 1, none])])
@@ -232,7 +232,7 @@ fn anyIntegersAreGrouped() throws {
     for names in [["a"], ["b"], ["c"], ["d"], ["a", "b", "c"], ["d", "e", "b"]] as String[>..][>..] {
         let found = try frame.grouped(by: names.map { col($0) }).aggregated([Expr.rowCount.renamed("n")])
         let keys = (0..<6).map { row in
-            names.map { name in name == "a" ? "\(far[row])" : name == "b" ? "\(near[row])" : name == "c" ? "\(large[row])" : "\(wide[row])" }.joined(separator: " ")
+            names.map { name in name == "a" ? "\(far[row]:?)" : name == "b" ? "\(near[row]:?)" : name == "c" ? "\(large[row]:?)" : "\(wide[row]:?)" }.joined(separator: " ")
         }
 
         expect(found.columns[names.count].toArray(of: Int.self) == counted(keys).map { $0.1 })
@@ -245,7 +245,7 @@ fn manyGroupsAreThoseOfEachRow() throws {
     let a = (0..<count).map { ($0 * 7919) % 100_003 }
     let b = (0..<count).map { ($0 % 3 == 0) ? none : ($0 % 1000) * 1_000_003 }
     let frame = try DataFrame([Series("a", a), Series("b", b as Int?[>..])])
-    let keys = (0..<count).map { "\(a[$0]) \(b[$0])" }
+    let keys = (0..<count).map { "\(a[$0]) \(b[$0]:?)" }
     let expected = counted(keys)
     for degree in [1, 4] {
         var options = QueryOptions()
@@ -254,6 +254,6 @@ fn manyGroupsAreThoseOfEachRow() throws {
         expect(made.columns[2].toArray(of: Int.self) == expected.map { $0.1 })
         let first = made.columns[0].toArray(of: Int.self)
         let second = made.columns[1].toArray(of: Int.self)
-        expect((0..<made.rowCount).allSatisfy { "\(first[$0]!) \(second[$0])" == expected[$0].0 })
+        expect((0..<made.rowCount).allSatisfy { "\(first[$0]!) \(second[$0]:?)" == expected[$0].0 })
     }
 }
