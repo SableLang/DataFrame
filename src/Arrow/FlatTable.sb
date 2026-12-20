@@ -43,7 +43,7 @@ struct FlatTable {
             return none
         }
 
-        return try? String.fromUtf8(bytes[(start + 4)..<(start + 4 + Int(count))].toArray())
+        return try? .fromUtf8(bytes[(start + 4)..<(start + 4 + Int(count))].toArray())
     }
 
     fn table(_ slot: Int) -> FlatTable? => self.target(slot).map { FlatTable { bytes: bytes, start: $0 } }

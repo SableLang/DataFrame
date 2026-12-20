@@ -43,7 +43,7 @@ jobs:
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
 
       # The version comes from the sable-toolchain pin at the root.
-      - uses: Rikarin/Sable@v0.23.0
+      - uses: Rikarin/Sable@v0.24.0
 
       # Every step runs in bash, Git Bash on Windows, which does not run the
       # action's bin\sable.cmd as `sable`: a script that runs the toolchain
@@ -107,7 +107,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: Rikarin/Sable@v0.23.0
+      - uses: Rikarin/Sable@v0.24.0
 
       - uses: actions/setup-python@v5
         with:
@@ -130,7 +130,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: Rikarin/Sable@v0.23.0
+      - uses: Rikarin/Sable@v0.24.0
 
       - name: parquet-testing
         run: python3 -I tools/fetch-parquet-testing.py
