@@ -7,7 +7,7 @@ union ByteSource {
     File(FilePath)
 
     /// Bytes at hand, and what they are, for people.
-    Memory(U8[>..], format: String)
+    Memory(U8[], format: String)
 
     /// What it is, for people.
     var name: String {
@@ -20,7 +20,7 @@ union ByteSource {
     }
 
     /// Its bytes: a file's as it is mapped, brought in as they are read.
-    fn open() throws(FrameError) -> U8[>..] {
+    fn open() throws(FrameError) -> U8[] {
         match self {
             case .Memory(let bytes, _) => return bytes
             case .File(let path) => {

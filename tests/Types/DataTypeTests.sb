@@ -5,7 +5,7 @@ import Sable.Testing
 
 @test
 fn eachTypeHasArrowsLayout() {
-    let layouts: (DataType, PhysicalType)[>..] = [
+    let layouts: (DataType, PhysicalType)[] = [
         (.I8, .I8), (.I16, .I16), (.I32, .I32), (.I64, .I64),
         (.U8, .U8), (.U16, .U16), (.U32, .U32), (.U64, .U64),
         (.F32, .F32), (.F64, .F64), (.Bool, .Bool), (.String, .Binary), (.Binary, .Binary),
@@ -35,7 +35,7 @@ fn parametersTellTypesApart() {
 
 @test
 fn eachIsWrittenAsAPersonReadsIt() {
-    let simple: DataType[>..] = [.I8, .I16, .I32, .I64, .U8, .U16, .U32, .U64, .F32, .F64, .Bool, .String, .Binary, .Date, .Categorical]
+    let simple: DataType[] = [.I8, .I16, .I32, .I64, .U8, .U16, .U32, .U64, .F32, .F64, .Bool, .String, .Binary, .Date, .Categorical]
     let names = ["I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "F32", "F64", "Bool", "String", "Binary", "Date", "Categorical"]
     for (at, type) in simple.enumerated() {
         expect("\(type)" == names[at])

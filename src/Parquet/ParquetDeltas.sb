@@ -2,7 +2,7 @@ module DataFrame
 
 /// The first so many integers written by their differences, and where what follows all
 /// of them begins.
-fn deltas(_ bytes: U8[:], at start: Int, keeping kept: Int) throws(ParquetFailure) -> (I64[>..], total: Int, end: Int) {
+fn deltas(_ bytes: U8[:], at start: Int, keeping kept: Int) throws(ParquetFailure) -> (I64[], total: Int, end: Int) {
     let (blockSize, second) = try varintValue(in: bytes, at: start)
     let (partCount, third) = try varintValue(in: bytes, at: second)
     let (total, fourth) = try varintValue(in: bytes, at: third)
@@ -12,7 +12,7 @@ fn deltas(_ bytes: U8[:], at start: Int, keeping kept: Int) throws(ParquetFailur
     }
 
     let (parts, partSize) = (Int(partCount), Int(blockSize / partCount))
-    var made: I64[>..] = []
+    var made: I64[] = []
     made.reserveCapacity(smaller(kept, 1 << 20))
     var value = signed(first)
     var (at, left) = (fifth, Int(total))
@@ -39,7 +39,7 @@ fn deltas(_ bytes: U8[:], at start: Int, keeping kept: Int) throws(ParquetFailur
             }
 
             if made.count < kept {
-                var differences: U64[>..] = []
+                var differences: U64[] = []
                 unpack(bytes[at...], width: width, from: 0, count: smaller(count, kept - made.count), into: &differences)
                 for difference in differences {
                     value = value &+ step &+ (difference unchecked as I64)

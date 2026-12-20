@@ -35,7 +35,7 @@ extension GroupedFrame {
         let results = try self.results(expressions, cells).map { ($0.name, $0.column.whole) }
 
         // Where each group has each value, of all the pairs there are.
-        var places = Int[>..](repeating: -1, count: groups.count * across.count)
+        var places = Int[](repeating: -1, count: groups.count * across.count)
         for (cell, row) in cells.firsts.enumerated() {
             places[across.ids[row] * groups.count + groups.group(of: row)] = cell
         }

@@ -5,7 +5,7 @@ import Sable.Math
 import Sable.Testing
 import Sable.Time
 
-let every: JoinKind[>..] = [.Inner, .Left, .Right, .Full, .Semi, .Anti]
+let every: JoinKind[] = [.Inner, .Left, .Right, .Full, .Semi, .Anti]
 
 /// Keys with a repeat, a null and one the other side lacks; `l` and `r` number
 /// the rows.
@@ -13,7 +13,7 @@ fn left() -> DataFrame => try! DataFrame([Series("k", [2, 1, none, 2, 7]), Serie
 
 fn right() -> DataFrame => try! DataFrame([Series("k", [2, none, 2, 1, 9]), Series("r", [0, 1, 2, 3, 4])])
 
-fn ints(_ frame: DataFrame, _ name: String) -> Int?[>..] => try! frame.column(name).toArray(of: Int.self)
+fn ints(_ frame: DataFrame, _ name: String) -> Int?[] => try! frame.column(name).toArray(of: Int.self)
 
 fn error(_ body: () throws(FrameError) -> DataFrame) -> String {
     do {
@@ -113,7 +113,7 @@ fn everyTypeIsAKey() throws {
     let noon = UtcDateTime.unixEpoch
     let later = noon.adding(.days(1))
     let (one, two): (U8[:], U8[:]) = ([1], [1, 2])
-    var keys: Column[>..] = [
+    var keys = [
         Column([true, none, false]),
         Column(["x", none, "y"]),
         Column(["x", none, "y"], type: .Categorical),
@@ -150,10 +150,10 @@ fn paired(_ left: Column, _ right: Column) throws(FrameError) -> (Int, DataType)
 
 @test
 fn keysOfTwoTypesAreComparedAsEqualsDoes() throws {
-    let eight: I8[>..] = [1, -1]
+    let eight: I8[] = [1, -1]
     expect(try paired(Column(eight), Column([1, 300])) == (1, .I64))
     // As floats these two would be one.
-    let big: U64[>..] = [9223372036854775807, 9223372036854775808]
+    let big: U64[] = [9223372036854775807, 9223372036854775808]
     expect(try paired(Column([Int.max]), Column(big)) == (1, .Decimal(precision: 38, scale: 0)))
     expect(try paired(Column([1.0, 2.5]), Column([1, 2])) == (1, .F64))
     expect(try paired(Column(["a", "b"]), Column(["b"], type: .Categorical)) == (1, .String))
@@ -224,13 +224,13 @@ fn crossPairsEveryRow() throws {
 
 @test
 fn joinsAreThoseOfTwoLoops() {
-    forAll { (first: U8[>..], second: U8[>..]) in
-        let a: Int?[>..] = first.map { $0 % 7 == 0 ? none : Int($0 % 9) }
-        let b: Int?[>..] = second.map { $0 % 7 == 0 ? none : Int($0 % 9) }
+    forAll { (first: U8[], second: U8[]) in
+        let a: Int?[] = first.map { $0 % 7 == 0 ? none : Int($0 % 9) }
+        let b: Int?[] = second.map { $0 % 7 == 0 ? none : Int($0 % 9) }
         let x = try! DataFrame([Series("k", a), Series("l", (0..<a.count).map { $0 })])
         let y = try! DataFrame([Series("k", b), Series("r", (0..<b.count).map { $0 })])
-        var rows: (Int?, Int?)[>..] = []
-        var isMatched = Bool[>..](repeating: false, count: b.count)
+        var rows: (Int?, Int?)[] = []
+        var isMatched = Bool[](repeating: false, count: b.count)
         var (inner, semi) = (0, 0)
         for l in 0..<a.count {
             let before = rows.count

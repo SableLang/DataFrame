@@ -7,7 +7,7 @@ struct ArrowDictionary {
 
     /// What the places have become, -1 for one that stood for a null; none where they
     /// are the same.
-    let places: I32[>..]?
+    let places: I32[]?
 
     init(_ values: ColumnChunk, degree: Int) {
         if values.type != .String {
@@ -34,7 +34,7 @@ struct ArrowDictionary {
             return
         }
 
-        var places = I32[>..](repeating: -1, count: values.count)
+        var places = I32[](repeating: -1, count: values.count)
         for at in 0..<kept.count {
             places[kept[at]] = distinct?.1[at] ?? I32(at)
         }

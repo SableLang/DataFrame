@@ -8,7 +8,7 @@ let at: Expr = col("at")
 let v: Expr = col("v")
 
 /// Hours after midnight, with a value each.
-fn hours(_ hours: Int?[>..]) -> DataFrame {
+fn hours(_ hours: Int?[]) -> DataFrame {
     // Windows are counted from here.
     let midnight = LocalDateTime.of(year: 1970, month: 1, day: 1)!
     return try! DataFrame([
@@ -62,7 +62,7 @@ fn windowsOverlapOrLeaveGaps() throws {
 /// Against every window tried for every row.
 @test
 fn anyWindowsAreAsTriedOneByOne() {
-    forAll { (seeds: U8[>..]) in
+    forAll { (seeds: U8[]) in
         let frame = hours(seeds.map { $0 % 9 == 0 ? none : Int($0) })
         for (every, period, offset) in [(5, 5, 0), (3, 7, 1), (4, 1, -2), (24, 30, 5)] {
             for edges in [WindowEdges.Start, .End, .Both, .Neither] {

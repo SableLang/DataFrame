@@ -15,8 +15,8 @@ struct CsvMorsels: MorselReader {
         self.morselBytes = morselBytes
     }
 
-    mutating fn next(_ count: Int) -> (any Morsel)[>..] {
-        var morsels: (any Morsel)[>..] = []
+    mutating fn next(_ count: Int) -> (any Morsel)[] {
+        var morsels: (any Morsel)[] = []
         while morsels.count < count, let piece = pieces.next() {
             morsels.append(CsvMorsel { reading: reading, piece: piece })
         }

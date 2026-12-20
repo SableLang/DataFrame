@@ -13,7 +13,7 @@ struct ParquetWrittenPart {
     let bounds: ParquetBounds?
 
     /// The levels of each page, and its values.
-    let pages: (Range<Int>, Range<Int>)[>..]
+    let pages: (Range<Int>, Range<Int>)[]
 
     init(_ leaf: ParquetLeaf, _ column: ColumnChunk, _ options: ParquetWriteOptions) throws(RowFailure) {
         self.leaf = leaf
@@ -36,7 +36,7 @@ struct ParquetWrittenPart {
     /// The page of those, and what its values are.
     fn written(_ page: (Range<Int>, Range<Int>), _ options: ParquetWriteOptions) throws(ParquetFailure) -> (ParquetWrittenPage, ParquetBounds) {
         let (entries, values) = page
-        var bytes: U8[>..] = []
+        var bytes: U8[] = []
         if leaf.repetition > 0 {
             bytes.append(contentsOf: sized(runsWritten(levels.repetitions[entries], width: bitWidth(of: leaf.repetition))))
         }
@@ -60,13 +60,13 @@ struct ParquetWrittenPart {
         return (made, ParquetBounds(bounds == none ? own : own.sliced(0..<0), leaf.type, nullCount: entries.count - values.count))
     }
 
-    private fn definitions(_ entries: Range<Int>, _ count: Int) -> U8[>..] {
+    private fn definitions(_ entries: Range<Int>, _ count: Int) -> U8[] {
         let width = bitWidth(of: leaf.definition)
         if !levels.definitions.isEmpty {
             return runsWritten(levels.definitions[entries], width: width)
         }
 
-        var made: U8[>..] = []
+        var made: U8[] = []
         if count == entries.count {
             appendVarint(U64(count) << 1, to: &made)
             made.append(1)
@@ -88,9 +88,9 @@ struct ParquetWrittenPart {
 private let rowsPerPage: Int = 1 << 16
 private let bytesPerPage: Int = 1 << 20
 
-private fn divided(_ leaf: ParquetLeaf, _ levels: ParquetLevels, _ stored: ParquetStored, _ isPlain: Bool) -> (Range<Int>, Range<Int>)[>..] {
+private fn divided(_ leaf: ParquetLeaf, _ levels: ParquetLevels, _ stored: ParquetStored, _ isPlain: Bool) -> (Range<Int>, Range<Int>)[] {
     // Where the rows begin among the levels, of Lists.
-    var starts: Int[>..] = []
+    var starts: Int[] = []
     if !levels.repetitions.isEmpty {
         for (at, repetition) in levels.repetitions.enumerated() {
             if repetition == 0 {
@@ -103,7 +103,7 @@ private fn divided(_ leaf: ParquetLeaf, _ levels: ParquetLevels, _ stored: Parqu
 
     let rowCount = starts.isEmpty ? levels.count : starts.count - 1
     let most = I32(leaf.definition)
-    var pages: (Range<Int>, Range<Int>)[>..] = []
+    var pages: (Range<Int>, Range<Int>)[] = []
     // Values before the next page.
     var next = 0
 

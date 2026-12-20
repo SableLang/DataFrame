@@ -65,8 +65,8 @@ extension DataFrame {
         var windows = TimeWindows(grid, period: length == step ? none : length, edges: edges)
 
         // A row and a window's number for each window that a row is in.
-        var rows: Int[>..] = []
-        var found: Int[>..] = []
+        var rows: Int[] = []
+        var found: Int[] = []
         rows.reserveCapacity(rowCount)
         found.reserveCapacity(rowCount)
         do {
@@ -86,7 +86,7 @@ extension DataFrame {
 
         // The windows' places in time.
         let order = (0..<windows.known.count).map { $0 }.sorted(byKey: { windows.known[$0].start })
-        var places = Int[>..](repeating: 0, count: order.count)
+        var places = Int[](repeating: 0, count: order.count)
         for (place, number) in order.enumerated() {
             places[number] = place
         }

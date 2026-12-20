@@ -8,7 +8,7 @@ struct JsonReading {
     private let source: ByteSource
     private let options: JsonOptions
     private let isLines: Bool
-    private let bytes: U8[>..]
+    private let bytes: U8[]
 
     init(_ source: ByteSource, _ options: JsonOptions, isLines: Bool) throws(FrameError) {
         precondition(options.pieceSize > 0, "pieces of \(options.pieceSize) bytes")
@@ -25,7 +25,7 @@ struct JsonReading {
         let given = fields.map { options.schema != none || options.types[$0.name] != none }
         let inferredRows = options.schema == none ? options.inferredRows : none
         let (bytes, isLines, invalidAsNull) = (bytes, isLines, options.invalidAsNull)
-        var chunks = fields.map { _ in [] as ColumnChunk[>..] }
+        var chunks = fields.map { _ in [] as ColumnChunk[] }
         var rows = 0
         var at = textStart(bytes)
         while true {
@@ -95,7 +95,7 @@ struct JsonReading {
 
     /// The next pieces, and the place after them: of about so many bytes, each of
     /// whole lines; an array is one.
-    private fn ranges(from at: inout Int, atOnce: Int = piecesAtOnce) -> Range<Int>[>..] {
+    private fn ranges(from at: inout Int, atOnce: Int = piecesAtOnce) -> Range<Int>[] {
         if !isLines {
             // Once, though there be nothing: that is no array.
             let start = at
@@ -103,7 +103,7 @@ struct JsonReading {
             return start == at ? [] : [start..<bytes.count]
         }
 
-        var ranges: Range<Int>[>..] = []
+        var ranges: Range<Int>[] = []
         while ranges.count < atOnce && at < bytes.count {
             var end = bytes.count
             if end - at > options.pieceSize {

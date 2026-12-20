@@ -6,7 +6,7 @@ struct ParquetColumnPages {
     let column: ParquetColumn
     private let codec: Int
     private var dictionary: ColumnChunk? = none
-    private(set) var pages: ParquetPage[>..] = []
+    private(set) var pages: ParquetPage[] = []
 
     init(_ file: U8[:], _ part: ParquetColumnPart, _ column: ParquetColumn, rowCount: Int) throws(ParquetFailure) {
         self.column = column
@@ -82,7 +82,7 @@ struct ParquetColumnPages {
     /// The rows of those places in the group.
     fn read(_ file: U8[:], _ rows: Range<Int>, keepsLevels: Bool) throws(ParquetFailure) -> ParquetColumnRows {
         var values = ParquetValues(column)
-        var (definitions, repetitions): (I32[>..], I32[>..]) = ([], [])
+        var (definitions, repetitions): (I32[], I32[]) = ([], [])
         for at in self.first(rows.lowerBound)..<pages.count {
             let page = pages[at]
             if (page.isRowStart ? page.row : page.row - 1) >= rows.upperBound {
@@ -91,7 +91,7 @@ struct ParquetColumnPages {
 
             let (repetition, definition, bytes) = try page.parts(file, codec, column)
             var own = (rows.lowerBound - page.row)..<(rows.upperBound - page.row)
-            var repeats: I32[>..] = []
+            var repeats: I32[] = []
             if column.repetition > 0 {
                 repeats = try levels(repetition, column.repetition, page.header.valueCount)
                 own = places(repeats, own)
@@ -133,7 +133,7 @@ struct ParquetColumnPages {
         }
 
         if keepsLevels && column.repetition == 0 {
-            repetitions = I32[>..](repeating: 0, count: definitions.count)
+            repetitions = I32[](repeating: 0, count: definitions.count)
         }
 
         return ParquetColumnRows { values: try values.finish(), definitions: definitions, repetitions: repetitions }
@@ -156,7 +156,7 @@ struct ParquetColumnPages {
 }
 
 /// So many levels, none past the greatest.
-private fn levels(_ bytes: U8[:], _ most: Int, _ count: Int) throws(ParquetFailure) -> I32[>..] {
+private fn levels(_ bytes: U8[:], _ most: Int, _ count: Int) throws(ParquetFailure) -> I32[] {
     let levels = try runs(bytes, width: bitWidth(of: most), skipping: 0, count: count)
     if levels.contains(where: { $0 > I32(most) }) {
         throw ParquetFailure { reason: "a page has a level past \(most)" }
@@ -167,7 +167,7 @@ private fn levels(_ bytes: U8[:], _ most: Int, _ count: Int) throws(ParquetFailu
 
 /// Where the values of the rows are, which are counted from the first that begins among
 /// the levels; a row before it may go on there.
-private fn places(_ repetitions: I32[>..], _ rows: Range<Int>) -> Range<Int> {
+private fn places(_ repetitions: I32[], _ rows: Range<Int>) -> Range<Int> {
     var row = -1
     var start = repetitions.count
     for (at, level) in repetitions.enumerated() {

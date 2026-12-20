@@ -62,7 +62,7 @@ fn anySizeOfMorselGivesTheSame(name: String) throws {
 @test(arguments: ["replaced.arrows", "deltas.arrows", "deltas.arrow"])
 fn eachBatchHasItsOwnDictionary(name: String) throws {
     let file = try LazyFrame.scanArrow("\(directory)/\(name)")
-    let wanted: String?[>..] = name.hasPrefix("replaced") ? ["b", "a", "a", "b", "b", "b"] : ["a", "a", "b", none, "a", "c", "b"]
+    let wanted: String?[] = name.hasPrefix("replaced") ? ["b", "a", "a", "b", "b", "b"] : ["a", "a", "b", none, "a", "c", "b"]
     for size in [1, 2, 100] {
         expect(try file.collect(options(morselSize: size)).columns[0].toArray(of: String.self) == wanted)
     }

@@ -44,7 +44,7 @@ struct ParquetStored {
             }
             case (.Bytes, _) => ParquetStored(storage, count, chunk.data, offsets: chunk.offsets)
             case (_, .Datetime(.Second, _)) => {
-                var made: I64[>..] = []
+                var made: I64[] = []
                 made.reserveCapacity(count)
                 for (at, second) in chunk.values(as: I64.self).enumerated() {
                     guard let milliseconds = second.checkedMul(1000) else {
@@ -94,8 +94,8 @@ struct ParquetStored {
 }
 
 /// The last so many bytes of each I128, the greatest first.
-private fn turned(_ data: U8[:], _ count: Int, _ width: Int) -> U8[>..] {
-    var made = U8[>..](repeating: 0, count: count * width)
+private fn turned(_ data: U8[:], _ count: Int, _ width: Int) -> U8[] {
+    var made = U8[](repeating: 0, count: count * width)
     for at in 0..<count {
         for byte in 0..<width {
             made[at * width + byte] = data[at * 16 + width - 1 - byte]

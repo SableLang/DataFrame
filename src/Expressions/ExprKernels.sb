@@ -38,7 +38,7 @@ fn relabelled(_ column: Column, _ type: DataType) -> Column => Column(type, ofCh
 
 /// A bit for each index.
 fn packed(_ count: Int, _ bit: (Int) -> Bool) -> Bitmap {
-    var bytes = U8[>..](repeating: 0, count: (count + 7) / 8)
+    var bytes = U8[](repeating: 0, count: (count + 7) / 8)
     for at in 0..<count {
         if bit(at) {
             bytes[at >> 3] |= 1 << (at & 7)
@@ -53,7 +53,7 @@ fn combined<T: FixedWidthElement>(_ group: ChunkGroup, _ type: DataType, _ zero:
     let left = group.chunks[0].values(as: T.self)
     let right = group.chunks[1].values(as: T.self)
     let (first, second) = (group.steps[0], group.steps[1])
-    var values = T[>..](repeating: zero, count: group.count)
+    var values = T[](repeating: zero, count: group.count)
     for at in 0..<group.count {
         values[at] = made(left[at * first], right[at * second])
     }
@@ -75,7 +75,7 @@ fn combined<A: FixedWidthElement, B: FixedWidthElement, T: FixedWidthElement>(
     let right = group.chunks[1].values(as: B.self)
     let (first, second) = (group.steps[0], group.steps[1])
     var validity = group.validity()
-    var values = T[>..](repeating: zero, count: group.count)
+    var values = T[](repeating: zero, count: group.count)
     var isWhole = true
     for at in 0..<group.count {
         let (value, outcome) = made(left[at * first], right[at * second])
@@ -266,7 +266,7 @@ fn compared(_ operation: BinaryOperation, _ count: Int, _ isEqual: (Int) -> Bool
 /// Two runs of bits, one for one, by the byte.
 fn combined(_ a: Bitmap, _ b: Bitmap, _ made: (U8, U8) -> U8) -> Bitmap {
     let (left, right) = (a.bytes, b.bytes)
-    var bytes = U8[>..](repeating: 0, count: left.count)
+    var bytes = U8[](repeating: 0, count: left.count)
     for at in 0..<left.count {
         bytes[at] = made(left[at], right[at])
     }
@@ -372,7 +372,7 @@ fn chosen(_ group: ChunkGroup, _ type: DataType) -> ColumnChunk {
     fn pick<T: PlainData>(_ zero: T) -> U8[:] {
         let values = value.data.reinterpreted(as: T.self)
         let others = other.data.reinterpreted(as: T.self)
-        var made = T[>..](repeating: zero, count: group.count)
+        var made = T[](repeating: zero, count: group.count)
         for at in 0..<group.count {
             made[at] = holds[at] ? values[at * first] : others[at * second]
         }

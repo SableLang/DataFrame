@@ -5,7 +5,7 @@ import Sable.Math
 import Sable.Testing
 import Sable.Time
 
-let numeric: DataType[>..] = [.I8, .I16, .I32, .I64, .U8, .U16, .U32, .U64, .F32, .F64, .Decimal(precision: 9, scale: 2)]
+let numeric: DataType[] = [.I8, .I16, .I32, .I64, .U8, .U16, .U32, .U64, .F32, .F64, .Decimal(precision: 9, scale: 2)]
 
 /// The aggregate of the column over the whole frame.
 fn one(_ column: Column, _ made: (Expr) -> Expr) throws(FrameError) -> Column {
@@ -24,7 +24,7 @@ fn error(_ column: Column, _ made: (Expr) -> Expr) -> String {
 }
 
 /// Every aggregate there is.
-fn every(_ a: Expr) -> Expr[>..] {
+fn every(_ a: Expr) -> Expr[] {
     return [
         a.sum().renamed("sum"),
         a.mean().renamed("mean"),
@@ -59,7 +59,7 @@ fn numbersOfEveryTypeAreAggregated() throws {
 
 @test
 fn resultsHaveTheirTypes() throws {
-    let wanted: (DataType, DataType, DataType, DataType)[>..] = [
+    let wanted: (DataType, DataType, DataType, DataType)[] = [
         (.I8, .I64, .F64, .F64),
         (.I64, .I64, .F64, .F64),
         (.U16, .U64, .F64, .F64),
@@ -77,9 +77,9 @@ fn resultsHaveTheirTypes() throws {
 
 @test
 fn nothingHasNoAggregateButASumAndACount() throws {
-    let nulls: Int?[>..] = [none, none]
+    let nulls: Int?[] = [none, none]
     for type in numeric {
-        for column in [cast(Column(nulls), type), cast(Column([] as Int[>..]), type)] {
+        for column in [cast(Column(nulls), type), cast(Column([] as Int[]), type)] {
             let made = try DataFrame([Series("a", column)]).select(every(col("a")))
             expect(made.rowCount == 1)
             for series in made.columns {
@@ -117,8 +117,8 @@ fn otherTypesAreAggregated() throws {
     expect(try one(bytes) { $0.max() }.value(at: 0, as: U8[:].self)! == high)
     expect(try one(bytes) { $0.uniqueCount() }.toArray(of: Int.self) == [3])
 
-    expect(try one(Column([] as String[>..])) { $0.max() }.toArray(of: String.self) == [none])
-    expect(try one(Column([none] as String?[>..], type: .Categorical)) { $0.min() }.toArray(of: String.self) == [none])
+    expect(try one(Column([] as String[])) { $0.max() }.toArray(of: String.self) == [none])
+    expect(try one(Column([none] as String?[], type: .Categorical)) { $0.min() }.toArray(of: String.self) == [none])
 }
 
 @test
@@ -139,7 +139,7 @@ fn timesAreAggregated() throws {
     expect(try one(spans) { $0.sum() }.toArray(of: Duration.self) == [Duration.seconds(-7)])
     expect(try one(spans) { $0.mean() }.toArray(of: Duration.self) == [Duration.seconds(-4)])
     expect(try one(spans) { $0.max() }.toArray(of: Duration.self) == [Duration.seconds(-3)])
-    expect(try one(Column([none] as Duration?[>..])) { $0.mean() }.nullCount == 1)
+    expect(try one(Column([none] as Duration?[])) { $0.mean() }.nullCount == 1)
 }
 
 @test

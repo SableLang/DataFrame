@@ -24,7 +24,7 @@ fn written(_ frame: DataFrame) -> String {
     return text + frame.table(TableFormat { width: none, rows: 10_000, valueWidth: 400 })
 }
 
-fn texts(_ frame: DataFrame, _ at: Int) -> String?[>..] => frame.columns[at].toArray(of: String.self)
+fn texts(_ frame: DataFrame, _ at: Int) -> String?[] => frame.columns[at].toArray(of: String.self)
 
 fn options(_ change: (inout JsonOptions) -> Void) -> JsonOptions {
     var options = JsonOptions()
@@ -227,7 +227,7 @@ fn whatIsNoJsonIsRefusedWithItsLine() {
 /// Of every type, nested ones too, with nulls at every level.
 fn everything() throws -> DataFrame {
     let numbers = try DataFrame([Series("n", [0, 1, none, -3, 250])])
-    var columns: Expr[>..] = []
+    var columns: Expr[] = []
     let small = when(col("n") > 100, then: 7, otherwise: col("n"))
     for type in [DataType.I8, .I16, .I32, .I64, .F32, .F64, .Bool, .Decimal(precision: 38, scale: 3), .Date, .Duration(unit: .Millisecond)] {
         columns.append(small.cast(to: type).renamed("\(type)"))
@@ -238,18 +238,18 @@ fn everything() throws -> DataFrame {
     }
 
     for unit in [TimeUnit.Second, .Millisecond, .Microsecond, .Nanosecond] {
-        for zone in [none, "UTC", "Europe/Prague"] as String?[>..] {
+        for zone in [none, "UTC", "Europe/Prague"] as String?[] {
             let type = DataType.Datetime(unit: unit, zone: zone)
             columns.append((col("n") * 1_234_567_891).cast(to: type).renamed("\(type)"))
         }
     }
 
     let frame = try numbers.select(columns)
-    let floats: F64?[>..] = [0.1, -0.0, .nan, none, -F64.infinity]
-    let singles: F32?[>..] = [0.1, .infinity, 3.4e38, none, 1e-30]
-    let words: String?[>..] = ["", none, "a,\"b\"\r\n\\c", "\u{1}\u{7F}", "#日本"]
+    let floats = [0.1, -0.0, .nan, none, -F64.infinity]
+    let singles: F32?[] = [0.1, .infinity, 3.4e38, none, 1e-30]
+    let words = ["", none, "a,\"b\"\r\n\\c", "\u{1}\u{7F}", "#日本"]
     var bytes = ColumnBuilder(.Binary)
-    for part in [[0xFF, 0], [], [1], [2, 3, 4], [5]] as U8[>..][>..] {
+    for part in [[0xFF, 0], [], [1], [2, 3, 4], [5]] as U8[][] {
         bytes.append(part as U8[:])
     }
 
@@ -315,7 +315,7 @@ fn threadsAndPiecesChangeNothing() {
     forAll(Gen.number(in: 0...1_000_000)) { seed in
         var random = SeededRandomNumberGenerator(seed: U64(seed))
         fn value(_ depth: Int) -> String {
-            let parts: String[>..] = ["1", "-7", "2.5", "\"x\\n\\\"\"", "\"日\"", "null", "true", "18446744073709551615", "\"2024-01-02\"", " [ ] ", "{}"]
+            let parts = ["1", "-7", "2.5", "\"x\\n\\\"\"", "\"日\"", "null", "true", "18446744073709551615", "\"2024-01-02\"", " [ ] ", "{}"]
             let at = Int.random(in: 0..<(depth == 0 ? parts.count : parts.count + 4), using: &random)
             if at < parts.count {
                 return parts[at]
@@ -325,7 +325,7 @@ fn threadsAndPiecesChangeNothing() {
             return at % 2 == 0 ? "[\(inner.joined(separator: ", "))]" : "{\(inner.enumerated().map { "\"k\($0.0)\": \($0.1)" }.joined(separator: ","))}"
         }
 
-        var lines: String[>..] = []
+        var lines: String[] = []
         for _ in 0..<Int.random(in: 0...25, using: &random) {
             let keys = ["a", "b", "c"].filter { _ in Bool.random(using: &random) }
             lines.append("{\(keys.map { "\"\($0)\":\(value(2))" }.joined(separator: " , "))}")

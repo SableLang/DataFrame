@@ -5,12 +5,12 @@ module DataFrame
 struct WideSums {
     // Without the times that they went past an I128, which are how often up less
     // how often down.
-    private var sums: I128[>..]
-    private var passes: I32[>..]
+    private var sums: I128[]
+    private var passes: I32[]
 
     init(count: Int) {
-        sums = I128[>..](repeating: 0, count: count)
-        passes = I32[>..](repeating: 0, count: count)
+        sums = I128[](repeating: 0, count: count)
+        passes = I32[](repeating: 0, count: count)
     }
 
     mutating fn add(_ value: I128, to group: Int) {
@@ -30,10 +30,10 @@ struct WideSums {
     }
 
     mutating fn grow(to count: Int) {
-        sums.append(contentsOf: I128[>..](repeating: 0, count: count - sums.count))
-        passes.append(contentsOf: I32[>..](repeating: 0, count: count - passes.count))
+        sums.append(contentsOf: I128[](repeating: 0, count: count - sums.count))
+        passes.append(contentsOf: I32[](repeating: 0, count: count - passes.count))
     }
 
     /// Each group's; none past an I128, which only Decimals can be.
-    var totals: I128?[>..] => (0..<sums.count).map { passes[$0] == 0 ? sums[$0] : none }
+    var totals: I128?[] => (0..<sums.count).map { passes[$0] == 0 ? sums[$0] : none }
 }

@@ -20,14 +20,14 @@ struct JsonInference {
     private var isPastDecimal: Bool = false
 
     // What every text makes.
-    private var times: DataType[>..]
+    private var times: DataType[]
 
     // Of the lists' values, if there are lists.
-    private var elements: JsonInference[>..] = []
+    private var elements: JsonInference[] = []
 
     // Of the objects' keys, as they were first seen.
-    private var names: String[>..] = []
-    private var fields: JsonInference[>..] = []
+    private var names: String[] = []
+    private var fields: JsonInference[] = []
     private var places: Dictionary<String, Int> = [:]
 
     init(infersTimes: Bool) {
@@ -131,7 +131,7 @@ struct JsonInference {
     }
 
     /// The columns that the objects are rows of.
-    var columns: Field[>..] => (0..<names.count).map { Field(names[$0], fields[$0].type) }
+    var columns: Field[] => (0..<names.count).map { Field(names[$0], fields[$0].type) }
 
     /// The type that holds all of them, no digit of an integer lost; String, for
     /// each as it is written, where there is no other, and without values.

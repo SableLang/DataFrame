@@ -4,7 +4,7 @@ module DataFrame
 /// among all of the pipeline.
 struct PipelineSegment {
     var reader: any MorselReader
-    var steps: Int[>..] = []
+    var steps: Int[] = []
 
     /// How many rows there were before.
     var row: Int = 0

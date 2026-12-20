@@ -22,11 +22,11 @@ struct FoldedAggregate {
 
     /// Adds what the aggregate at the place came to in each morsel, whose groups are
     /// those given of all.
-    fn adding(_ morsels: GroupedMorsel[>..], at place: Int, _ groups: Int[>..][>..], count: Int) -> FoldedAggregate {
+    fn adding(_ morsels: GroupedMorsel[], at place: Int, _ groups: Int[][], count: Int) -> FoldedAggregate {
         var made = self
         match state {
             case .Counts(var counts) => {
-                counts.append(contentsOf: I64[>..](repeating: 0, count: count - counts.count))
+                counts.append(contentsOf: I64[](repeating: 0, count: count - counts.count))
                 for at in 0..<morsels.count {
                     if case .Counts(let own) = morsels[at].parts[place] {
                         addCounts(&counts, own, groups[at])
@@ -37,7 +37,7 @@ struct FoldedAggregate {
             }
             case .Integers(var sums, var counts) => {
                 sums.grow(to: count)
-                counts.append(contentsOf: I64[>..](repeating: 0, count: count - counts.count))
+                counts.append(contentsOf: I64[](repeating: 0, count: count - counts.count))
                 for at in 0..<morsels.count {
                     if case .Integers(let own, let ownCounts) = morsels[at].parts[place] {
                         sums.add(own, to: groups[at])
@@ -49,7 +49,7 @@ struct FoldedAggregate {
             }
             case .Floats(var sums, var counts) => {
                 sums.grow(to: count)
-                counts.append(contentsOf: I64[>..](repeating: 0, count: count - counts.count))
+                counts.append(contentsOf: I64[](repeating: 0, count: count - counts.count))
                 eachRows(morsels, place, groups, count) { chunk, rows in
                     sums.add(chunk, rows)
                     forEachValid(chunk) { counts[rows.group(of: $0)] += 1 }
@@ -58,18 +58,18 @@ struct FoldedAggregate {
                 made.state = .Floats(sums, counts)
             }
             case .Spreads(var statistics) => {
-                statistics.append(contentsOf: RunningStatistics[>..](repeating: RunningStatistics(), count: count - statistics.count))
+                statistics.append(contentsOf: RunningStatistics[](repeating: RunningStatistics(), count: count - statistics.count))
                 eachRows(morsels, place, groups, count) { addValues(&statistics, $0, $1) }
                 made.state = .Spreads(statistics)
             }
             case .Pairs(var statistics) => {
-                statistics.append(contentsOf: PairStatistics[>..](repeating: PairStatistics(), count: count - statistics.count))
+                statistics.append(contentsOf: PairStatistics[](repeating: PairStatistics(), count: count - statistics.count))
                 eachRows(morsels, place, groups, count) { addPairs(&statistics, $0, $1) }
                 made.state = .Pairs(statistics)
             }
             case .Picked(let before) => {
                 // Those so far are the first of each group.
-                var chunks: ColumnChunk[>..] = before == none ? [] : [before!]
+                var chunks = before == none ? [] : [before!]
                 var ids = (0..<(before?.count ?? 0)).map { $0 }
                 for at in 0..<morsels.count {
                     if case .Picked(let own) = morsels[at].parts[place] {
@@ -161,26 +161,26 @@ struct FoldedAggregate {
 
 /// What is kept of the rows so far. Each array has a place for each group.
 private union AggregateState {
-    Counts(I64[>..])
-    Integers(WideSums, I64[>..])
-    Floats(FloatSums, I64[>..])
-    Spreads(RunningStatistics[>..])
-    Pairs(PairStatistics[>..])
+    Counts(I64[])
+    Integers(WideSums, I64[])
+    Floats(FloatSums, I64[])
+    Spreads(RunningStatistics[])
+    Pairs(PairStatistics[])
     Picked(ColumnChunk?)
 
     /// All of them, with each one's group; how many there were once it had none
     /// twice.
-    Rows(ColumnChunk[>..], Int[>..], compacted: Int)
+    Rows(ColumnChunk[], Int[], compacted: Int)
 }
 
-private fn addCounts(_ counts: inout I64[>..], _ other: I64[>..], _ groups: Int[>..]) {
+private fn addCounts(_ counts: inout I64[], _ other: I64[], _ groups: Int[]) {
     for group in 0..<other.count {
         counts[groups[group]] += other[group]
     }
 }
 
 /// The rows of each morsel, with the group of each among all.
-private fn eachRows(_ morsels: GroupedMorsel[>..], _ place: Int, _ groups: Int[>..][>..], _ count: Int, _ body: (ColumnChunk, Grouping) -> Void) {
+private fn eachRows(_ morsels: GroupedMorsel[], _ place: Int, _ groups: Int[][], _ count: Int, _ body: (ColumnChunk, Grouping) -> Void) {
     for at in 0..<morsels.count {
         guard case .Rows(let chunk) = morsels[at].parts[place] else {
             continue

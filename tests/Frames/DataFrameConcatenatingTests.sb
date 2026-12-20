@@ -13,7 +13,7 @@ fn error(_ body: () throws(FrameError) -> DataFrame) -> String {
     }
 }
 
-fn ints(_ frame: DataFrame, _ name: String) -> Int?[>..] => try! frame.column(name).toArray(of: Int.self)
+fn ints(_ frame: DataFrame, _ name: String) -> Int?[] => try! frame.column(name).toArray(of: Int.self)
 
 @test
 fn rowsFollowRows() throws {
@@ -62,7 +62,7 @@ fn differentSchemasAreRefused() throws {
 
 @test
 fn typesAreWidened() throws {
-    let narrow: I8?[>..] = [1, none]
+    let narrow: I8?[] = [1, none]
     let a = try DataFrame([Series("n", narrow), Series("t", ["a", "b"], type: .Categorical)])
     let b = try DataFrame([Series("n", [300]), Series("t", ["c"])])
     let c = try DataFrame([Series("n", [0.5]), Series("t", ["d"])])

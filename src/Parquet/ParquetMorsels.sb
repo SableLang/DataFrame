@@ -7,15 +7,15 @@ struct ParquetMorsels: MorselReader {
 
     // The row groups that are read, and their places in the file; those before 'next'
     // are done.
-    private let groups: (Int, ParquetRowGroup)[>..]
+    private let groups: (Int, ParquetRowGroup)[]
     private var next: Int = 0
-    private var waiting: ParquetMorsel[>..] = []
+    private var waiting: ParquetMorsel[] = []
     private var isBegun: Bool = false
     private let size: Int
     private let most: Int
     let morselBytes: Int
 
-    init(_ reading: ParquetReading, _ groups: (Int, ParquetRowGroup)[>..], _ options: QueryOptions) {
+    init(_ reading: ParquetReading, _ groups: (Int, ParquetRowGroup)[], _ options: QueryOptions) {
         let rowBytes = bytesPerRow(reading.nodes, groups)
         self.reading = reading
         self.groups = groups.filter { $0.1.rowCount > 0 }
@@ -26,8 +26,8 @@ struct ParquetMorsels: MorselReader {
         morselBytes = size * smaller(rowBytes, (1 << 60) / size)
     }
 
-    mutating fn next(_ count: Int) -> (any Morsel)[>..] {
-        var morsels: (any Morsel)[>..] = []
+    mutating fn next(_ count: Int) -> (any Morsel)[] {
+        var morsels: (any Morsel)[] = []
         while morsels.count < count {
             if waiting.isEmpty {
                 if next == groups.count {
@@ -71,7 +71,7 @@ private struct ParquetMorsel: Morsel {
 
 /// About how many bytes the columns' values take for each row, rather too many: what is
 /// in a dictionary may be there many times.
-private fn bytesPerRow(_ nodes: ParquetNode[>..], _ groups: (Int, ParquetRowGroup)[>..]) -> Int {
+private fn bytesPerRow(_ nodes: ParquetNode[], _ groups: (Int, ParquetRowGroup)[]) -> Int {
     let rows = larger(groups.reduce(0) { $0 + $1.1.rowCount }, 1)
     var bytes = 1
     for column in nodes.flatMap({ $0.columns }) {

@@ -16,5 +16,5 @@ protocol ScanSource {
     /// What reads the columns of the names, in their order. The rows are divided as
     /// the options say, and are the same for any. Rows where the condition does not
     /// hold may be left out; the others have to be all the same.
-    fn reader(_ names: String[>..], where condition: Expr?, _ options: QueryOptions) throws(FrameError) -> any MorselReader
+    fn reader(_ names: String[], where condition: Expr?, _ options: QueryOptions) throws(FrameError) -> any MorselReader
 }

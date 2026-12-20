@@ -73,9 +73,9 @@ private fn levels(_ bytes: inout U8[:], _ encoding: Int, _ count: Int, _ most: I
 
 /// Levels as the first files have them, the first bit of a byte the greatest, as one
 /// run of those that are written now.
-private fn asRuns(_ bytes: U8[:], _ count: Int, _ width: Int) -> U8[>..] {
+private fn asRuns(_ bytes: U8[:], _ count: Int, _ width: Int) -> U8[] {
     var header = U64((count + 7) / 8) << 1 | 1
-    var made: U8[>..] = []
+    var made: U8[] = []
     while header >= 0x80 {
         made.append(U8.truncating(header) | 0x80)
         header >>= 7
@@ -146,7 +146,7 @@ private fn oldLz4(_ bytes: U8[:], _ size: Int) throws(CompressionError) -> U8[:]
     return try Lz4Block.decompress(bytes, maximumLength: size)
 }
 
-private fn hadoopLz4(_ bytes: U8[:], _ size: Int) -> U8[>..]? {
+private fn hadoopLz4(_ bytes: U8[:], _ size: Int) -> U8[]? {
     var made = ByteBuffer()
     var at = 0
     while bytes.count - at >= 8 {

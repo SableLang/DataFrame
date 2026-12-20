@@ -62,7 +62,7 @@ public union DataType {
     List(DataType)
 
     /// A value of each field, read as a `Row`: at least one, no name twice.
-    Struct(Field[>..])
+    Struct(Field[])
 
     /// How its values lie in memory.
     public var physical: PhysicalType {

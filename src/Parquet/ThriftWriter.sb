@@ -2,10 +2,10 @@ module DataFrame
 
 /// Writes Thrift's compact protocol, whose fields go by their numbers, in their order.
 struct ThriftWriter {
-    private(set) var bytes: U8[>..] = []
+    private(set) var bytes: U8[] = []
 
     // The last field of each struct that is open.
-    private var lasts: Int[>..] = [0]
+    private var lasts: Int[] = [0]
 
     init() { }
 
@@ -43,14 +43,14 @@ struct ThriftWriter {
         self.element(body)
     }
 
-    mutating fn ints(_ id: Int, _ values: Int[>..]) {
+    mutating fn ints(_ id: Int, _ values: Int[]) {
         self.list(id, 5, values.count)
         for value in values {
             appendVarint(zigzag(I64(value)), to: &bytes)
         }
     }
 
-    mutating fn texts(_ id: Int, _ values: String[>..]) {
+    mutating fn texts(_ id: Int, _ values: String[]) {
         self.list(id, 8, values.count)
         for value in values {
             self.put(value.utf8.toArray())
@@ -58,7 +58,7 @@ struct ThriftWriter {
     }
 
     /// A list of structs, each of which the body writes the fields of.
-    mutating fn structures<T>(_ id: Int, _ values: T[>..], _ body: (inout ThriftWriter, T) -> Void) {
+    mutating fn structures<T>(_ id: Int, _ values: T[], _ body: (inout ThriftWriter, T) -> Void) {
         self.list(id, 12, values.count)
         for value in values {
             lasts.append(0)
@@ -103,7 +103,7 @@ struct ThriftWriter {
 }
 
 /// A number in as few times seven bits as it takes, the least first.
-fn appendVarint(_ value: U64, to bytes: inout U8[>..]) {
+fn appendVarint(_ value: U64, to bytes: inout U8[]) {
     var rest = value
     while rest >= 0x80 {
         bytes.append(U8.truncating(rest) | 0x80)

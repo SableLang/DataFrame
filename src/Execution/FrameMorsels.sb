@@ -20,8 +20,8 @@ struct FrameMorsels: MorselReader {
         morselBytes = size * rowBytes
     }
 
-    mutating fn next(_ count: Int) -> (any Morsel)[>..] {
-        var morsels: (any Morsel)[>..] = []
+    mutating fn next(_ count: Int) -> (any Morsel)[] {
+        var morsels: (any Morsel)[] = []
         while morsels.count < count && (row < frame.rowCount || !isBegun) {
             let end = smaller(frame.rowCount, row + size)
             morsels.append(FrameMorsel { frame: frame, rows: row..<end })

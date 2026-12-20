@@ -13,7 +13,7 @@ struct ArrowBody {
     private let buffers: U8[:]
 
     /// How many buffers all views before each have besides their own two.
-    private let views: Int[>..]
+    private let views: Int[]
 
     /// How they are compressed, if so: 0 for LZ4 and 1 for Zstd.
     private let codec: Int?
@@ -29,7 +29,7 @@ struct ArrowBody {
     init(_ batch: ArrowBatch, of bytes: U8[:], isMapped: Bool) throws(ArrowFailure) {
         nodes = batch.header.elements(1, of: 16)
         buffers = batch.header.elements(2, of: 16)
-        var views: Int[>..] = [0]
+        var views = [0]
         let counts = batch.header.elements(4, of: 8)
         for at in 0..<(counts.count / 8) {
             let count = counts.readI64(at: at * 8, endian: .Little)
@@ -101,7 +101,7 @@ struct ArrowBody {
             throw ArrowFailure { reason: "a buffer has \(size) bytes" }
         }
 
-        let made: U8[>..]
+        let made: U8[]
         do {
             let limits = DecompressionLimits(maximumLength: Int(size))
             made = match codec! {
@@ -161,8 +161,8 @@ struct ArrowBody {
     }
 
     /// The same, the buffers of the columns decompressed, by several threads.
-    fn open(_ columns: ArrowNode[>..], degree: Int) throws(ArrowFailure) -> ArrowBody {
-        var places: Int[>..] = []
+    fn open(_ columns: ArrowNode[], degree: Int) throws(ArrowFailure) -> ArrowBody {
+        var places: Int[] = []
         for column in columns {
             let (first, last) = (try self.index(column.start), try self.index(column.end))
             places.append(contentsOf: first..<last)

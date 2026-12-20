@@ -46,7 +46,7 @@ extension BoundExpr {
     }
 
     /// What it is made of.
-    var parts: BoundExpr[>..] {
+    var parts: BoundExpr[] {
         get {
             return match node {
                 case .Column(_) | .Value(_) | .RowCount                => []
@@ -116,9 +116,9 @@ private fn isSameValue(_ a: Column, _ b: Column) -> Bool {
 
 /// The expressions that are in those given more than once, the widest, and cost
 /// something to work out.
-fn repeated(in expressions: BoundExpr[:]) -> BoundExpr[>..] {
-    var seen: BoundExpr[>..] = []
-    var found: BoundExpr[>..] = []
+fn repeated(in expressions: BoundExpr[:]) -> BoundExpr[] {
+    var seen: BoundExpr[] = []
+    var found: BoundExpr[] = []
     fn visit(_ expression: BoundExpr) {
         match expression.node {
             case .Column(_) | .Value(_) | .RowCount => return

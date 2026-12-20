@@ -2,8 +2,8 @@ module DataFrame
 
 /// What `DataFrame.joined` is told.
 struct JoinStep {
-    let keys: Expr[>..]
-    let rightKeys: Expr[>..]
+    let keys: Expr[]
+    let rightKeys: Expr[]
     let kind: JoinKind
     let matchesNulls: Bool
     let suffix: String
@@ -21,13 +21,13 @@ struct JoinStep {
     }
 
     /// Where each column of the result comes from, in their order.
-    fn columns(_ left: Schema, _ right: Schema) -> JoinedColumn[>..] {
+    fn columns(_ left: Schema, _ right: Schema) -> JoinedColumn[] {
         if kind == .Semi || kind == .Anti {
             return left.names.map { JoinedColumn { name: $0, own: $0, isLeft: true } }
         }
 
         // A pair of keys that are both columns is one column.
-        var dropped: String[>..] = []
+        var dropped: String[] = []
         for at in 0..<keys.count {
             if let a = keys[at].node.column, let b = rightKeys[at].node.column {
                 dropped.append(kind == .Right ? a : b)
@@ -40,7 +40,7 @@ struct JoinStep {
 }
 
 /// The columns of two sides put beside each other, as `besides` names them.
-fn besideNames(_ left: String[>..], _ right: String[>..], suffix: String) -> JoinedColumn[>..] {
+fn besideNames(_ left: String[], _ right: String[], suffix: String) -> JoinedColumn[] {
     var made = left.map { JoinedColumn { name: $0, own: $0, isLeft: true } }
     for name in right {
         made.append(JoinedColumn { name: left.contains(name) ? name + suffix : name, own: name, isLeft: false })

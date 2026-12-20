@@ -4,7 +4,7 @@ module DataFrame
 /// are made for every value.
 final class RowSource {
     let schema: Schema
-    let columns: Column[>..]
+    let columns: Column[]
 
     init(_ frame: DataFrame) {
         schema = frame.schema

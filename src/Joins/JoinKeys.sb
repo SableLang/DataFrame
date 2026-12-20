@@ -3,21 +3,21 @@ module DataFrame
 /// The keys of both sides of a join, each pair brought to one type, so that equal
 /// ones are stored alike.
 struct JoinKeys {
-    private let left: BoundExpr[>..]
-    private let right: BoundExpr[>..]
+    private let left: BoundExpr[]
+    private let right: BoundExpr[]
 
     /// What each pair is compared as.
-    let types: DataType[>..]
+    let types: DataType[]
 
     /// The columns each pair is of; none where either is worked out.
-    let columns: (Int, Int)?[>..]
+    let columns: (Int, Int)?[]
 
     init(_ leftSchema: Schema, _ rightSchema: Schema, _ leftKeys: Expr[:], _ rightKeys: Expr[:]) throws(FrameError) {
         precondition(leftKeys.count == rightKeys.count, "\(leftKeys.count) keys of the left for \(rightKeys.count) of the right")
-        var left: BoundExpr[>..] = []
-        var right: BoundExpr[>..] = []
-        var types: DataType[>..] = []
-        var columns: (Int, Int)?[>..] = []
+        var left: BoundExpr[] = []
+        var right: BoundExpr[] = []
+        var types: DataType[] = []
+        var columns: (Int, Int)?[] = []
         for at in 0..<leftKeys.count {
             let (first, second) = (leftKeys[at].node, rightKeys[at].node)
             let a = try ExprBinder(leftSchema).bind(first)
@@ -43,8 +43,8 @@ struct JoinKeys {
     }
 
     /// The values of each key for the rows of one side.
-    fn values(of frame: DataFrame, isLeft: Bool) throws(FrameError) -> ColumnChunk[>..] {
-        var chunks: ColumnChunk[>..] = []
+    fn values(of frame: DataFrame, isLeft: Bool) throws(FrameError) -> ColumnChunk[] {
+        var chunks: ColumnChunk[] = []
         for (at, bound) in (isLeft ? left : right).enumerated() {
             chunks.append(try valuesOfKey(bound, as: types[at], frame).whole)
         }
@@ -53,7 +53,7 @@ struct JoinKeys {
     }
 
     /// Those of the left's rows, then those of the right's.
-    fn values(of left: DataFrame, _ right: DataFrame) throws(FrameError) -> ColumnChunk[>..] {
+    fn values(of left: DataFrame, _ right: DataFrame) throws(FrameError) -> ColumnChunk[] {
         let (first, second) = (try self.values(of: left, isLeft: true), try self.values(of: right, isLeft: false))
         return (0..<types.count).map { Column(types[$0], ofChecked: [first[$0], second[$0]]).whole }
     }

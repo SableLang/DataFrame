@@ -7,7 +7,7 @@ import Sable.Time
 struct XlsxPiece {
     /// The number of each row that has a cell with something in it. Where the first of
     /// them have none, they are counted from the piece's first.
-    private(set) var rows: Int[>..] = []
+    private(set) var rows: Int[] = []
 
     /// Whether any row says its number.
     private let isNumbered: Bool
@@ -17,12 +17,12 @@ struct XlsxPiece {
 
     /// The number of its last row, with something in it or not.
     private(set) var last: Int = 0
-    private(set) var columns: XlsxColumn[>..] = []
+    private(set) var columns: XlsxColumn[] = []
 
     /// The texts that no other cell shares.
     private(set) var texts: ColumnChunk
 
-    init(_ bytes: U8[>..], _ formats: XlsxFormats, _ strings: ColumnChunk, _ options: XlsxOptions, isFrom1904: Bool) throws(XlsxFailure) {
+    init(_ bytes: U8[], _ formats: XlsxFormats, _ strings: ColumnChunk, _ options: XlsxOptions, isFrom1904: Bool) throws(XlsxFailure) {
         var builder = ColumnBuilder(.String)
         let nullTexts = options.nullTexts
         let sharedNulls = nullTexts.isEmpty ? [] : (0..<strings.count).filter { nullTexts.contains(.load(from: strings, at: $0)) }.map { F64($0) }
@@ -30,8 +30,8 @@ struct XlsxPiece {
         var row = 0
         var ownLast = 0
         var withoutNumber = 0
-        var ownRows: Int[>..] = []
-        var ownColumns: XlsxColumn[>..] = []
+        var ownRows: Int[] = []
+        var ownColumns: XlsxColumn[] = []
         var column = -1
         // Of the cell.
         var (type, style) = ("n", 0)

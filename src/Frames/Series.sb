@@ -69,7 +69,7 @@ public struct Series {
     }
 
     /// Every value, none for each null, copied out.
-    public fn toArray<T: ColumnElement>(of type: T.Type) -> T?[>..] {
+    public fn toArray<T: ColumnElement>(of type: T.Type) -> T?[] {
         return column.toArray(of: T.self)
     }
 

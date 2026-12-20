@@ -51,7 +51,7 @@ extension DataFrame {
     public static fn readSql(_ rows: RowStream, _ options: SqlOptions = SqlOptions()) async throws -> DataFrame {
         let limit = options.rowLimit ?? .max
         precondition(limit > 0, "frames of \(limit) rows")
-        var columns: SqlColumn[>..] = []
+        var columns: SqlColumn[] = []
         for (at, column) in rows.columns.enumerated() {
             columns.append(SqlColumn(column.name.isEmpty ? "column_\(at + 1)" : column.name, typeName: column.typeName))
         }
@@ -78,7 +78,7 @@ extension DataFrame {
             }
         }
 
-        var made: Series[>..] = []
+        var made: Series[] = []
         for at in 0..<columns.count {
             if count % rowsInChunk != 0 {
                 columns[at].cut()

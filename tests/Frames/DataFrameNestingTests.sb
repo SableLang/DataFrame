@@ -15,8 +15,8 @@ fn error(_ body: () throws(FrameError) -> DataFrame) -> String {
 fn frame() -> DataFrame {
     return try! DataFrame([
         Series("id", [0, 1, 2, 3]),
-        Series("a", [Column([1, none]), none, Column([] as Int[>..]), Column([4])]),
-        Series("b", [Column(["x", "y"]), Column([] as String[>..]), none, Column(["z"])]),
+        Series("a", [Column([1, none]), none, Column([] as Int[]), Column([4])]),
+        Series("b", [Column(["x", "y"]), Column([] as String[]), none, Column(["z"])]),
     ])
 }
 
@@ -45,14 +45,14 @@ fn anEmptyFrameKeepsItsColumns() throws {
 
 @test
 fn listingGoesBack() {
-    forAll { (seeds: U8[>..]) in
+    forAll { (seeds: U8[]) in
         let keys = seeds.map { Int($0 % 5) }
-        let values: Int?[>..] = seeds.map { $0 % 3 == 0 ? none : Int($0) }
+        let values: Int?[] = seeds.map { $0 % 3 == 0 ? none : Int($0) }
         let frame = try! DataFrame([Series("k", keys), Series("v", values)])
         let back = try! frame.grouped(by: [col("k")]).aggregated([col("v").list()]).exploded(["v"])
         // Rows of one key come together, in their order.
         let order = try! frame.withColumns([Expr.rowCount.renamed("n")]).grouped(by: [col("k")]).aggregated([])
-        var expected: Int?[>..] = []
+        var expected: Int?[] = []
         for key in order.columns[0].toArray(of: Int.self) {
             for at in 0..<keys.count {
                 if keys[at] == key! {

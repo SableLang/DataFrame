@@ -22,7 +22,7 @@ extension ColumnChunk {
 
     /// The texts of a String chunk without nulls, each once, and where each of its own
     /// is among them; none where there is none twice.
-    fn withoutRepeats(degree: Int = 1) -> (ColumnChunk, I32[>..])? {
+    fn withoutRepeats(degree: Int = 1) -> (ColumnChunk, I32[])? {
         // Without one of the hashes twice there is none of the texts.
         if !hasRepeats(self.hashes(degree), degree: degree) {
             return none
@@ -33,7 +33,7 @@ extension ColumnChunk {
     }
 
     /// A number for each text, the same for equal ones.
-    private fn hashes(_ degree: Int) -> Int[>..] {
+    private fn hashes(_ degree: Int) -> Int[] {
         let offsets = offsets
         return unsafe {
             data.withPointer { bytes in

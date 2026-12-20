@@ -2,12 +2,12 @@ module DataFrame
 
 /// What types the texts of a column may be, narrowed by each piece of it.
 struct CsvInference {
-    private var types: DataType[>..]
+    private var types: DataType[]
     private var isEmpty: Bool = true
 
     init(infersTimes: Bool) {
-        let others: DataType[>..] = [.Bool, .I64, .F64]
-        let times: DataType[>..] = [.Date, .Datetime(unit: .Microsecond, zone: none), .Datetime(unit: .Microsecond, zone: "UTC")]
+        let others: DataType[] = [.Bool, .I64, .F64]
+        let times: DataType[] = [.Date, .Datetime(unit: .Microsecond, zone: none), .Datetime(unit: .Microsecond, zone: "UTC")]
         types = others
         types.append(contentsOf: infersTimes ? times : [])
     }

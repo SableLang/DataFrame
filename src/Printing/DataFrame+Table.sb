@@ -50,7 +50,7 @@ extension DataFrame: Formattable {
         }
 
         let shown = self.shownColumns(rows, gap: isCut ? first : none, format)
-        var lines: String[>..] = []
+        var lines: String[] = []
         lines.append("\(rowCount) \(rowCount == 1 ? "row" : "rows") × \(columnCount) \(columnCount == 1 ? "column" : "columns")")
         if columnCount == 0 {
             return lines[0]
@@ -88,9 +88,9 @@ extension DataFrame: Formattable {
     /// The columns that fit, in order, one of `…` where others are left out.
     /// Columns are made from both ends in, and no more than can be shown: a
     /// frame may have thousands.
-    fn shownColumns(_ rows: Int[:], gap: Int?, _ format: TableFormat) -> TableColumn[>..] {
-        var left: TableColumn[>..] = []
-        var right: TableColumn[>..] = []
+    fn shownColumns(_ rows: Int[:], gap: Int?, _ format: TableFormat) -> TableColumn[] {
+        var left: TableColumn[] = []
+        var right: TableColumn[] = []
         // What the columns made take: each a space on either side and a line.
         var used = 1
         while left.count + right.count < columnCount && (format.width == none || used <= format.width!) {

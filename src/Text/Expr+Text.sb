@@ -19,7 +19,7 @@ extension Expr {
     /// import Sable.Text
     ///
     /// let frame = try! DataFrame([Series("dish", ["Crème brûlée", "a.b", none])])
-    /// fn has(_ pattern: any Pattern) -> Bool?[>..] {
+    /// fn has(_ pattern: any Pattern) -> Bool?[] {
     ///     return try! frame.select([col("dish").contains(pattern)]).columns[0].toArray(of: Bool.self)
     /// }
     ///
@@ -355,7 +355,7 @@ extension Expr {
     ///
     /// ```sable
     /// let frame = try! DataFrame([Series("a", ["ne\u{301}😀", none])])
-    /// fn length(_ unit: TextUnit) -> Int?[>..] {
+    /// fn length(_ unit: TextUnit) -> Int?[] {
     ///     return try! frame.select([col("a").length(in: unit)]).columns[0].toArray(of: Int.self)
     /// }
     ///

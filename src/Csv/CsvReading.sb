@@ -10,7 +10,7 @@ struct CsvReading {
     let layout: CsvLayout
 
     /// The columns read: their places among the fields, and their types.
-    let columns: (Int, DataType)[>..]
+    let columns: (Int, DataType)[]
     let schema: Schema
 
     /// The rows of a piece, or the first so many, where errors count from its first.

@@ -54,9 +54,9 @@ fn aMissingColumnIsNotAnotherOrder() {
 fn noDifferencesExactlyWhenEqual() {
     forAll(Gen.number(in: 0...1_000_000)) { seed in
         var random = SeededRandomNumberGenerator(seed: U64(seed))
-        var both: Schema[>..] = []
+        var both: Schema[] = []
         for _ in 0..<2 {
-            var fields: Field[>..] = []
+            var fields: Field[] = []
             for name in ["a", "b"] {
                 if Int.random(in: 0...3, using: &random) > 0 {
                     let field = Field(name, Bool.random(using: &random) ? .I64 : .Bool)

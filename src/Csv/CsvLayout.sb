@@ -6,7 +6,7 @@ import Sable.Serialize.Csv
 /// that reads some of them knows.
 struct CsvLayout {
     let dialect: CsvDialect
-    let nullTexts: String[>..]
+    let nullTexts: String[]
     let invalidAsNull: Bool
 
     /// How many columns there are.
@@ -42,8 +42,8 @@ struct CsvLayout {
         return self.finished(&made, rows, bytes)
     }
 
-    private fn finished(_ made: inout CsvColumn[>..], _ rows: Int, _ bytes: U8[:]) -> CsvPiece {
-        var chunks: ColumnChunk[>..] = []
+    private fn finished(_ made: inout CsvColumn[], _ rows: Int, _ bytes: U8[:]) -> CsvPiece {
+        var chunks: ColumnChunk[] = []
         var first: (Int, RowFailure)? = none
         for at in 0..<made.count {
             do {

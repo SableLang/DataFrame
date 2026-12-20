@@ -6,7 +6,7 @@ import Sable.Text
 /// A frame being written in some format, a part of it at a time.
 protocol FrameWriting {
     /// The bytes that come next, one part after another; none at the end.
-    mutating fn next() throws(FrameError) -> U8[>..][>..]
+    mutating fn next() throws(FrameError) -> U8[][]
 }
 
 extension FrameWriting {
@@ -28,8 +28,8 @@ extension FrameWriting {
     }
 
     /// All of it.
-    mutating fn bytes() throws(FrameError) -> U8[>..] {
-        var bytes: U8[>..] = []
+    mutating fn bytes() throws(FrameError) -> U8[] {
+        var bytes: U8[] = []
         while true {
             let parts = try self.next()
             if parts.isEmpty {

@@ -11,8 +11,8 @@ struct RowParts {
     }
 
     /// The next ranges, none at the end.
-    mutating fn next() -> Range<Int>[>..] {
-        var ranges: Range<Int>[>..] = []
+    mutating fn next() -> Range<Int>[] {
+        var ranges: Range<Int>[] = []
         while row < count && ranges.count < partsAtOnce {
             let end = smaller(row + rowsAtOnce, count)
             ranges.append(row..<end)

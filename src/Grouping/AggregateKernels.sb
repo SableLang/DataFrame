@@ -18,7 +18,7 @@ fn aggregated(_ aggregation: Aggregation, _ chunk: ColumnChunk, _ groups: Groupi
         case .List                => lists(chunk, groups, type)
         case .Quantile(let share) => quantiles(chunk, groups, share)
         case .Variance(_) | .StandardDeviation(_) => {
-            var statistics = RunningStatistics[>..](repeating: RunningStatistics(), count: groups.count)
+            var statistics = RunningStatistics[](repeating: RunningStatistics(), count: groups.count)
             addValues(&statistics, chunk, groups)
             return spreads(aggregation, statistics)
         }
@@ -27,7 +27,7 @@ fn aggregated(_ aggregation: Aggregation, _ chunk: ColumnChunk, _ groups: Groupi
 }
 
 fn rowCounts(_ rowCount: Int, _ groups: Grouping) -> ColumnChunk {
-    var counts = I64[>..](repeating: 0, count: groups.count)
+    var counts = I64[](repeating: 0, count: groups.count)
     if groups.step == 0 {
         counts[0] = I64(rowCount)
     } else {
@@ -39,8 +39,8 @@ fn rowCounts(_ rowCount: Int, _ groups: Grouping) -> ColumnChunk {
     return numbers(.I64, counts, none)
 }
 
-fn validCounts(_ chunk: ColumnChunk, _ groups: Grouping) -> I64[>..] {
-    var counts = I64[>..](repeating: 0, count: groups.count)
+fn validCounts(_ chunk: ColumnChunk, _ groups: Grouping) -> I64[] {
+    var counts = I64[](repeating: 0, count: groups.count)
     forEachValid(chunk) { counts[groups.group(of: $0)] += 1 }
     return counts
 }
@@ -61,8 +61,8 @@ fn forEachValid(_ chunk: ColumnChunk, _ body: (Int) -> Void) {
     }
 }
 
-fn uniqueCounts(_ chunk: ColumnChunk, _ groups: Grouping) -> I64[>..] {
-    var counts = I64[>..](repeating: 0, count: groups.count)
+fn uniqueCounts(_ chunk: ColumnChunk, _ groups: Grouping) -> I64[] {
+    var counts = I64[](repeating: 0, count: groups.count)
     let values = byValue(chunk)
     let pairs = distinct(chunk.count) { groups.group(of: $0) * values.count + values.ids[$0] }
     for row in pairs.firsts {
@@ -94,7 +94,7 @@ fn integerSums(_ chunk: ColumnChunk, _ groups: Grouping) -> WideSums {
     }
 }
 
-fn floatSums(_ chunk: ColumnChunk, _ groups: Grouping) -> F64[>..] {
+fn floatSums(_ chunk: ColumnChunk, _ groups: Grouping) -> F64[] {
     var sums = FloatSums(count: groups.count)
     sums.add(chunk, groups)
     return sums.totals
@@ -109,9 +109,9 @@ fn sums(_ chunk: ColumnChunk, _ groups: Grouping, _ type: DataType) throws(RowFa
 }
 
 /// The sums as the type, where each must fit; a none is past an I128.
-fn fittedSums(_ sums: I128?[>..], _ type: DataType) throws(RowFailure) -> ColumnChunk {
+fn fittedSums(_ sums: I128?[], _ type: DataType) throws(RowFailure) -> ColumnChunk {
     fn fitted<T: FixedWidthElement>(_ zero: T, _ fitting: (I128) -> T?) throws(RowFailure) -> ColumnChunk {
-        var values = T[>..](repeating: zero, count: sums.count)
+        var values = T[](repeating: zero, count: sums.count)
         for group in 0..<sums.count {
             guard let sum = sums[group], let value = fitting(sum) else {
                 throw RowFailure { row: group, reason: "the sum does not fit \(type)" }
@@ -140,13 +140,13 @@ fn means(_ chunk: ColumnChunk, _ groups: Grouping, _ type: DataType) throws(RowF
 }
 
 /// The sums divided by the counts, null where there is nothing.
-fn floatMeans(_ sums: F64[>..], _ counts: I64[>..]) -> ColumnChunk {
+fn floatMeans(_ sums: F64[], _ counts: I64[]) -> ColumnChunk {
     let means = (0..<sums.count).map { sums[$0] / F64.converting(larger(Int(counts[$0]), 1)) }
     return numbers(.F64, means, packed(counts.count) { counts[$0] > 0 })
 }
 
 /// The means, as the type, of values of another.
-fn integerMeans(_ sums: I128?[>..], _ counts: I64[>..], _ from: DataType, _ type: DataType) throws(RowFailure) -> ColumnChunk {
+fn integerMeans(_ sums: I128?[], _ counts: I64[], _ from: DataType, _ type: DataType) throws(RowFailure) -> ColumnChunk {
     let count = counts.count
     let validity = packed(count) { counts[$0] > 0 }
     if type == .F64 {
@@ -155,7 +155,7 @@ fn integerMeans(_ sums: I128?[>..], _ counts: I64[>..], _ from: DataType, _ type
     }
 
     if case .Decimal(let precision, let scale) = type, case .Decimal(_, let own) = from {
-        var values = I128[>..](repeating: 0, count: count)
+        var values = I128[](repeating: 0, count: count)
         for group in 0..<count where counts[group] > 0 {
             guard let sum = sums[group], let mean = within(precision, quotient(sum, I128(counts[group]), places: scale - own)) else {
                 throw RowFailure { row: group, reason: "the mean does not fit \(type)" }
@@ -174,9 +174,9 @@ fn integerMeans(_ sums: I128?[>..], _ counts: I64[>..], _ from: DataType, _ type
 
 /// The row of each group's least or greatest value, the first of equal ones;
 /// -1 where all are null.
-fn bestRows(_ chunk: ColumnChunk, _ groups: Grouping, isLeast: Bool) -> Int[>..] {
+fn bestRows(_ chunk: ColumnChunk, _ groups: Grouping, isLeast: Bool) -> Int[] {
     return bestRows(chunk, isLeast) { isBetter in
-        var rows = Int[>..](repeating: -1, count: groups.count)
+        var rows = Int[](repeating: -1, count: groups.count)
         forEachValid(chunk) {
             let group = groups.group(of: $0)
             if rows[group] < 0 || isBetter($0, rows[group]) {
@@ -190,22 +190,22 @@ fn bestRows(_ chunk: ColumnChunk, _ groups: Grouping, isLeast: Bool) -> Int[>..]
 
 /// What is found by which of two rows, neither of them a null's, has the lesser
 /// value, or the greater.
-fn bestRows(_ chunk: ColumnChunk, _ isLeast: Bool, _ find: @escaping ((Int, Int) -> Bool) -> Int[>..]) -> Int[>..] {
-    fn found<K>(_ value: (Int) -> K, _ isBetter: (K, K) -> Bool) -> Int[>..] {
+fn bestRows(_ chunk: ColumnChunk, _ isLeast: Bool, _ find: @escaping ((Int, Int) -> Bool) -> Int[]) -> Int[] {
+    fn found<K>(_ value: (Int) -> K, _ isBetter: (K, K) -> Bool) -> Int[] {
         return find { isBetter(value($0), value($1)) }
     }
 
-    fn ordered<K>(_ value: (Int) -> K, _ before: (K, K) -> Bool) -> Int[>..] {
+    fn ordered<K>(_ value: (Int) -> K, _ before: (K, K) -> Bool) -> Int[] {
         return isLeast ? found(value, before) : found(value) { before($1, $0) }
     }
 
-    fn integers<T: FixedWidthElement & Comparable>(_ type: T.Type) -> Int[>..] {
+    fn integers<T: FixedWidthElement & Comparable>(_ type: T.Type) -> Int[] {
         let values = chunk.values(as: T.self)
         return ordered({ values[$0] }) { $0 < $1 }
     }
 
     // NaN is the worst either way.
-    fn floats<T: FixedWidthElement & FloatingPoint>(_ type: T.Type) -> Int[>..] {
+    fn floats<T: FixedWidthElement & FloatingPoint>(_ type: T.Type) -> Int[] {
         let values = chunk.values(as: T.self)
         return isLeast ? found({ values[$0] }) { isLess($0, $1) } : found({ values[$0] }) { $0 > $1 || ($1 != $1 && $0 == $0) }
     }
@@ -235,8 +235,8 @@ fn bestRows(_ chunk: ColumnChunk, _ isLeast: Bool, _ find: @escaping ((Int, Int)
 }
 
 /// The first or last row of each group; -1 for one of no rows.
-fn endRows(_ chunk: ColumnChunk, _ groups: Grouping, isFirst: Bool) -> Int[>..] {
-    var rows = Int[>..](repeating: -1, count: groups.count)
+fn endRows(_ chunk: ColumnChunk, _ groups: Grouping, isFirst: Bool) -> Int[] {
+    var rows = Int[](repeating: -1, count: groups.count)
     for row in 0..<chunk.count {
         let group = groups.group(of: row)
         if !isFirst || rows[group] < 0 {
@@ -271,7 +271,7 @@ fn picked(_ chunk: ColumnChunk, _ rows: Int[:]) -> ColumnChunk {
 
 /// Each group's values, nulls among them, in the order of their rows.
 fn lists(_ chunk: ColumnChunk, _ groups: Grouping, _ type: DataType) -> ColumnChunk {
-    var ends = I64[>..](repeating: 0, count: groups.count + 1)
+    var ends = I64[](repeating: 0, count: groups.count + 1)
     for row in 0..<chunk.count {
         ends[groups.group(of: row) + 1] += 1
     }
@@ -283,7 +283,7 @@ fn lists(_ chunk: ColumnChunk, _ groups: Grouping, _ type: DataType) -> ColumnCh
     var values = chunk
     if groups.count > 1 {
         var next = ends
-        var rows = Int[>..](repeating: 0, count: chunk.count)
+        var rows = Int[](repeating: 0, count: chunk.count)
         for row in 0..<chunk.count {
             let group = groups.group(of: row)
             rows[Int(next[group])] = row
@@ -297,7 +297,7 @@ fn lists(_ chunk: ColumnChunk, _ groups: Grouping, _ type: DataType) -> ColumnCh
 }
 
 /// A List chunk of the values, where each list ends and the next starts.
-fn listChunk(_ type: DataType, _ offsets: I64[>..], _ values: ColumnChunk, _ validity: Bitmap?) -> ColumnChunk {
+fn listChunk(_ type: DataType, _ offsets: I64[], _ values: ColumnChunk, _ validity: Bitmap?) -> ColumnChunk {
     return ColumnChunk(
         type: type,
         count: offsets.count - 1,
@@ -312,14 +312,14 @@ fn listChunk(_ type: DataType, _ offsets: I64[>..], _ values: ColumnChunk, _ val
 fn quantiles(_ chunk: ColumnChunk, _ groups: Grouping, _ share: F64) -> ColumnChunk {
     // Each group's values side by side, from where the last group's end.
     let counts = validCounts(chunk, groups)
-    var starts: Int[>..] = [0]
+    var starts = [0]
     for count in counts {
         starts.append(starts[starts.count - 1] + Int(count))
     }
 
     let values = chunk.values(as: F64.self)
     var ends = starts
-    var side = F64[>..](repeating: 0, count: starts[groups.count])
+    var side = F64[](repeating: 0, count: starts[groups.count])
     forEachValid(chunk) {
         let group = groups.group(of: $0)
         side[ends[group]] = values[$0]
@@ -331,13 +331,13 @@ fn quantiles(_ chunk: ColumnChunk, _ groups: Grouping, _ share: F64) -> ColumnCh
 }
 
 /// Each group's values to what there is of them.
-fn addValues(_ statistics: inout RunningStatistics[>..], _ chunk: ColumnChunk, _ groups: Grouping) {
+fn addValues(_ statistics: inout RunningStatistics[], _ chunk: ColumnChunk, _ groups: Grouping) {
     let values = chunk.values(as: F64.self)
     forEachValid(chunk) { statistics[groups.group(of: $0)].add(values[$0]) }
 }
 
 /// Each group's variance or standard deviation, null where there are too few values.
-fn spreads(_ aggregation: Aggregation, _ statistics: RunningStatistics[>..]) -> ColumnChunk {
+fn spreads(_ aggregation: Aggregation, _ statistics: RunningStatistics[]) -> ColumnChunk {
     let least = aggregation == .Variance(.Population) || aggregation == .StandardDeviation(.Population) ? 1 : 2
     let made = statistics.map { one in
         if one.count < least {

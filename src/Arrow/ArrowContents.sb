@@ -2,11 +2,11 @@ module DataFrame
 
 /// What an Arrow file or stream has, its values not read.
 struct ArrowContents {
-    private(set) var nodes: ArrowNode[>..] = []
-    private(set) var batches: ArrowBatch[>..] = []
+    private(set) var nodes: ArrowNode[] = []
+    private(set) var batches: ArrowBatch[] = []
 
     /// Each in the batches that its values are in: one, and more that were added to it.
-    private(set) var dictionaries: ArrowBatch[>..][>..] = []
+    private(set) var dictionaries: ArrowBatch[][] = []
 
     init(_ bytes: U8[:]) throws(ArrowFailure) {
         if bytes.starts(with: "FEA1".utf8) {
@@ -98,14 +98,14 @@ struct ArrowContents {
 }
 
 /// The messages of the blocks in a vector of the foot.
-private fn messages(_ bytes: U8[:], _ foot: FlatTable, _ slot: Int, _ kind: ArrowMessageKind) throws(ArrowFailure) -> ArrowMessage[>..] {
+private fn messages(_ bytes: U8[:], _ foot: FlatTable, _ slot: Int, _ kind: ArrowMessageKind) throws(ArrowFailure) -> ArrowMessage[] {
     // Where one is, how long what it says of itself is, and how long its body is.
     let blocks = foot.elements(slot, of: 24)
     if blocks.count != foot.count(slot) * 24 {
         throw ArrowFailure { reason: "its foot is damaged" }
     }
 
-    var made: ArrowMessage[>..] = []
+    var made: ArrowMessage[] = []
     for at in 0..<(blocks.count / 24) {
         let place = blocks.readI64(at: at * 24, endian: .Little)
         if place < 0 || place >= I64(bytes.count) {
@@ -122,4 +122,4 @@ private fn messages(_ bytes: U8[:], _ foot: FlatTable, _ slot: Int, _ kind: Arro
     return made
 }
 
-private let fileMark: U8[>..] = "ARROW1".utf8.toArray()
+private let fileMark: U8[] = "ARROW1".utf8.toArray()

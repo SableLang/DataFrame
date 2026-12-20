@@ -5,7 +5,7 @@ import Sable.Testing
 
 @test
 fn eachUnitDividesASecond() {
-    let units: TimeUnit[>..] = [.Second, .Millisecond, .Microsecond, .Nanosecond]
+    let units: TimeUnit[] = [.Second, .Millisecond, .Microsecond, .Nanosecond]
     expect(units.map { $0.perSecond } == [1, 1000, 1000000, 1000000000])
     for unit in units {
         expect(unit.perSecond * unit.nanoseconds == 1000000000)

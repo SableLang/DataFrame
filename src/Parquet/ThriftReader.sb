@@ -97,10 +97,10 @@ struct ThriftReader {
     }
 
     /// The elements of a list of structs.
-    mutating fn structs<T>(_ type: ThriftType, _ read: (inout ThriftReader) throws(ParquetFailure) -> T) throws(ParquetFailure) -> T[>..] {
+    mutating fn structs<T>(_ type: ThriftType, _ read: (inout ThriftReader) throws(ParquetFailure) -> T) throws(ParquetFailure) -> T[] {
         let (element, count) = try self.list(type)
         try self.check(element)
-        var made: T[>..] = []
+        var made: T[] = []
         for _ in 0..<count {
             made.append(try read(&self))
         }

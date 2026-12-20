@@ -37,7 +37,7 @@ final class CsvSource: ScanSource {
 
     fn isSame(as other: any ScanSource) -> Bool => (other as? CsvSource) === self
 
-    fn reader(_ names: String[>..], where condition: Expr?, _ options: QueryOptions) throws(FrameError) -> any MorselReader {
+    fn reader(_ names: String[], where condition: Expr?, _ options: QueryOptions) throws(FrameError) -> any MorselReader {
         let bytes = try input.open()
         let (found, start) = try header(bytes, input.name, self.options)
         if found != schema.names {
@@ -69,8 +69,8 @@ private let csvGrowth: Int = 8
 /// Smaller pieces would cost more to hand out than to read.
 private let leastPiece: Int = 1 << 12
 
-private fn taken(_ pieces: inout CsvPieces, _ count: Int) -> Range<Int>[>..] {
-    var ranges: Range<Int>[>..] = []
+private fn taken(_ pieces: inout CsvPieces, _ count: Int) -> Range<Int>[] {
+    var ranges: Range<Int>[] = []
     while ranges.count < count, let range = pieces.next() {
         ranges.append(range)
     }
@@ -79,7 +79,7 @@ private fn taken(_ pieces: inout CsvPieces, _ count: Int) -> Range<Int>[>..] {
 }
 
 /// The names of the columns, and where the records after the header begin.
-private fn header(_ bytes: U8[:], _ source: String, _ options: CsvOptions) throws(FrameError) -> (String[>..], Int) {
+private fn header(_ bytes: U8[:], _ source: String, _ options: CsvOptions) throws(FrameError) -> (String[], Int) {
     let start = firstRecord(bytes, options.dialect)
     if start == bytes.count {
         return (options.schema?.names ?? [], start)
@@ -123,14 +123,14 @@ private fn firstRecord(_ bytes: U8[:], _ dialect: CsvDialect) -> Int {
 }
 
 /// The columns, of the types given and those that the rows have.
-private fn inferred(_ bytes: U8[:], _ names: String[>..], from start: Int, _ source: String, _ options: CsvOptions) throws(FrameError) -> Schema {
+private fn inferred(_ bytes: U8[:], _ names: String[], from start: Int, _ source: String, _ options: CsvOptions) throws(FrameError) -> Schema {
     for (name, _) in options.types {
         if !names.contains(name) {
             throw .UnknownColumn(name: name, known: names)
         }
     }
 
-    let columns: (Int, DataType)[>..] = (0..<names.count).filter { options.types[names[$0]] == none }.map { ($0, .String) }
+    let columns: (Int, DataType)[] = (0..<names.count).filter { options.types[names[$0]] == none }.map { ($0, .String) }
     let layout = CsvLayout { dialect: options.dialect, nullTexts: options.nullTexts, invalidAsNull: false, width: names.count }
     let fresh = CsvInference(infersTimes: options.infersTimes)
     var found = columns.map { _ in fresh }

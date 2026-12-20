@@ -20,7 +20,7 @@ struct JoinOrdering {
             return made
         }
 
-        var inputs: PlanNode[>..] = []
+        var inputs: PlanNode[] = []
         for input in node.inputs {
             inputs.append(try self.ordered(input))
         }

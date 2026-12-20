@@ -11,12 +11,12 @@ let micro: DataType = .Datetime(unit: .Microsecond, zone: none)
 let nano: DataType = .Datetime(unit: .Nanosecond, zone: none)
 
 /// The column that the values make where the database calls its type so.
-async fn column(_ typeName: String, _ values: DataValue[>..]) throws -> Series {
-    let frame = try await DataFrame.readSql(try await TypedDriver([("v", typeName)], values.map { [$0] as DataValue[>..] }).query())
+async fn column(_ typeName: String, _ values: DataValue[]) throws -> Series {
+    let frame = try await DataFrame.readSql(try await TypedDriver([("v", typeName)], values.map { [$0] as DataValue[] }).query())
     return frame.columns[0]
 }
 
-fn texts(_ series: Series) throws -> String?[>..] {
+fn texts(_ series: Series) throws -> String?[] {
     return try DataFrame([series]).select([col("v").cast(to: .String)]).columns[0].toArray(of: String.self)
 }
 
@@ -33,7 +33,7 @@ class DataFrameSqlTests {
                 ("ok", ""), ("int", ""), ("float", ""), ("exact", ""), ("text", ""), ("bytes", ""), ("id", ""), ("day", ""), ("time", ""), ("at", ""),
                 ("moment", ""), ("long", ""), ("nothing", ""), ("", ""),
             ], [
-                DataValue[>..](repeating: .Null, count: 14),
+                DataValue[](repeating: .Null, count: 14),
                 [
                     .Bool(true), .Int(-7), .Float(0.5), .Decimal(Decimal(1999, scale: 2)), .Text("漢字"), .Bytes([0, 255]), .Uuid(id), .Date(day),
                     .Time(TimeOfDay.of(hour: 6, minute: 30)!), .DateTime(moment("2026-12-17T13:45:30.25")),
@@ -41,7 +41,7 @@ class DataFrameSqlTests {
                 ],
             ]).query()
         )
-        let expected: DataType[>..] = [
+        let expected: DataType[] = [
             .Bool, .I64, .F64, .Decimal(precision: 38, scale: 2), .String, .Binary, .String, .Date, .Duration(unit: .Microsecond), micro,
             .Datetime(unit: .Microsecond, zone: "UTC"), .Duration(unit: .Microsecond), .String, .I64,
         ]
@@ -128,7 +128,7 @@ class DataFrameSqlTests {
     /// A column that no type is said of holds what comes.
     @test
     async fn typesThatMeet() throws {
-        async fn met(_ values: DataValue[>..]) throws -> (DataType, String?[>..]) {
+        async fn met(_ values: DataValue[]) throws -> (DataType, String?[]) {
             let series = try await column("", values)
             return (series.type, try texts(series))
         }
@@ -158,7 +158,7 @@ class DataFrameSqlTests {
     async fn rowsInChunks() throws {
         let count = 140_000
         let driver = TypedDriver([("id", "bigint"), ("late", ""), ("more", "")], (0..<count).map { at in
-            [.Int(at), at < 135_000 ? .Null : .Text("x"), at < 139_999 ? .Int(at) : .Float(0.5)] as DataValue[>..]
+            [.Int(at), at < 135_000 ? .Null : .Text("x"), at < 139_999 ? .Int(at) : .Float(0.5)] as DataValue[]
         })
 
         let frame = try await DataFrame.readSql(try await driver.query())

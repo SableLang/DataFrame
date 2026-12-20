@@ -6,8 +6,8 @@ import Sable.Concurrency
 /// more than a few are there at once: several threads take a morsel each through all
 /// of the steps, and what comes out is taken in the order of the rows.
 struct Pipeline {
-    private var segments: PipelineSegment[>..]
-    private var steps: MorselStep[>..] = []
+    private var segments: PipelineSegment[]
+    private var steps: MorselStep[] = []
 
     /// How many bytes it holds of the budget until it has run.
     var held: Int = 0
@@ -17,7 +17,7 @@ struct Pipeline {
     }
 
     /// The rows of one after those of another.
-    init(_ pipelines: Pipeline[>..]) {
+    init(_ pipelines: Pipeline[]) {
         segments = []
         for pipeline in pipelines {
             for segment in pipeline.segments {
@@ -51,10 +51,10 @@ struct Pipeline {
         mayStopEarly: Bool = false,
         bytes: (T) -> Int,
         _ finish: @Sendable (DataFrame) throws(FrameError) -> T,
-        _ take: (T[>..]) throws(FrameError) -> Bool
+        _ take: (T[]) throws(FrameError) -> Bool
     ) throws(FrameError) {
         // The rows that each step, and then the last stage, was given.
-        var given = Int[>..](repeating: 0, count: steps.count + 1)
+        var given = Int[](repeating: 0, count: steps.count + 1)
         let most = options.threads * morselsPerThread
         var wanted = mayStopEarly ? 1 : most
         while true {
@@ -65,7 +65,7 @@ struct Pipeline {
 
             wanted = smaller(wanted * 2, most)
             let outcomes = batch.parallel.withDegree(options.degree).withGrain(1).map { $0.run(limit: none, finish) }
-            var values: T[>..] = []
+            var values: T[] = []
             for (at, outcome) in outcomes.enumerated() {
                 if let value = outcome.value {
                     values.append(value)
@@ -95,8 +95,8 @@ struct Pipeline {
     }
 
     /// As many morsels as there is room for, but one at least; none at the end.
-    private mutating fn next(_ count: Int, _ budget: MemoryBudget) -> PipelineMorsel[>..] {
-        var batch: PipelineMorsel[>..] = []
+    private mutating fn next(_ count: Int, _ budget: MemoryBudget) -> PipelineMorsel[] {
+        var batch: PipelineMorsel[] = []
         var room = budget.left.map { $0 / 2 } ?? .max
         for at in 0..<segments.count {
             let size = larger(segments[at].reader.morselBytes, 1)
@@ -120,7 +120,7 @@ struct Pipeline {
         return batch
     }
 
-    private mutating fn count(_ rows: Int[>..], _ segment: Int, _ given: inout Int[>..]) {
+    private mutating fn count(_ rows: Int[], _ segment: Int, _ given: inout Int[]) {
         segments[segment].row += rows[0]
         for (at, step) in segments[segment].steps.enumerated() {
             given[step] += rows[at + 1]

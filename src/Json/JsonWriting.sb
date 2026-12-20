@@ -11,8 +11,8 @@ struct JsonWriting: FrameWriting {
     private var rows: RowParts
 
     // The array's brackets, unless they are written.
-    private var opening: U8[>..][>..]
-    private var closing: U8[>..][>..]
+    private var opening: U8[][]
+    private var closing: U8[][]
 
     init(_ frame: DataFrame, isLines: Bool) {
         self.frame = frame
@@ -22,7 +22,7 @@ struct JsonWriting: FrameWriting {
         closing = isLines ? [] : [[0x5D]]
     }
 
-    mutating fn next() throws(FrameError) -> U8[>..][>..] {
+    mutating fn next() throws(FrameError) -> U8[][] {
         if !opening.isEmpty {
             let bytes = opening
             opening = []
@@ -41,8 +41,8 @@ struct JsonWriting: FrameWriting {
     }
 }
 
-private fn written(_ frame: DataFrame, _ rows: Range<Int>, _ isLines: Bool) throws(FrameError) -> U8[>..] {
-    var cells: JsonCells[>..] = []
+private fn written(_ frame: DataFrame, _ rows: Range<Int>, _ isLines: Bool) throws(FrameError) -> U8[] {
+    var cells: JsonCells[] = []
     for series in frame.columns {
         do {
             cells.append(try JsonCells(series.column.sliced(rows).rechunked().chunks[0]))

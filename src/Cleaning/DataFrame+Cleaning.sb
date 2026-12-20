@@ -14,7 +14,7 @@ extension DataFrame {
     public fn droppingNulls(in expressions: Expr[:]? = none) throws(FrameError) -> DataFrame {
         let binder = ExprBinder(schema)
         let evaluator = ExprEvaluator(self)
-        var isKept = Bool[>..](repeating: true, count: rowCount)
+        var isKept = Bool[](repeating: true, count: rowCount)
         for expression in expressions?.toArray() ?? self.everyColumn {
             let column = try evaluator.rows(of: try binder.bind(expression.node))
             for (at, chunk) in column.chunks.enumerated() where chunk.validity != none {
@@ -69,5 +69,5 @@ extension DataFrame {
         return try counts.sorted(by: [col(name).descending()])
     }
 
-    private var everyColumn: Expr[>..] => schema.names.map { col($0) }
+    private var everyColumn: Expr[] => schema.names.map { col($0) }
 }

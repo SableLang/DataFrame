@@ -31,8 +31,8 @@ fn everyAggregateIsOfItsGroup() throws {
         price.standardDeviation(.Population).renamed("deviation"),
     ])
     expect(made.rowCount == 3 && made.columns[0].toArray(of: String.self) == ["b", "a", none])
-    fn integers(_ name: String) -> Int?[>..] => try! made.column(name).toArray(of: Int.self)
-    fn floats(_ name: String) -> F64?[>..] => try! made.column(name).toArray(of: F64.self)
+    fn integers(_ name: String) -> Int?[] => try! made.column(name).toArray(of: Int.self)
+    fn floats(_ name: String) -> F64?[] => try! made.column(name).toArray(of: F64.self)
 
     expect(integers("rowCount") == [3, 2, 2] && integers("count") == [2, 2, 1] && integers("unique") == [3, 2, 2])
     expect(floats("price") == [30, 8, 3] && floats("mean") == [15, 4, 3])
@@ -73,7 +73,7 @@ fn severalKeysMakeAGroupOfEachPair() throws {
 fn everyTypeIsAKey() throws {
     let noon = UtcDateTime.unixEpoch
     let (one, two): (U8[:], U8[:]) = ([1], [1, 2])
-    var keys: Column[>..] = [
+    var keys = [
         Column([true, none, false, true, none]),
         Column(["x", none, "y", "x", none]),
         Column(["x", none, "y", "x", none], type: .Categorical),
@@ -179,8 +179,8 @@ fn anErrorNamesTheGroup() throws {
 
 @test
 fn groupsAreThoseOfAPlainCount() {
-    forAll { (seeds: U16[>..]) in
-        let keys: Int?[>..] = seeds.map { $0 % 11 == 0 ? none : Int($0 % 7) }
+    forAll { (seeds: U16[]) in
+        let keys: Int?[] = seeds.map { $0 % 11 == 0 ? none : Int($0 % 7) }
         let values = seeds.map { Int($0) }
         let frame = try! DataFrame([Series("k", keys), Series("v", values)])
         let made = try! frame.grouped(by: [col("k")]).aggregated([Expr.rowCount, col("v").sum(), col("v").max().renamed("max")])
@@ -206,9 +206,9 @@ fn groupsAreThoseOfAPlainCount() {
 }
 
 /// Each group's keys and how many rows it has, found one row at a time.
-private fn counted(_ keys: String[:]) -> (String, Int)[>..] {
+private fn counted(_ keys: String[:]) -> (String, Int)[] {
     var places: Dictionary<String, Int> = [:]
-    var made: (String, Int)[>..] = []
+    var made: (String, Int)[] = []
     for key in keys {
         let place = places.orInsert(key, made.count)
         if place == made.count {
@@ -224,12 +224,12 @@ private fn counted(_ keys: String[:]) -> (String, Int)[>..] {
 @test
 fn anyIntegersAreGrouped() throws {
     // Near each other and far apart, and so many keys that no number has them all.
-    let far: Int?[>..] = [.min, .max, 0, none, .max, .min]
-    let near: I8?[>..] = [-128, 127, -128, none, 127, -128]
-    let large: U64?[>..] = [.max, .max - 1, .max, 0, .max - 1, .max]
-    let wide: Int?[>..] = [5, 1 << 38, 5, 0, none, 5]
+    let far: Int?[] = [.min, .max, 0, none, .max, .min]
+    let near: I8?[] = [-128, 127, -128, none, 127, -128]
+    let large: U64?[] = [.max, .max - 1, .max, 0, .max - 1, .max]
+    let wide = [5, 1 << 38, 5, 0, none, 5]
     let frame = try DataFrame([Series("a", far), Series("b", near), Series("c", large), Series("d", wide), Series("e", wide)])
-    for names in [["a"], ["b"], ["c"], ["d"], ["a", "b", "c"], ["d", "e", "b"]] as String[>..][>..] {
+    for names in [["a"], ["b"], ["c"], ["d"], ["a", "b", "c"], ["d", "e", "b"]] as String[][] {
         let found = try frame.grouped(by: names.map { col($0) }).aggregated([Expr.rowCount.renamed("n")])
         let keys = (0..<6).map { row in
             names.map { name in name == "a" ? "\(far[row]:?)" : name == "b" ? "\(near[row]:?)" : name == "c" ? "\(large[row]:?)" : "\(wide[row]:?)" }.joined(separator: " ")
@@ -244,7 +244,7 @@ fn manyGroupsAreThoseOfEachRow() throws {
     let count = 300_000
     let a = (0..<count).map { ($0 * 7919) % 100_003 }
     let b = (0..<count).map { ($0 % 3 == 0) ? none : ($0 % 1000) * 1_000_003 }
-    let frame = try DataFrame([Series("a", a), Series("b", b as Int?[>..])])
+    let frame = try DataFrame([Series("a", a), Series("b", b as Int?[])])
     let keys = (0..<count).map { "\(a[$0]) \(b[$0]:?)" }
     let expected = counted(keys)
     for degree in [1, 4] {

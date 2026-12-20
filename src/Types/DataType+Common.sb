@@ -105,7 +105,7 @@ fn commonType(_ a: DataType, _ b: DataType) -> DataType? {
             return .List(common)
         }
         case (.Struct(let fields), .Struct(let others)) => {
-            var made: Field[>..] = []
+            var made: Field[] = []
             for at in 0..<smaller(fields.count, others.count) {
                 guard fields[at].name == others[at].name, let common = commonType(fields[at].type, others[at].type) else {
                     return none

@@ -9,7 +9,7 @@ private fn csv(_ frame: DataFrame) -> String => try! frame.toCsv().replacing("\r
 
 @suite
 class XlsxOptionsTests {
-    private let bytes: U8[>..]
+    private let bytes: U8[]
 
     init() throws {
         bytes = try DataFrame([

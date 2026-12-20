@@ -2,7 +2,7 @@ module DataFrame
 
 /// Works out bound expressions over a frame's columns.
 struct ExprEvaluator {
-    let columns: Series[>..]
+    let columns: Series[]
     let rowCount: Int
 
     /// What aggregates are over.
@@ -14,11 +14,11 @@ struct ExprEvaluator {
     /// What is worked out once for all that use it.
     let shared: SharedValues?
 
-    init(_ frame: DataFrame, _ groups: Grouping = Grouping.whole, sharing shared: BoundExpr[>..] = []) {
+    init(_ frame: DataFrame, _ groups: Grouping = Grouping.whole, sharing shared: BoundExpr[] = []) {
         self.init(frame.columns, rowCount: frame.rowCount, groups, isPartitioned: false, shared.isEmpty ? none : SharedValues(shared))
     }
 
-    init(_ columns: Series[>..], rowCount: Int, _ groups: Grouping, isPartitioned: Bool, _ shared: SharedValues? = none) {
+    init(_ columns: Series[], rowCount: Int, _ groups: Grouping, isPartitioned: Bool, _ shared: SharedValues? = none) {
         self.columns = columns
         self.rowCount = rowCount
         self.groups = groups
@@ -64,7 +64,7 @@ struct ExprEvaluator {
                 }
             }
             case .Structure(let operands, let isWhole) => {
-                var columns: Column[>..] = []
+                var columns: Column[] = []
                 for operand in operands {
                     columns.append(try self.evaluate(operand))
                 }
@@ -119,7 +119,7 @@ struct ExprEvaluator {
     /// What is made of each chunk of the operand, given its first row too.
     fn eachChunk(_ bound: BoundExpr, _ operand: BoundExpr, _ made: (ColumnChunk, Int) throws(RowFailure) -> ColumnChunk) throws(FrameError) -> Column {
         let column = try self.evaluate(operand)
-        var chunks: ColumnChunk[>..] = []
+        var chunks: ColumnChunk[] = []
         for (at, chunk) in column.chunks.enumerated() {
             do {
                 chunks.append(try made(chunk, column.starts[at]))
@@ -132,7 +132,7 @@ struct ExprEvaluator {
     }
 
     fn each(_ bound: BoundExpr, _ operands: BoundExpr[:], _ columns: Column[:], _ made: (ChunkGroup) throws(RowFailure) -> ColumnChunk) throws(FrameError) -> Column {
-        var constant: Bool[>..] = []
+        var constant: Bool[] = []
         for operand in operands {
             constant.append(operand.isConstant)
         }
@@ -145,7 +145,7 @@ struct ExprEvaluator {
             }
         }
 
-        var chunks: ColumnChunk[>..] = []
+        var chunks: ColumnChunk[] = []
         for group in ChunkGroup.of(even, constant: constant) {
             do {
                 chunks.append(try made(group))
@@ -167,7 +167,7 @@ struct ExprEvaluator {
     }
 
     /// The rows sorted by the keys; none where they are in that order.
-    fn order(by keys: BoundExpr[:], _ sorting: SortKey[:]) throws(FrameError) -> Int[>..]? {
+    fn order(by keys: BoundExpr[:], _ sorting: SortKey[:]) throws(FrameError) -> Int[]? {
         var order = (0..<rowCount).map { $0 }
 
         // By the last key first: each sort is stable, so it keeps the order of
@@ -185,7 +185,7 @@ struct ExprEvaluator {
     /// The expression over the rows with equal keys, within the groups there
     /// are already.
     fn over(_ operand: BoundExpr, _ keys: BoundExpr[:], _ order: BoundExpr[:], _ sorting: SortKey[:]) throws(FrameError) -> Column {
-        var chunks: ColumnChunk[>..] = []
+        var chunks: ColumnChunk[] = []
         for key in keys {
             chunks.append(try self.rows(of: key).whole)
         }
@@ -200,7 +200,7 @@ struct ExprEvaluator {
 
         // Worked out on the rows in that order, and put back after.
         let sorted = columns.map { operand.source.uses($0.name) ? Series($0.name, Column($0.column.whole.taking(order))) : $0 }
-        var places = Int[>..](repeating: 0, count: rowCount)
+        var places = Int[](repeating: 0, count: rowCount)
         for (place, row) in order.enumerated() {
             places[row] = place
         }
@@ -216,7 +216,7 @@ struct ExprEvaluator {
         }
     }
 
-    fn partitioned(_ columns: Series[>..], _ keys: ColumnChunk[:]) -> ExprEvaluator {
+    fn partitioned(_ columns: Series[], _ keys: ColumnChunk[:]) -> ExprEvaluator {
         return ExprEvaluator(columns, rowCount: rowCount, keys.isEmpty ? .whole : .by(keys), isPartitioned: true)
     }
 

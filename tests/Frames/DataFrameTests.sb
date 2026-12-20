@@ -72,7 +72,7 @@ fn columnsOfOtherChunksMakeOneFrame() throws {
 
 @test
 fn framesAndSlicesShareTheirColumnsMemory() throws {
-    let values: I64[>..] = [1, 2, 3, 4]
+    let values: I64[] = [1, 2, 3, 4]
     let frame = try DataFrame([Series("n", Column(sharing: values, type: .I64))])
     let ours = unsafe {
         values.withPointer { $0.address }
@@ -96,9 +96,9 @@ fn format(width: Int?, rows: Int = 10, valueWidth: Int = 32) -> TableFormat {
 }
 
 // The values of a table of one column, as they are padded.
-fn cells(_ series: Series, _ shown: TableFormat = format(width: none)) -> String[>..] {
+fn cells(_ series: Series, _ shown: TableFormat = format(width: none)) -> String[] {
     let lines = (try! DataFrame([series])).table(shown).split(separator: '\n')
-    var cells: String[>..] = []
+    var cells: String[] = []
     for line in lines[5..<(lines.count - 1)] {
         cells.append(line.toString().replacing("│ ", with: "").replacing(" │", with: ""))
     }
@@ -146,7 +146,7 @@ fn aLongFramesMiddleRowsAreLeftOut() throws {
 
 @test
 fn aWideFramesMiddleColumnsAreLeftOut() throws {
-    var columns: Series[>..] = []
+    var columns: Series[] = []
     for at in 0..<1000 {
         columns.append(Series("c\(at)", [at]))
     }
@@ -228,12 +228,12 @@ fn numbersLineUp() throws {
 
 @test
 fn decimalsAreExact() throws {
-    let prices: Decimal?[>..] = [Decimal(-5 as I128, scale: 2), none, Decimal(12)]
+    let prices = [Decimal(-5 as I128, scale: 2), none, Decimal(12)]
     expect(try cells(Series("a long enough name", prices)) == ["             -0.05", "              null", "             12.00"])
     expect(try cells(Series("a long enough name", [Decimal(0), Decimal(7)])) == ["                 0", "                 7"])
     // More digits than a Decimal of Sable's holds.
     let ten: I128 = 10
-    let column = Column(sharing: [ten.pow(37) + 1] as I128[>..], type: .Decimal(precision: 38, scale: 1))
+    let column = Column(sharing: [ten.pow(37) + 1] as I128[], type: .Decimal(precision: 38, scale: 1))
     expect(cells(Series("a", column)) == ["1" + "0".repeated(35) + "0.1"])
 }
 
@@ -260,7 +260,7 @@ fn datesAndTimesAreConsistent() throws {
 fn durationsAreInTheirOwnUnits() throws {
     expect(try cells(Series("a", [Duration.seconds(90), none, Duration.milliseconds(-12)])) == ["      1m 30s", "        null", "       -12ms"])
     // What another program may have written, and no type of Sable's holds.
-    let ends = [.max, .min] as I64[>..]
+    let ends = [.max, .min] as I64[]
     expect(cells(Series("a", Column(sharing: ends, type: .Duration(unit: .Second)))) == [" 9223372036854775807s", "-9223372036854775808s"])
     // A moment any second an Int counts is, a local time past the last one too.
     let far = Column(sharing: ends, type: .Datetime(unit: .Second, zone: none))
@@ -271,12 +271,12 @@ fn durationsAreInTheirOwnUnits() throws {
     let furthest = Column(sharing: ends, type: .Datetime(unit: .Nanosecond, zone: none))
     expect(cells(Series("a", furthest)) == ["2262-04-11 23:47:16.854775807", "1677-09-21 00:12:43.145224192"])
 
-    expect(cells(Series("a", Column(sharing: [I32.max, I32.min] as I32[>..], type: .Date))) == ["+5881580-07-11", "-5877641-06-23"])
+    expect(cells(Series("a", Column(sharing: [I32.max, I32.min] as I32[], type: .Date))) == ["+5881580-07-11", "-5877641-06-23"])
 }
 
 @test
 fn binaryIsHexadecimal() {
-    let bytes: U8[>..] = [0x6A, 0x0F, 0xFF, 0x00]
+    let bytes: U8[] = [0x6A, 0x0F, 0xFF, 0x00]
     expect(cells(Series("a", [bytes[0..<2], bytes[0..<0]])) == ["0x6A0F", "0x    "])
     expect(cells(Series("a", [bytes[0..<4]]), format(width: none, valueWidth: 6)) == ["0x6A0…"])
 }
@@ -290,9 +290,9 @@ fn categoriesAreTheirText() {
 fn noTableIsWiderThanAsked() {
     forAll(Gen.number(in: 0...1_000_000)) { seed in
         var random = SeededRandomNumberGenerator(seed: U64(seed))
-        var columns: Series[>..] = []
+        var columns: Series[] = []
         for at in 0..<Int.random(in: 1...6, using: &random) {
-            var values: String[>..] = []
+            var values: String[] = []
             for _ in 0..<3 {
                 let letter = Bool.random(using: &random) ? "x" : "日"
                 values.append(letter.repeated(.random(in: 0...20, using: &random)))

@@ -20,10 +20,10 @@ public struct Column {
     /// Its chunks, in order; none of them is empty. Each Categorical chunk
     /// has categories of its own, so codes are compared only within one:
     /// `rechunked` makes them one.
-    public let chunks: ColumnChunk[>..]
+    public let chunks: ColumnChunk[]
 
     // Where each chunk starts, and where the last ends.
-    let starts: Int[>..]
+    let starts: Int[]
 
     /// A column of chunks, which must all be of the type.
     public init(type: DataType, chunks: ColumnChunk[:]) throws(ColumnError) {
@@ -83,7 +83,7 @@ public struct Column {
     /// ```sable
     /// import Sable.Time
     ///
-    /// let seconds: I64[>..] = [0, 86400]
+    /// let seconds: I64[] = [0, 86400]
     /// let times = Column(sharing: seconds, type: .Datetime(unit: .Second, zone: none))
     /// assert(times.value(at: 1, as: LocalDateTime.self)!.day == 2)
     /// ```
@@ -102,8 +102,8 @@ public struct Column {
     }
 
     init(_ type: DataType, ofChecked chunks: ColumnChunk[:]) {
-        var kept: ColumnChunk[>..] = []
-        var starts: Int[>..] = [0]
+        var kept: ColumnChunk[] = []
+        var starts = [0]
         for chunk in chunks {
             if chunk.count > 0 {
                 kept.append(chunk)
@@ -146,9 +146,9 @@ public struct Column {
     }
 
     /// Every value, none for each null, copied out.
-    public fn toArray<T: ColumnElement>(of type: T.Type) -> T?[>..] {
+    public fn toArray<T: ColumnElement>(of type: T.Type) -> T?[] {
         precondition(T.isStored(in: self.type), "a column of \(self.type) is not read as \(T.self)")
-        var values: T?[>..] = []
+        var values: T?[] = []
         values.reserveCapacity(count)
         for chunk in chunks {
             for at in 0..<chunk.count {
@@ -162,7 +162,7 @@ public struct Column {
     /// The values of the range, sharing the column's memory.
     public fn sliced(_ range: Range<Int>) -> Column {
         precondition(range.lowerBound >= 0 && range.upperBound <= count, "values \(range.lowerBound) to \(range.upperBound) of \(count)")
-        var parts: ColumnChunk[>..] = []
+        var parts: ColumnChunk[] = []
         for (at, chunk) in chunks.enumerated() {
             let from = range.lowerBound > starts[at] ? range.lowerBound - starts[at] : 0
             let to = range.upperBound < starts[at + 1] ? range.upperBound - starts[at] : chunk.count

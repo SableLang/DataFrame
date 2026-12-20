@@ -6,17 +6,17 @@ struct AsOfSearch {
     let values: ColumnChunk
 
     /// What else rows must be equal in to match, as `JoinKeys.ids` has it.
-    let ids: Int[>..]
+    let ids: Int[]
     let idCount: Int
     let leftCount: Int
 
     /// For each left row the right one of the greatest key not past its own, or
     /// with `isBackward` false of the least not before it; -1 where there is
     /// none, or none within the distance.
-    fn rows(isBackward: Bool, within: (any ExprOperand)?) throws(FrameError) -> Int[>..] {
+    fn rows(isBackward: Bool, within: (any ExprOperand)?) throws(FrameError) -> Int[] {
         // Where keys are equal the right's rows are to be met first, and the
         // sort keeps the order given.
-        var rows: Int[>..] = []
+        var rows: Int[] = []
         let sides = [0..<leftCount, leftCount..<ids.count]
         for side in isBackward ? [sides[1], sides[0]] : sides {
             for row in side {
@@ -27,8 +27,8 @@ struct AsOfSearch {
         }
 
         let sorted = sortedRows(rows, by: values, isDescending: false)
-        var met = Int[>..](repeating: -1, count: idCount)
-        var found = Int[>..](repeating: -1, count: leftCount)
+        var met = Int[](repeating: -1, count: idCount)
+        var found = Int[](repeating: -1, count: leftCount)
         for at in 0..<sorted.count {
             let row = sorted[isBackward ? at : sorted.count - 1 - at]
             if row < leftCount {
@@ -50,7 +50,7 @@ struct AsOfSearch {
 
     /// The nearer of the two right rows for each left one, the first where
     /// they are as near.
-    fn nearer(_ before: Int[>..], _ after: Int[>..]) throws(FrameError) -> Int[>..] {
+    fn nearer(_ before: Int[], _ after: Int[]) throws(FrameError) -> Int[] {
         let left = col("left")
         let frame = try DataFrame([
             self.keys("left", (0..<leftCount).map { $0 }),
@@ -62,13 +62,13 @@ struct AsOfSearch {
         return (0..<leftCount).map { takesAfter.value(at: $0, as: Bool.self) == true ? after[$0] : before[$0] }
     }
 
-    fn rightKeys(_ name: String, _ rows: Int[>..]) -> Series {
+    fn rightKeys(_ name: String, _ rows: Int[]) -> Series {
         return self.keys(name, rows.map { $0 < 0 ? -1 : $0 + leftCount })
     }
 
     /// The keys at the rows. Small integers are widened: the distance between
     /// two may be past their type.
-    fn keys(_ name: String, _ rows: Int[>..]) -> Series {
+    fn keys(_ name: String, _ rows: Int[]) -> Series {
         let taken = Column(picked(values, rows))
         return Series(name, isSigned(values.type) ? try! castColumn(taken, to: .I64, orNull: false) : taken)
     }

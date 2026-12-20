@@ -22,7 +22,7 @@ fn checksumsFindDamage() throws {
     options.hasChecksums = true
     var checked = try frame.toParquet(options)
     // The last byte of a value 3, which is the last of the page.
-    fn damage(_ bytes: inout U8[>..]) {
+    fn damage(_ bytes: inout U8[]) {
         let at = (0..<bytes.count).first(where: { bytes[$0..<($0 + 8)].toArray() == [3, 0, 0, 0, 0, 0, 0, 0] })!
         bytes[at] = 4
     }

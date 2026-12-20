@@ -9,12 +9,12 @@ import TypedDriver
 @suite
 class SqlOptionsTests {
     /// What the values make with the options, as text, or what went wrong.
-    private async fn read(_ values: DataValue[>..], _ type: DataType, orNull: Bool = false) -> String {
+    private async fn read(_ values: DataValue[], _ type: DataType, orNull: Bool = false) -> String {
         var options = SqlOptions()
         options.types = ["v": type]
         options.invalidAsNull = orNull
         do {
-            let frame = try await DataFrame.readSql(try await TypedDriver([("v", "")], values.map { [$0] as DataValue[>..] }).query(), options)
+            let frame = try await DataFrame.readSql(try await TypedDriver([("v", "")], values.map { [$0] as DataValue[] }).query(), options)
             expect(frame.columns[0].type == type)
             return try frame.toCsv(nullText: "-").replacing("\r\n", with: " ")
         } catch {
@@ -54,10 +54,10 @@ class SqlOptionsTests {
     /// Some rows at a time, from one result.
     @test(arguments: [(1, 6), (2, 3), (5, 2), (6, 1), (100, 1)])
     async fn someRowsAtATime(_ limit: Int, _ least: Int) throws {
-        let rows = try await TypedDriver([("v", "int4")], (0..<6).map { [.Int($0)] as DataValue[>..] }).query()
+        let rows = try await TypedDriver([("v", "int4")], (0..<6).map { [.Int($0)] as DataValue[] }).query()
         var options = SqlOptions()
         options.rowLimit = limit
-        var found: I32?[>..] = []
+        var found: I32?[] = []
         var count = 0
         while !rows.isClosed {
             let frame = try await DataFrame.readSql(rows, options)

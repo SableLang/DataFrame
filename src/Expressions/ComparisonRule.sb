@@ -12,7 +12,7 @@ fn comparedNumbers<T: FixedWidthElement & Comparable>(_ operation: BinaryOperati
     let right = group.chunks[1].values(as: T.self)
     let (first, second, count) = (group.steps[0], group.steps[1], group.count)
     fn bits<R: ComparisonRule>(_ rule: R.Type) -> Bitmap {
-        var bytes = U8[>..](repeating: 0, count: (count + 7) / 8)
+        var bytes = U8[](repeating: 0, count: (count + 7) / 8)
         for index in 0..<(count / 8) {
             let start = index * 8
             var byte: U8 = 0

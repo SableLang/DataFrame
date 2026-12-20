@@ -3,7 +3,7 @@ module Conformance
 import DataFrame
 
 fn sortCases(_ cases: Cases) {
-    let keys: (String, SortKey[>..])[>..] = [
+    let keys = [
         ("sort.ints", [col("int").ascending()]),
         ("sort.descending", [col("int").descending()]),
         ("sort.nullsLast", [col("int").ascending(nulls: .Last)]),

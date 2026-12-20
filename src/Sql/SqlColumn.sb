@@ -13,12 +13,12 @@ struct SqlColumn {
     private let named: DataType?
     private var kind: SqlKind = .Nothing
     private var builder: ColumnBuilder = ColumnBuilder(.String)
-    private var chunks: ColumnChunk[>..] = []
+    private var chunks: ColumnChunk[] = []
 
     /// How many nulls there are in the chunk, and how many chunks of them, while nothing
     /// else has come.
     private var nullCount: Int = 0
-    private var nullChunks: Int[>..] = []
+    private var nullChunks: Int[] = []
 
     init(_ name: String, typeName: String) {
         self.name = name
@@ -256,8 +256,8 @@ private fn mayBe(_ type: DataType, _ named: DataType) -> Bool {
 }
 
 /// The chunks as another type, none where a value is not the same in it.
-private fn exactly(_ chunks: ColumnChunk[>..], _ type: DataType) -> ColumnChunk[>..]? {
-    var made: ColumnChunk[>..] = []
+private fn exactly(_ chunks: ColumnChunk[], _ type: DataType) -> ColumnChunk[]? {
+    var made: ColumnChunk[] = []
     for chunk in chunks {
         if chunk.type == type {
             made.append(chunk)
@@ -299,7 +299,7 @@ private fn asText(_ chunk: ColumnChunk, _ type: DataType) -> ColumnChunk {
 /// Floats and Decimals without a fraction, so that a cast to the integer type cuts nothing off.
 private fn wholes(_ column: Column, _ type: DataType, _ orNull: Bool) throws(RowFailure) -> Column {
     let whole = DataType.Decimal(precision: 38, scale: 0)
-    var chunks: ColumnChunk[>..] = []
+    var chunks: ColumnChunk[] = []
     for (at, chunk) in column.chunks.enumerated() {
         let source = CastSource { chunk: chunk, row: column.starts[at], type: whole, orNull: orNull }
         do {

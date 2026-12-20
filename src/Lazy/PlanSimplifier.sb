@@ -9,7 +9,7 @@ struct PlanSimplifier {
             return made
         }
 
-        var inputs: PlanNode[>..] = []
+        var inputs: PlanNode[] = []
         for input in node.inputs {
             inputs.append(try self.simplified(input))
         }
@@ -19,7 +19,7 @@ struct PlanSimplifier {
         return made
     }
 
-    private fn withInputs(_ node: PlanNode, _ inputs: PlanNode[>..]) throws(FrameError) -> PlanNode {
+    private fn withInputs(_ node: PlanNode, _ inputs: PlanNode[]) throws(FrameError) -> PlanNode {
         let same = node.with(inputs)
         fn made(_ operation: PlanOperation) -> PlanNode => PlanNode(operation, inputs)
 
@@ -65,7 +65,7 @@ struct PlanSimplifier {
     }
 }
 
-private fn folded(_ expressions: Expr[>..]) -> Expr[>..] => expressions.map { Expr($0.node.folded) }
+private fn folded(_ expressions: Expr[]) -> Expr[] => expressions.map { Expr($0.node.folded) }
 
 /// Whether a condition is false, or null, for every row.
 private fn isNever(_ condition: ExprNode) -> Bool {

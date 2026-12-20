@@ -8,8 +8,8 @@ struct JsonCells {
 
     /// The chunk, or what it is cast to to be written.
     private let chunk: ColumnChunk
-    private let children: JsonCells[>..]
-    private let names: String[>..]
+    private let children: JsonCells[]
+    private let names: String[]
 
     // Of a List, the place in its child of the first of its values that are here.
     private let start: Int
@@ -17,8 +17,8 @@ struct JsonCells {
     /// Throws for a value that has no text.
     init(_ chunk: ColumnChunk) throws(RowFailure) {
         var made = chunk
-        var children: JsonCells[>..] = []
-        var names: String[>..] = []
+        var children: JsonCells[] = []
+        var names: String[] = []
         var start = 0
         match chunk.type {
             case .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 => {

@@ -5,7 +5,7 @@ import Sable.Testing
 import Sable.Time
 
 /// The right's row for each left key.
-fn found(_ left: Column, _ right: Column, _ direction: AsOfDirection = .Backward, within: (any ExprOperand)? = none) throws(FrameError) -> Int?[>..] {
+fn found(_ left: Column, _ right: Column, _ direction: AsOfDirection = .Backward, within: (any ExprOperand)? = none) throws(FrameError) -> Int?[] {
     let a = try DataFrame([Series("at", left)])
     let b = try DataFrame([Series("at", right), Series("row", (0..<right.count).map { $0 })])
     let made = try a.joinedAsOf(with: b, on: col("at"), direction: direction, within: within)
@@ -50,7 +50,7 @@ fn tooFarIsNone() throws {
 
 @test
 fn anEmptySideHasNoRow() throws {
-    let nothing: Int[>..] = []
+    let nothing: Int[] = []
     for direction in [AsOfDirection.Backward, .Forward, .Nearest] {
         expect(try found(Column([1, 2]), Column(nothing), direction, within: 5) == [none, none])
         expect(try found(Column(nothing), Column([1, 2]), direction, within: 5) == [])
@@ -71,7 +71,7 @@ fn everyOrderedTypeIsAKey() throws {
     }
 
     // Further apart than their type holds.
-    let (low, high): (I8[>..], I8[>..]) = ([-100], [100])
+    let (low, high): (I8[], I8[]) = ([-100], [100])
     expect(try found(Column(high), Column(low), within: 150) == [none] && found(Column(high), Column(low), within: 200) == [0])
 
     expect(try found(Column(["b", "d", "a"]), Column(["c", "b"])) == [1, 0, none])
@@ -97,7 +97,7 @@ fn timesAreKeys() throws {
 fn aNaNIsNearNothing() throws {
     expect(try found(Column([F64.nan, 2]), Column([1, F64.nan])) == [none, 0])
     expect(try found(Column([F64.nan, 2]), Column([1, F64.nan]), .Forward) == [none, none])
-    let (a, b): (F32[>..], F32[>..]) = ([.nan, 2], [.nan, 3])
+    let (a, b): (F32[], F32[]) = ([.nan, 2], [.nan, 3])
     expect(try found(Column(a), Column(b), .Nearest) == [none, 1])
 }
 
@@ -130,10 +130,10 @@ fn whatHasNoDistanceIsRefused() {
 
 @test
 fn rowsAreThoseOfASearch() {
-    forAll { (first: U8[>..], second: U8[>..]) in
+    forAll { (first: U8[], second: U8[]) in
         let a = first.map { Int($0) }
         let b = second.map { Int($0) }
-        let before: Int?[>..] = a.map { key in
+        let before: Int?[] = a.map { key in
             var best: Int? = none
             for row in 0..<b.count {
                 if b[row] <= key && (best == none || b[row] >= b[best!]) {
@@ -144,7 +144,7 @@ fn rowsAreThoseOfASearch() {
             return best
         }
 
-        let after: Int?[>..] = a.map { key in
+        let after: Int?[] = a.map { key in
             var best: Int? = none
             for row in 0..<b.count {
                 if b[row] >= key && (best == none || b[row] < b[best!]) {

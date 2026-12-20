@@ -5,7 +5,7 @@ import Sable.Testing
 
 @test
 fn everyRowOnceInOrder() throws {
-    var seen: Int?[>..] = []
+    var seen: Int?[] = []
     for row in try DataFrame([Series("id", [7, none, 9])]).rows {
         expect(row.index == seen.count)
         seen.append(row.value(in: "id", as: Int.self))

@@ -26,12 +26,12 @@ fn chunksOfAnotherTypeAreRefused() {
 fn anySliceOfAnyChunksIsTheSameValues() {
     forAll(Gen.number(in: 0...1_000_000)) { seed in
         var random = SeededRandomNumberGenerator(seed: U64(seed))
-        var model: String?[>..] = []
+        var model: String?[] = []
         for type in [DataType.String, .Categorical] {
             model = []
             var column = try Column(type: type, chunks: [])
             for _ in 0..<Int.random(in: 0...5, using: &random) {
-                var values: String?[>..] = []
+                var values: String?[] = []
                 for _ in 0..<Int.random(in: 0...12, using: &random) {
                     values.append(.random(in: 0...3, using: &random) == 0 ? none : "v\(Int.random(in: 0...6, using: &random))")
                 }
@@ -58,7 +58,7 @@ fn anySliceOfAnyChunksIsTheSameValues() {
 
 @test
 fn sharedNumbersAreNotCopied() {
-    let values: F64[>..] = [1, 2, 3]
+    let values: F64[] = [1, 2, 3]
     let column = Column(sharing: values, type: .F64)
     expect(address(of: values) == address(of: column.chunks[0].values(as: F64.self)) && column.toArray(of: F64.self) == [1, 2, 3])
 }
@@ -99,7 +99,7 @@ fn address<T: PlainData>(of view: TensorView<T>) -> Int => address(of: view.cont
 fn aTensorViewSharesTheColumnsMemory() throws {
     // Built value by value, and wrapped around an array.
     let built = Column([1.5, 2, 4, 8])
-    let wrapped = Column(sharing: [1.5, 2, 4, 8] as F64[>..], type: .F64)
+    let wrapped = Column(sharing: [1.5, 2, 4, 8] as F64[], type: .F64)
     for column in [built, wrapped] {
         let values = column.chunks[0].values(as: F64.self)
         let view = try column.tensorView(of: F64.self)
@@ -115,7 +115,7 @@ fn aTensorViewSharesTheColumnsMemory() throws {
 
 @test
 fn aColumnSharesTheTensorsMemory() throws {
-    var tensor = Tensor(shape: [3], elements: [1, 2, 3] as I64[>..])
+    var tensor = Tensor(shape: [3], elements: [1, 2, 3] as I64[])
     let column = Column(sharing: tensor)
     let its = address(of: tensor.elements)
     expect(column.type == .I64 && address(of: column.chunks[0].values(as: I64.self)) == its)
@@ -128,7 +128,7 @@ fn aColumnSharesTheTensorsMemory() throws {
 
 @test
 fn aViewIsSharedWhereItsElementsLieTogether() {
-    let numbers: I32[>..] = [1, 2, 3, 4, 5, 6]
+    let numbers: I32[] = [1, 2, 3, 4, 5, 6]
     let view = TensorView(numbers, shape: [6])
     let middle = Column(sharing: view[.range(1..<4)])
     expect(middle.type == .I32 && middle.toArray(of: I32.self) == [2, 3, 4])
@@ -147,7 +147,7 @@ fn anotherLibrarysTensorIsSharedAndLetGoOfWithTheColumn() {
         // structs are.
         let memory = RawPtr<F32>.allocate(count: 2)
         memory.initialize(repeating: 2.5, count: 2)
-        let lent = F32[>..](adopting: memory, count: 2, release: RawPtr<Opaque>.null, context: RawPtr<Opaque>.null)
+        let lent = F32[](adopting: memory, count: 2, release: RawPtr<Opaque>.null, context: RawPtr<Opaque>.null)
         for versioned in [true, false] {
             let managed = TensorView(lent, shape: [2]).toDLPack(versioned: versioned)
             let column = Column(sharing: TensorView<F32>.fromDLPack(managed, versioned: versioned))

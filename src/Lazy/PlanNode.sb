@@ -4,16 +4,16 @@ module DataFrame
 /// changes, so that queries may have steps in common.
 final class PlanNode {
     let operation: PlanOperation
-    let inputs: PlanNode[>..]
+    let inputs: PlanNode[]
 
     /// The expressions that its own have in common.
-    let shared: BoundExpr[>..]
+    let shared: BoundExpr[]
 
     // The schema once it was asked for, which may be that there is none.
     private var isSchemaFound = false
     private var foundSchema: Schema? = none
 
-    init(_ operation: PlanOperation, _ inputs: PlanNode[>..], sharing shared: BoundExpr[>..] = []) {
+    init(_ operation: PlanOperation, _ inputs: PlanNode[], sharing shared: BoundExpr[] = []) {
         self.operation = operation
         self.inputs = inputs
         self.shared = shared
@@ -31,7 +31,7 @@ final class PlanNode {
     }
 
     private fn findSchema() throws(FrameError) -> Schema? {
-        var frames: DataFrame[>..] = []
+        var frames: DataFrame[] = []
         for input in inputs {
             guard let schema = try input.schema() else {
                 return none
@@ -61,5 +61,5 @@ final class PlanNode {
         }
     }
 
-    fn with(_ inputs: PlanNode[>..]) -> PlanNode => PlanNode(operation, inputs)
+    fn with(_ inputs: PlanNode[]) -> PlanNode => PlanNode(operation, inputs)
 }

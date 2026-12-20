@@ -11,7 +11,7 @@ module DataFrame
 /// ```
 public struct Schema: Equatable {
     /// Its fields, in order.
-    public let fields: Field[>..]
+    public let fields: Field[]
 
     // Where each name is.
     let positions: Dictionary<String, Int>
@@ -36,9 +36,9 @@ public struct Schema: Equatable {
     public var count: Int => fields.count
 
     /// Every name, in order.
-    public var names: String[>..] {
+    public var names: String[] {
         get {
-            var names: String[>..] = []
+            var names: String[] = []
             names.reserveCapacity(count)
             for one in fields {
                 names.append(one.name)
@@ -76,9 +76,9 @@ public struct Schema: Equatable {
     ///     .Unexpected(field: Field("age", .I64)),
     /// ])
     /// ```
-    public fn differences(from expected: Schema) -> SchemaDifference[>..] {
-        var differences: SchemaDifference[>..] = []
-        var wanted: String[>..] = []
+    public fn differences(from expected: Schema) -> SchemaDifference[] {
+        var differences: SchemaDifference[] = []
+        var wanted: String[] = []
         for field in expected.fields {
             if let type = self.type(of: field.name) {
                 wanted.append(field.name)
@@ -90,7 +90,7 @@ public struct Schema: Equatable {
             }
         }
 
-        var shared: String[>..] = []
+        var shared: String[] = []
         for field in fields {
             if expected.index(of: field.name) == none {
                 differences.append(.Unexpected(field: field))

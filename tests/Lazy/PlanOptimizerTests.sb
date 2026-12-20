@@ -265,7 +265,7 @@ fn whatIsThereTwiceIsWorkedOutOnce() {
 fn whatDiffersInAnythingIsNotTheSame() throws {
     let (price, share, note) = (col("price"), col("share"), col("note"))
     let time = price.cast(to: .Datetime(unit: .Second, zone: none))
-    let expressions: Expr[>..] = [
+    let expressions = [
         price + 1, price + 2, price - 1, price + share, share + price, -price, -share, price + 1.5,
         share * 0.0, share * -0.0, share == F64.nan, price > 1, !(price > 1),
         when(price > 1, then: price, otherwise: 0), when(price > 1, then: 0, otherwise: price), when(price > 2, then: price, otherwise: 0),
@@ -282,7 +282,7 @@ fn whatDiffersInAnythingIsNotTheSame() throws {
         price.filled(with: 1), .rowCount, Expr.rowCount + 1,
     ]
     // Each is there twice, so that all are asked about.
-    var columns: Expr[>..] = []
+    var columns: Expr[] = []
     for (at, expression) in expressions.enumerated() {
         columns.append(expression.renamed("a\(at)"))
         columns.append(expression.renamed("b\(at)"))
@@ -339,7 +339,7 @@ fn partsOfTheQueryThatAreTheSameRunOnce() {
 
 @test
 fn everyStepThatIsTheSameIsFound() {
-    let calls: ((LazyFrame) -> LazyFrame)[>..] = [
+    let calls: ((LazyFrame) -> LazyFrame)[] = [
         { $0.filter(col("price") > col("price").mean()) },
         { $0.sorted(by: [col("price").descending()]) },
         { $0.head(3) },
@@ -406,7 +406,7 @@ fn joinsThatTakeRowsAwayGoFirst() {
 @test
 fn uniqueKeysAreKnownThroughOtherSteps() {
     let keyed = shops().unique(by: [col("shop")])
-    let sides: (LazyFrame, Bool)[>..] = [
+    let sides = [
         (keyed, true),
         (keyed.filter(col("town") != "x").sorted(by: [col("town").ascending()]).droppingNulls().head(5), true),
         (keyed.renamed(["shop": "place", "town": "where"]).renamed(["place": "shop"]), true),
@@ -435,8 +435,8 @@ struct QueryMaker {
 
     mutating fn frame() -> LazyFrame {
         let count = self.pick(10) == 0 ? 0 : 4 + self.pick(9)
-        var (keys, numbers, floats): (String?[>..], Int?[>..], F64?[>..]) = ([], [], [])
-        let values: F64?[>..] = [0.0, -0.0, 1.5, .nan, none, -2.0]
+        var (keys, numbers, floats): (String?[], Int?[], F64?[]) = ([], [], [])
+        let values: F64?[] = [0.0, -0.0, 1.5, .nan, none, -2.0]
         for _ in 0..<count {
             let (key, number) = (self.pick(4), self.pick(6))
             keys.append(key == 3 ? none : ["a", "b", "c"][key])
@@ -501,7 +501,7 @@ struct QueryMaker {
                     return query.filter(self.condition(schema))
                 }
 
-                let kinds: JoinKind[>..] = [.Inner, .Left, .Right, .Full, .Semi, .Anti]
+                let kinds: JoinKind[] = [.Inner, .Left, .Right, .Full, .Semi, .Anti]
                 return query.joined(with: other, on: [col(names[self.pick(names.count)])], kind: kinds[self.pick(6)], suffix: "_\(self.pick(1000))")
             }
             default => return query.select([self.number(schema).sum().renamed("all"), self.number(schema).renamed("each")])

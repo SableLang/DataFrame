@@ -47,7 +47,7 @@ struct XlsxWriting: FrameWriting {
         rows = RowParts(frame.columns.isEmpty ? 0 : frame.rowCount)
     }
 
-    mutating fn next() throws(FrameError) -> U8[>..][>..] {
+    mutating fn next() throws(FrameError) -> U8[][] {
         if isDone {
             return []
         }
@@ -87,7 +87,7 @@ struct XlsxWriting: FrameWriting {
         try! writer.add(name, text.utf8.toArray(), options: entryOptions())
     }
 
-    private fn write(_ bytes: U8[>..]) {
+    private fn write(_ bytes: U8[]) {
         try! writer.write(bytes)
     }
 
@@ -129,8 +129,8 @@ struct XlsxWriting: FrameWriting {
 }
 
 /// Some rows as XML.
-private fn written(_ frame: DataFrame, _ rows: Range<Int>, _ header: Int) throws(FrameError) -> U8[>..] {
-    var cells: XlsxCells[>..] = []
+private fn written(_ frame: DataFrame, _ rows: Range<Int>, _ header: Int) throws(FrameError) -> U8[] {
+    var cells: XlsxCells[] = []
     for (at, series) in frame.columns.enumerated() {
         do {
             cells.append(try XlsxCells(series.column.sliced(rows).whole, at))
@@ -164,7 +164,7 @@ private fn entryOptions() -> ZipOptions {
 }
 
 /// All parts but the sheet.
-private fn parts(_ sheet: String) -> (String, String)[>..] {
+private fn parts(_ sheet: String) -> (String, String)[] {
     let package = "http://schemas.openxmlformats.org/package/2006"
     let office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     let types = "application/vnd.openxmlformats-officedocument.spreadsheetml"

@@ -4,10 +4,10 @@ module DataFrame
 /// worked out without what is before.
 union AggregatePart {
     /// How many rows, or values, each group has.
-    Counts(I64[>..])
+    Counts(I64[])
 
     /// The exact sums, and how many values they are of.
-    Integers(WideSums, I64[>..])
+    Integers(WideSums, I64[])
 
     /// A value of each group's.
     Picked(ColumnChunk)

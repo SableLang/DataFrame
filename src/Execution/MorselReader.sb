@@ -7,5 +7,5 @@ protocol MorselReader {
 
     /// The next, no more than so many; none at the end. There is at least one, if
     /// without a row: it has the columns.
-    mutating fn next(_ count: Int) -> (any Morsel)[>..]
+    mutating fn next(_ count: Int) -> (any Morsel)[]
 }

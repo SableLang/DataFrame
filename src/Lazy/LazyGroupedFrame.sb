@@ -12,7 +12,7 @@ public struct LazyGroupedFrame {
     let plan: PlanNode
 
     /// The keys; none where groups are by more than keys.
-    let keys: Expr[>..]?
+    let keys: Expr[]?
 
     /// The call that makes the groups, and what it makes of a frame.
     let text: String

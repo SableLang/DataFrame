@@ -6,7 +6,7 @@ import Sable.Testing
 let points: DataType = .Struct([Field("x", .I64), Field("name", .String)])
 
 /// Lists with a null, an empty one, and a null within.
-fn lists() -> Column => try! Column([Column([1, none]), none, Column([] as Int[>..]), Column([3])])
+fn lists() -> Column => try! Column([Column([1, none]), none, Column([] as Int[]), Column([3])])
 
 fn rows() -> DataFrame => try! DataFrame([Series("x", [1, none, 3]), Series("name", ["a", "b", none])])
 
@@ -14,12 +14,12 @@ fn rows() -> DataFrame => try! DataFrame([Series("x", [1, none, 3]), Series("nam
 fn structs() -> Column => try! Column([rows().row(at: 0), none, rows().row(at: 1), rows().row(at: 2)])
 
 /// Every value as text.
-fn texts(_ column: Column) -> String[>..] {
+fn texts(_ column: Column) -> String[] {
     let made = try! DataFrame([Series("a", column)]).select([col("a").cast(to: .String)]).columns[0]
     return made.toArray(of: String.self).map { $0 ?? "-" }
 }
 
-fn joined(_ a: String[>..], _ b: String[:]) -> String[>..] {
+fn joined(_ a: String[], _ b: String[:]) -> String[] {
     var both = a
     both.append(contentsOf: b)
     return both
@@ -87,9 +87,9 @@ fn valuesOfOtherTypesAreRefused() {
     expectThrows(ColumnError.TypeMismatch(expected: .I64, found: .String)) { _ = try Column([Column([1]), Column(["a"])]) }
     let other = try! DataFrame([Series("y", [1])]).row(at: 0)
     expectThrows(ColumnError.TypeMismatch(expected: points, found: .Struct([Field("y", .I64)]))) { _ = try Column([rows().row(at: 0), other]) }
-    let nothing: Column?[>..] = [none]
+    let nothing: Column?[] = [none]
     expectPanic { _ = try? Column(nothing) }
-    let noRow: Row?[>..] = [none]
+    let noRow: Row?[] = [none]
     expectPanic { _ = try? Column(noRow) }
     expect((try? Column(nothing, type: .List(.Bool)))!.nullCount == 1)
     expect((try? Column(noRow, type: points))!.nullCount == 1)

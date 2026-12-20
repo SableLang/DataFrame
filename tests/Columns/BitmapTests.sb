@@ -28,7 +28,7 @@ fn anySliceIsTheSameBits() {
     forAll(Gen.number(in: 0...1_000_000)) { seed in
         var random = SeededRandomNumberGenerator(seed: U64(seed))
         let count = Int.random(in: 0...300, using: &random)
-        var model: Bool[>..] = []
+        var model: Bool[] = []
         var builder = BitmapBuilder()
         for _ in 0..<count {
             let bit = Bool.random(using: &random)

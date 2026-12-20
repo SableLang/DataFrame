@@ -55,7 +55,7 @@ fn whatCannotBeTurnedIsRefused() {
 
 @test
 fn pivotingGoesBack() {
-    forAll { (seeds: U8[>..]) in
+    forAll { (seeds: U8[]) in
         let frame = try! DataFrame([
             Series("id", (0..<seeds.count).map { $0 }),
             Series("a", seeds.map { $0 % 5 == 0 ? none as Int? : Int($0) }),

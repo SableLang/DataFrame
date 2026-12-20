@@ -28,7 +28,7 @@ struct ColumnPruning {
             return made
         }
 
-        var inputs: PlanNode[>..] = []
+        var inputs: PlanNode[] = []
         for input in node.inputs {
             inputs.append(try self.pruned(input))
         }
@@ -42,14 +42,14 @@ struct ColumnPruning {
 
 /// The step without what makes columns that are not needed, and what it needs of
 /// each input.
-private fn lessened(_ node: PlanNode, _ need: ColumnNeeds) throws(FrameError) -> (PlanOperation, ColumnNeeds[>..]) {
+private fn lessened(_ node: PlanNode, _ need: ColumnNeeds) throws(FrameError) -> (PlanOperation, ColumnNeeds[]) {
     let all = node.inputs.map { _ in ColumnNeeds.All }
     guard let schema = try node.schema(), schema.count > 0 else {
         return (node.operation, all)
     }
 
     let needed = need.names(of: schema)
-    fn same(_ others: Set<String>) -> (PlanOperation, ColumnNeeds[>..]) => (node.operation, [.Some(needed.union(others))])
+    fn same(_ others: Set<String>) -> (PlanOperation, ColumnNeeds[]) => (node.operation, [.Some(needed.union(others))])
 
     match node.operation {
         case .Scan(let step) => {
@@ -102,7 +102,7 @@ private fn lessened(_ node: PlanNode, _ need: ColumnNeeds) throws(FrameError) ->
 }
 
 /// The step of the inputs made, or only its input where nothing is left to do.
-private fn assembled(_ operation: PlanOperation, _ inputs: PlanNode[>..], _ node: PlanNode, _ need: ColumnNeeds) throws(FrameError) -> PlanNode {
+private fn assembled(_ operation: PlanOperation, _ inputs: PlanNode[], _ node: PlanNode, _ need: ColumnNeeds) throws(FrameError) -> PlanNode {
     match operation {
         case .Select(let expressions) => {
             let names = expressions.map { $0.node.resultName }
@@ -133,7 +133,7 @@ private fn assembled(_ operation: PlanOperation, _ inputs: PlanNode[>..], _ node
 }
 
 /// What a join needs of its sides, by what each column of its result is.
-private fn sides(_ columns: JoinedColumn[>..], _ needed: Set<String>, _ leftKeys: Set<String>, _ rightKeys: Set<String>) -> ColumnNeeds[>..] {
+private fn sides(_ columns: JoinedColumn[], _ needed: Set<String>, _ leftKeys: Set<String>, _ rightKeys: Set<String>) -> ColumnNeeds[] {
     var (left, right) = (leftKeys, rightKeys)
     for column in columns where needed.contains(column.name) {
         if column.isLeft {
@@ -151,7 +151,7 @@ private fn sides(_ columns: JoinedColumn[>..], _ needed: Set<String>, _ leftKeys
     return [.Some(left), .Some(right)]
 }
 
-private fn references(_ expressions: Expr[>..]) -> Set<String> {
+private fn references(_ expressions: Expr[]) -> Set<String> {
     var all = Set<String>()
     for expression in expressions {
         all.formUnion(expression.node.references)
@@ -160,14 +160,14 @@ private fn references(_ expressions: Expr[>..]) -> Set<String> {
     return all
 }
 
-private fn atLeastOne(_ names: String[>..], _ needed: Set<String>) -> String[>..] {
+private fn atLeastOne(_ names: String[], _ needed: Set<String>) -> String[] {
     let kept = names.filter { needed.contains($0) }
     return kept.isEmpty ? [names[0]] : kept
 }
 
 /// The expressions needed, with one that has a value for each row where any of
 /// them all does: without it there would be one row.
-private fn enough(_ expressions: Expr[>..], _ needed: Set<String>, _ schema: Schema?) throws(FrameError) -> Expr[>..] {
+private fn enough(_ expressions: Expr[], _ needed: Set<String>, _ schema: Schema?) throws(FrameError) -> Expr[] {
     let kept = expressions.filter { needed.contains($0.node.resultName) }
     let binder = ExprBinder(schema!)
     fn isOfRows(_ expression: Expr) throws(FrameError) -> Bool => try binder.bind(expression.node).shape == .Rows

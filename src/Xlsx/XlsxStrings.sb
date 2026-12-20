@@ -4,8 +4,8 @@ import Sable.Concurrency
 import Sable.Serialize.Xml
 
 /// The texts that the cells of a workbook share.
-fn sharedStrings(_ bytes: U8[>..], degree: Int) throws(XlsxFailure) -> ColumnChunk {
-    fn read(_ parts: XlsxParts) throws(XlsxFailure) -> ColumnChunk?[>..] {
+fn sharedStrings(_ bytes: U8[], degree: Int) throws(XlsxFailure) -> ColumnChunk {
+    fn read(_ parts: XlsxParts) throws(XlsxFailure) -> ColumnChunk?[] {
         return try (0..<parts.count).toArray().parallel.withDegree(degree).withGrain(1).map { at throws(XlsxFailure) in
             guard let piece = parts.piece(at) else {
                 return none
@@ -24,7 +24,7 @@ fn sharedStrings(_ bytes: U8[>..], degree: Int) throws(XlsxFailure) -> ColumnChu
     return Column(.String, ofChecked: chunks.compactMap { $0 }).whole
 }
 
-private fn strings(_ bytes: U8[>..]) throws(XlsxFailure) -> ColumnChunk {
+private fn strings(_ bytes: U8[]) throws(XlsxFailure) -> ColumnChunk {
     var builder = ColumnBuilder(.String)
     var text = ""
     var isRead = true

@@ -12,7 +12,7 @@ fn cleaningCases(_ cases: Cases) {
     cases.select("clean.isDuplicated", [i.isDuplicated().renamed("first"), i.isDuplicated(keeping: .Last).renamed("last"), i.isDuplicated(keeping: .None).renamed("none"), col("x").isDuplicated(keeping: .None).renamed("floats")])
     cases.both("clean.droppingNulls") { frame throws(FrameError) in try frame.droppingNulls() } lazily: { $0.droppingNulls() }
     cases.both("clean.droppingNullsIn") { frame throws(FrameError) in try frame.droppingNulls(in: [i, y]) } lazily: { $0.droppingNulls(in: [i, y]) }
-    let kinds: (String, KeptDuplicate)[>..] = [("first", .First), ("last", .Last), ("none", .None)]
+    let kinds: (String, KeptDuplicate)[] = [("first", .First), ("last", .Last), ("none", .None)]
     for (name, kept) in kinds {
         cases.both("clean.unique.\(name)") { frame throws(FrameError) in
             try frame.unique(by: [col("key"), col("small")], keeping: kept)

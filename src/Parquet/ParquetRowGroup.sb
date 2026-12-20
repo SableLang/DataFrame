@@ -2,7 +2,7 @@ module DataFrame
 
 /// Some rows of a Parquet file: each column's are together.
 struct ParquetRowGroup {
-    var columns: ParquetColumnPart[>..] = []
+    var columns: ParquetColumnPart[] = []
     var rowCount: Int = 0
 
     init(_ reader: inout ThriftReader) throws(ParquetFailure) {

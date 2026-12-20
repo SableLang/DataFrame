@@ -3,11 +3,11 @@ module DataFrame
 /// Chunks of several columns for the same rows. One of a constant has the one
 /// value, which is for every row.
 struct ChunkGroup {
-    let chunks: ColumnChunk[>..]
+    let chunks: ColumnChunk[]
 
     /// How far apart the values of two rows are in each chunk: 1, or 0 in a
     /// constant's.
-    let steps: Int[>..]
+    let steps: Int[]
 
     /// The first row, and how many there are.
     let row: Int
@@ -15,8 +15,8 @@ struct ChunkGroup {
 
     /// The columns cut where any of them starts a chunk, sharing their memory.
     /// Those that are not constant are of one length.
-    static fn of(_ columns: Column[:], constant: Bool[:]) -> ChunkGroup[>..] {
-        var steps: Int[>..] = []
+    static fn of(_ columns: Column[:], constant: Bool[:]) -> ChunkGroup[] {
+        var steps: Int[] = []
         var total = 1
         for (at, column) in columns.enumerated() {
             steps.append(constant[at] ? 0 : 1)
@@ -25,7 +25,7 @@ struct ChunkGroup {
             }
         }
 
-        var groups: ChunkGroup[>..] = []
+        var groups: ChunkGroup[] = []
         var row = 0
         while row < total {
             var end = total
@@ -35,7 +35,7 @@ struct ChunkGroup {
                 }
             }
 
-            var chunks: ColumnChunk[>..] = []
+            var chunks: ColumnChunk[] = []
             for (at, column) in columns.enumerated() {
                 if constant[at] {
                     chunks.append(column.chunks[0])
@@ -57,7 +57,7 @@ struct ChunkGroup {
 
     /// The rows where none of the chunks has a null; none where that is all.
     fn validity() -> Bitmap? {
-        var bytes: U8[>..]? = none
+        var bytes: U8[]? = none
         for (at, chunk) in chunks.enumerated() {
             guard let validity = chunk.validity else {
                 continue
@@ -68,7 +68,7 @@ struct ChunkGroup {
                     continue
                 }
 
-                return Bitmap(bytes: U8[>..](repeating: 0, count: (count + 7) / 8), count: count)
+                return Bitmap(bytes: U8[](repeating: 0, count: (count + 7) / 8), count: count)
             }
 
             let these = validity.bytes

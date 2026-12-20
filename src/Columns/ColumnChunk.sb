@@ -53,8 +53,8 @@ public struct ColumnChunk {
     /// aligned for its values is copied.
     ///
     /// ```sable
-    /// let offsets: I64[>..] = [0, 3, 7]
-    /// let text: U8[>..] = [0x6A, 0x6F, 0x65, 0x6D, 0x61, 0x72, 0x6B]
+    /// let offsets: I64[] = [0, 3, 7]
+    /// let text: U8[] = [0x6A, 0x6F, 0x65, 0x6D, 0x61, 0x72, 0x6B]
     /// let names = try! ColumnChunk(type: .String, count: 2, validity: none, buffers: [offsets.bytes, text])
     /// assert(names.value(at: 1, as: String.self) == "mark")
     /// ```
@@ -214,7 +214,7 @@ public struct ColumnChunk {
     /// assert(buffers.count == 3 && buffers[0]![0] == 0b101)
     /// assert(buffers[1]!.reinterpreted(as: I64.self) == [0, 3, 3, 7])
     /// ```
-    public var buffers: U8[:]?[>..] {
+    public var buffers: U8[:]?[] {
         get {
             let first = validity?.bytes
             return match type.physical {
@@ -271,7 +271,7 @@ public struct ColumnChunk {
 }
 
 /// What the children of a chunk of the type are of.
-fn childTypes(of type: DataType) -> DataType[>..] {
+fn childTypes(of type: DataType) -> DataType[] {
     return match type {
         case .Categorical        => [.String]
         case .List(let element)  => [element]

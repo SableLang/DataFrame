@@ -64,7 +64,7 @@ extension DataFrame {
     }
 
     /// The frame that the JSON holds whose bytes these are. As `readJson`.
-    public static fn parseJson(bytes: U8[>..], _ options: JsonOptions = JsonOptions()) throws(FrameError) -> DataFrame {
+    public static fn parseJson(bytes: U8[], _ options: JsonOptions = JsonOptions()) throws(FrameError) -> DataFrame {
         return try JsonReading(.Memory(bytes, format: "JSON"), options, isLines: false).read()
     }
 
@@ -96,7 +96,7 @@ extension DataFrame {
 
     /// The frame that the JSON Lines hold whose bytes these are. As
     /// `readJsonLines`.
-    public static fn parseJsonLines(bytes: U8[>..], _ options: JsonOptions = JsonOptions()) throws(FrameError) -> DataFrame {
+    public static fn parseJsonLines(bytes: U8[], _ options: JsonOptions = JsonOptions()) throws(FrameError) -> DataFrame {
         return try JsonReading(.Memory(bytes, format: "JSON Lines"), options, isLines: true).read()
     }
 

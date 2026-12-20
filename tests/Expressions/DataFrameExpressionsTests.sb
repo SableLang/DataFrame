@@ -9,7 +9,7 @@ import Sable.Time
 fn every() -> DataFrame {
     let noon = LocalDateTime.of(year: 2026, month: 3, day: 1, hour: 12, minute: 0, second: 0)!
     let bytes: U8[:] = [1, 2, 3]
-    var columns: Series[>..] = [
+    var columns = [
         Series("bool", [true, none, false, true]),
         Series("text", ["a", none, "", "dd"]),
         Series("size", ["S", none, "L", "S"], type: .Categorical),

@@ -7,11 +7,11 @@ struct ParquetLeaf {
     let column: Int
 
     /// The names on the way to it.
-    let path: String[>..]
+    let path: String[]
 
     /// What is gone into on the way: each field of a Struct by its place, and for a List
     /// its elements.
-    let steps: Int?[>..]
+    let steps: Int?[]
     let type: DataType
     let storage: ParquetStorage
 
@@ -20,8 +20,8 @@ struct ParquetLeaf {
     let repetition: Int
 
     /// Those of a frame with that schema, in the order that a file has them.
-    static fn all(_ schema: Schema) -> ParquetLeaf[>..] {
-        var leaves: ParquetLeaf[>..] = []
+    static fn all(_ schema: Schema) -> ParquetLeaf[] {
+        var leaves: ParquetLeaf[] = []
         for (at, field) in schema.fields.enumerated() {
             addLeaves(&leaves, ParquetLeaf { column: at, path: [field.name], steps: [], type: field.type, storage: .Bits, definition: 1, repetition: 0 })
         }
@@ -31,8 +31,8 @@ struct ParquetLeaf {
 }
 
 /// Adds those that something of any type is made of, all of which may be null.
-private fn addLeaves(_ leaves: inout ParquetLeaf[>..], _ of: ParquetLeaf) {
-    fn inner(_ names: String[>..], _ step: Int?, _ type: DataType, _ definition: Int, _ repetition: Int) -> ParquetLeaf {
+private fn addLeaves(_ leaves: inout ParquetLeaf[], _ of: ParquetLeaf) {
+    fn inner(_ names: String[], _ step: Int?, _ type: DataType, _ definition: Int, _ repetition: Int) -> ParquetLeaf {
         var (path, steps) = (of.path, of.steps)
         path.append(contentsOf: names)
         steps.append(step)
@@ -88,7 +88,7 @@ private fn decimalWidth(_ digits: Int) -> Int {
 
 /// Writes the elements of a file's schema, each before what it has.
 fn writeElements(_ writer: inout ThriftWriter, _ schema: Schema) {
-    var elements: (String, DataType?, Int, Int)[>..] = [("schema", none, schema.count, requiredCode)]
+    var elements: (String, DataType?, Int, Int)[] = [("schema", none, schema.count, requiredCode)]
     for field in schema.fields {
         addElements(&elements, field.name, field.type)
     }
@@ -137,7 +137,7 @@ private let requiredCode: Int = 0
 private let optionalCode: Int = 1
 private let repeatedCode: Int = 2
 
-private fn addElements(_ elements: inout (String, DataType?, Int, Int)[>..], _ name: String, _ type: DataType) {
+private fn addElements(_ elements: inout (String, DataType?, Int, Int)[], _ name: String, _ type: DataType) {
     match type {
         case .List(let element) => {
             elements.append((name, type, 1, optionalCode))

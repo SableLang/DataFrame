@@ -5,7 +5,7 @@ import Sable.Serialize
 /// Finds the fields of a row from what its type says of itself, with no row at
 /// hand. Those of a flattened struct are the row's own, as they are written.
 final class RowDescriber: Describer {
-    private(set) var fields: RowField[>..] = []
+    private(set) var fields: RowField[] = []
 
     // Why the type is no row, once something says so.
     private var problem: String? = none
@@ -23,7 +23,7 @@ final class RowDescriber: Describer {
     private var element: FieldKind? = none
 
     /// The fields of the type. Throws where it is no row.
-    static fn fields<T: Serializable>(of type: T.Type) throws(FrameError) -> RowField[>..] {
+    static fn fields<T: Serializable>(of type: T.Type) throws(FrameError) -> RowField[] {
         let describer = RowDescriber()
         T.describe(to: describer)
         if let problem = describer.problem {
@@ -149,7 +149,7 @@ final class RowDescriber: Describer {
 
     fn endStruct() { }
 
-    fn describeEnum(_ name: String, cases: String[>..]) {
+    fn describeEnum(_ name: String, cases: String[]) {
         self.say(.Case)
     }
 

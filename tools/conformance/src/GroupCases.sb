@@ -5,7 +5,7 @@ import DataFrame
 fn groupCases(_ cases: Cases) {
     let (i, x, y, f, flag) = (col("int"), col("x"), col("y"), col("f"), col("flag"))
     let (text, money, at, took, day) = (col("text"), col("money"), col("at"), col("took"), col("day"))
-    let aggregates: (String, Expr[>..])[>..] = [
+    let aggregates = [
         ("sum", [i.sum(), x.sum(), y.sum(), f.sum(), flag.sum(), money.sum(), took.sum(), col("tiny").sum(), col("uint").sum()]),
         ("mean", [i.mean(), y.mean(), x.mean(), f.mean(), flag.mean(), took.mean(), at.mean()]),
         ("decimalMean", [money.mean()]),

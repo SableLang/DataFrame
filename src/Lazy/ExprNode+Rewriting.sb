@@ -87,7 +87,7 @@ extension ExprNode {
     }
 
     /// The conditions that all hold where this one does.
-    var conjuncts: ExprNode[>..] {
+    var conjuncts: ExprNode[] {
         get {
             guard case .Binary(.And, let left, let right) = self else {
                 return [self]

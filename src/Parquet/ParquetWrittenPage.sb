@@ -5,7 +5,7 @@ import Sable.IO.Hashing
 
 /// A page as it is in a file, its header with it.
 struct ParquetWrittenPage {
-    let bytes: U8[>..]
+    let bytes: U8[]
 
     /// How many bytes it would be if it were not compressed.
     let uncompressedSize: Int
@@ -50,7 +50,7 @@ struct ParquetWrittenPage {
         }
 
         header.end()
-        var made: U8[>..] = []
+        var made: U8[] = []
         made.reserveCapacity(header.bytes.count + own.count)
         made.append(contentsOf: header.bytes)
         uncompressedSize = header.bytes.count + values.count

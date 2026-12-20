@@ -4,12 +4,12 @@ module DataFrame
 /// end (Neumaier's), so that small ones are not lost among large. It goes by the
 /// order of the rows.
 struct FloatSums {
-    private var sums: F64[>..]
-    private var lost: F64[>..]
+    private var sums: F64[]
+    private var lost: F64[]
 
     init(count: Int) {
-        sums = F64[>..](repeating: 0, count: count)
-        lost = F64[>..](repeating: 0, count: count)
+        sums = F64[](repeating: 0, count: count)
+        lost = F64[](repeating: 0, count: count)
     }
 
     mutating fn add(_ chunk: ColumnChunk, _ groups: Grouping) {
@@ -31,10 +31,10 @@ struct FloatSums {
     }
 
     mutating fn grow(to count: Int) {
-        sums.append(contentsOf: F64[>..](repeating: 0, count: count - sums.count))
-        lost.append(contentsOf: F64[>..](repeating: 0, count: count - lost.count))
+        sums.append(contentsOf: F64[](repeating: 0, count: count - sums.count))
+        lost.append(contentsOf: F64[](repeating: 0, count: count - lost.count))
     }
 
     /// Each group's. An infinite sum loses no digits, only makes NaN of them.
-    var totals: F64[>..] => (0..<sums.count).map { sums[$0].isFinite ? sums[$0] + lost[$0] : sums[$0] }
+    var totals: F64[] => (0..<sums.count).map { sums[$0].isFinite ? sums[$0] + lost[$0] : sums[$0] }
 }

@@ -5,7 +5,7 @@ struct PlanUses {
     private var counts: Dictionary<ObjectIdentity, Int> = [:]
 
     /// Every step once, after all that take its result.
-    private(set) var steps: PlanNode[>..] = []
+    private(set) var steps: PlanNode[] = []
 
     init(_ plan: PlanNode) {
         self.add(plan)

@@ -14,11 +14,11 @@ fn error(_ frame: DataFrame, _ expression: Expr) -> String {
     }
 }
 
-fn ints(_ frame: DataFrame, _ expression: Expr) throws(FrameError) -> Int?[>..] {
+fn ints(_ frame: DataFrame, _ expression: Expr) throws(FrameError) -> Int?[] {
     return try frame.select([expression]).columns[0].toArray(of: Int.self)
 }
 
-fn floats(_ frame: DataFrame, _ expression: Expr) throws(FrameError) -> F64?[>..] {
+fn floats(_ frame: DataFrame, _ expression: Expr) throws(FrameError) -> F64?[] {
     return try frame.select([expression]).columns[0].toArray(of: F64.self)
 }
 
@@ -34,14 +34,14 @@ fn frame() -> DataFrame {
 let a: Expr = col("a")
 
 /// Every aggregate, which of few values are the same however they are added.
-fn every(_ a: Expr) -> Expr[>..] {
+fn every(_ a: Expr) -> Expr[] {
     return [
         a.sum(), a.mean(), a.min(), a.max(), a.count(), a.uniqueCount(), a.first(), a.last(), a.quantile(0.5), a.quantile(0.3),
         a.variance(), a.standardDeviation(.Population), a.list().elementCount(), a.list().element(at: -1), .rowCount,
     ]
 }
 
-fn areClose(_ a: F64?[>..], _ b: F64?[>..]) -> Bool {
+fn areClose(_ a: F64?[], _ b: F64?[]) -> Bool {
     return a.count == b.count && (0..<a.count).allSatisfy { at in
         guard let x = a[at], let y = b[at] else {
             return a[at] == b[at]
@@ -52,7 +52,7 @@ fn areClose(_ a: F64?[>..], _ b: F64?[>..]) -> Bool {
 }
 
 /// The expression over each window by itself, where there are enough values.
-fn slow(_ frame: DataFrame, _ expression: Expr, before: Int, after: Int, minimumCount: Int) -> F64?[>..] {
+fn slow(_ frame: DataFrame, _ expression: Expr, before: Int, after: Int, minimumCount: Int) -> F64?[] {
     return (0..<frame.rowCount).map { row in
         let low = row < before ? 0 : row - before
         let high = row + after + 1 > frame.rowCount ? frame.rowCount : row + after + 1
@@ -64,9 +64,9 @@ fn slow(_ frame: DataFrame, _ expression: Expr, before: Int, after: Int, minimum
 
 @test
 fn everyAggregateMovesAsOverEachWindow() {
-    forAll(cases: 40) { (seeds: U8[>..]) in
+    forAll(cases: 40) { (seeds: U8[]) in
         for type in [DataType.I64, .U8, .F32, .F64, .Decimal(precision: 9, scale: 1)] {
-            let values: Int?[>..] = seeds.map { $0 % 4 == 0 ? none : Int($0 % 16) }
+            let values: Int?[] = seeds.map { $0 % 4 == 0 ? none : Int($0 % 16) }
             let frame = try! DataFrame([Series("a", values)]).select([col("a").cast(to: type)])
             for (count, least, isCentered) in [(1, 1, false), (3, 3, false), (3, 0, true), (4, 1, true), (5, 2, false), (1000, 1, false), (1000, 0, true)] {
                 let after = isCentered ? (count - 1) / 2 : 0
@@ -92,7 +92,7 @@ fn everyFunctionStaysInItsPartition() throws {
     all.append(contentsOf: every(a).map { $0.rolling(9) })
     all.append(contentsOf: every(a).map { $0.cumulative() })
     all.append(contentsOf: [a.shifted(), a.shifted(by: -1), a.difference(), a.relativeChange(), a.ranked(), a.ranked(.Dense), a, a - a.mean(), lit(1)])
-    let order: SortKey[>..] = [col("at").descending()]
+    let order = [col("at").descending()]
     for expression in all {
         for isOrdered in [false, true] {
             let made = try floats(whole, expression.over([col("k")], orderedBy: isOrdered ? order : []).cast(to: .F64))
@@ -124,7 +124,7 @@ fn anEmptyFrameHasNoRows() throws {
     all.append(contentsOf: every(a).map { $0.cumulative() })
     all.append(contentsOf: [a.shifted(), a.ranked(), a.difference(), a.sum(), lit(1)])
     for expression in all {
-        for key in [[] as Expr[>..], [col("k")]] {
+        for key in [[] as Expr[], [col("k")]] {
             expect(try empty.select([expression.over(key, orderedBy: [col("at").ascending()])]).rowCount == 0, "\(expression)")
         }
     }
@@ -159,7 +159,7 @@ fn ranksAreByEachMethod() throws {
     let values = try DataFrame([Series("a", [20, none, 10, 20, 30])])
     expect(try floats(values, a.ranked()) == [2.5, none, 1, 2.5, 4] && floats(values, a.ranked(isDescending: true)) == [2.5, none, 4, 2.5, 1])
     for (method, up, down) in [
-        (RankMethod.Minimum, [2, none, 1, 2, 4] as Int?[>..], [2, none, 4, 2, 1] as Int?[>..]),
+        (RankMethod.Minimum, [2, none, 1, 2, 4] as Int?[], [2, none, 4, 2, 1] as Int?[]),
         (.Maximum, [3, none, 1, 3, 4], [3, none, 4, 3, 1]),
         (.Dense, [2, none, 1, 2, 3], [2, none, 3, 2, 1]),
         (.Ordinal, [2, none, 1, 3, 4], [2, none, 4, 3, 1]),
@@ -175,7 +175,7 @@ fn ranksAreByEachMethod() throws {
 @test
 fn anOrderSaysWhatIsFirst() throws {
     let by = [col("k")]
-    let order: SortKey[>..] = [col("at").ascending()]
+    let order = [col("at").ascending()]
     expect(try ints(frame(), a.first().over(by, orderedBy: order)) == [none, none, none, 4, none, none, 4])
     expect(try ints(frame(), a.last().over(by, orderedBy: order)) == [5, 7, 5, 1, 5, 7, 1])
     expect(try ints(frame(), a.sum().cumulative().over([], orderedBy: order)) == [8, 15, 4, 5, 20, 5, 4])

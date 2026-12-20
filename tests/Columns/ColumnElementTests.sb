@@ -15,7 +15,7 @@ fn roundTrips<T: ColumnElement & Equatable>(_ a: T, _ b: T, as type: DataType? =
     expect(full.toArray(of: T.self) == [a, b, a])
     expect(full.sliced(1..<3).toArray(of: T.self) == [b, a])
 
-    let values: T?[>..] = [none, a, none, b]
+    let values = [none, a, none, b]
     let holed = try Column(values, type: type)
     expect(holed.type == expected && holed.count == 4 && holed.nullCount == 2)
     expect(holed.toArray(of: T.self) == values)
@@ -24,7 +24,7 @@ fn roundTrips<T: ColumnElement & Equatable>(_ a: T, _ b: T, as type: DataType? =
     expect(slice.nullCount == 1 && slice.toArray(of: T.self) == [a, none, b])
     expect(try slice.appending(full).rechunked().toArray(of: T.self) == [a, none, b, a, b, a])
 
-    let empty = try Column([] as T?[>..], type: type)
+    let empty = try Column([] as T?[], type: type)
     expect(empty.type == expected && empty.count == 0 && empty.toArray(of: T.self).isEmpty)
     var unused = ColumnBuilder(expected)
     expect(unused.finish().buffers.count == full.chunks[0].buffers.count)

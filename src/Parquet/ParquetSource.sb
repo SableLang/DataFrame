@@ -4,9 +4,9 @@ module DataFrame
 /// read.
 final class ParquetSource: ScanSource {
     private let input: ByteSource
-    private let bytes: U8[>..]
+    private let bytes: U8[]
     private let metadata: ParquetMetadata
-    private let nodes: ParquetNode[>..]
+    private let nodes: ParquetNode[]
     let schema: Schema
 
     /// Reads what the file says of itself.
@@ -38,8 +38,8 @@ final class ParquetSource: ScanSource {
 
     fn isSame(as other: any ScanSource) -> Bool => (other as? ParquetSource) === self
 
-    fn reader(_ names: String[>..], where condition: Expr?, _ options: QueryOptions) throws(FrameError) -> any MorselReader {
-        var groups: (Int, ParquetRowGroup)[>..] = []
+    fn reader(_ names: String[], where condition: Expr?, _ options: QueryOptions) throws(FrameError) -> any MorselReader {
+        var groups: (Int, ParquetRowGroup)[] = []
         for (at, group) in metadata.groups.enumerated() {
             let pruning = ParquetPruning { nodes: nodes, group: group, isOrdered: metadata.isOrdered ?? [] }
             if condition == none || pruning.mayBe(true, condition!.node) {

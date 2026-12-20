@@ -5,7 +5,7 @@ import Sable.Testing
 
 @test(arguments: [ArrowCompression.Lz4, .Zstd])
 fn whatIsCompressedIsSmallerAndTheSame(compression: ArrowCompression) throws {
-    let values: Int?[>..] = (0..<20_000).map { $0 / 7 }
+    let values: Int?[] = (0..<20_000).map { $0 / 7 }
     let frame = try DataFrame([Series("n", values)])
     var options = ArrowWriteOptions()
     let plain = try frame.toArrow(options)

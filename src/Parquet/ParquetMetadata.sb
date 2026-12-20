@@ -4,16 +4,16 @@ import Sable.Text
 
 /// What a Parquet file says of itself, at its end: its columns, and where they are.
 struct ParquetMetadata {
-    var elements: ParquetElement[>..] = []
-    var groups: ParquetRowGroup[>..] = []
+    var elements: ParquetElement[] = []
+    var groups: ParquetRowGroup[] = []
 
     /// Whether the statistics of each column are in the order that its type has by
     /// the format; none where the file does not say.
-    var isOrdered: Bool[>..]? = none
+    var isOrdered: Bool[]? = none
 
     /// The columns as Arrow's libraries had them, whose types say more; none where the
     /// file was not written from such.
-    var arrow: ArrowField[>..] = []
+    var arrow: ArrowField[] = []
 
     /// Reads them from a whole file.
     init(_ bytes: U8[:]) throws(ParquetFailure) {

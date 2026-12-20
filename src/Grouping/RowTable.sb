@@ -6,7 +6,7 @@ import Sable.Concurrency
 /// the row, as the numbers themselves are in an array.
 struct RowTable {
     // As many as a power of 2, less than half of them used; -1 for one that is not.
-    private var rows: I32[>..]
+    private var rows: I32[]
     private var shift: Int
     private var count: Int = 0
 
@@ -17,7 +17,7 @@ struct RowTable {
             bits += 1
         }
 
-        rows = I32[>..](repeating: -1, count: 1 << bits)
+        rows = I32[](repeating: -1, count: 1 << bits)
         shift = 64 - bits
     }
 
@@ -45,7 +45,7 @@ struct RowTable {
 
     private mutating fn grow(_ keys: Int[:]) {
         shift -= 2
-        var more = I32[>..](repeating: -1, count: rows.count * 4)
+        var more = I32[](repeating: -1, count: rows.count * 4)
         for row in rows {
             if row >= 0 {
                 var at = Int.truncating((mixed(keys[Int(row)]) << partBits) >> shift)
@@ -65,10 +65,10 @@ struct RowTable {
 fn distinct(_ keys: Int[:], degree: Int) -> Grouping {
     let count = keys.count
     precondition(count < 1 << 31, "\(count) rows to group at once")
-    var firsts: Int[>..] = []
+    var firsts: Int[] = []
     if degree == 1 || count < fewKeys {
         var table = RowTable()
-        var ids = Int[>..](repeating: 0, count: count)
+        var ids = Int[](repeating: 0, count: count)
         for row in 0..<count {
             let first = table.first(keys, row)
             if first == row {
@@ -84,7 +84,7 @@ fn distinct(_ keys: Int[:], degree: Int) -> Grouping {
 
     // Each thread takes the numbers of some parts, so that all equal ones are its own.
     let parts = divided(keys, degree: degree)
-    var ids = Int[>..](repeating: 0, count: count)
+    var ids = Int[](repeating: 0, count: count)
     unsafe {
         ids.withMutablePointer { place in
             (0..<(1 << partBits)).toArray().parallel.withDegree(degree).withGrain(1).forEach { own in
@@ -135,11 +135,11 @@ fn hasRepeats(_ keys: Int[:], degree: Int) -> Bool {
 
 /// The rows whose numbers are in each part, ascending: those of some rows, then those
 /// of the next.
-private fn divided(_ keys: Int[:], degree: Int) -> I32[>..][>..][>..] {
+private fn divided(_ keys: Int[:], degree: Int) -> I32[][][] {
     let count = keys.count
     let ranges = (0..<((count + rangeSize - 1) / rangeSize)).toArray()
     return ranges.parallel.withDegree(degree).withGrain(1).map { at in
-        var rows = I32[>..][>..](repeating: [], count: 1 << partBits)
+        var rows = I32[][](repeating: [], count: 1 << partBits)
         for part in 0..<rows.count {
             rows[part].reserveCapacity((rangeSize >> partBits) * 9 / 8)
         }

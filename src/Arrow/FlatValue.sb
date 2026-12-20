@@ -10,9 +10,9 @@ union FlatValue {
     Text(String)
 
     /// Its fields by their numbers, which only rise.
-    Table((Int, FlatValue)[>..])
-    Tables(FlatValue[>..])
+    Table((Int, FlatValue)[])
+    Tables(FlatValue[])
 
     /// Elements of so many numbers each, one after another.
-    Longs(I64[>..], each: Int)
+    Longs(I64[], each: Int)
 }

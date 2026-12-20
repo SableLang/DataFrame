@@ -19,7 +19,7 @@ public union SchemaDifference {
 
     /// The columns that both have come in another order: their names, in
     /// the order of each.
-    Reordered(expected: String[>..], found: String[>..])
+    Reordered(expected: String[], found: String[])
 
     /// What differs, for a person.
     public fn description() -> String {

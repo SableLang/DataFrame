@@ -28,7 +28,7 @@ struct Trade {
 
     var side: Side?
     var isOpen: Bool?
-    var raw: U8[>..]?
+    var raw: U8[]?
     var day: Date?
     var at: UtcDateTime?
     var local: LocalDateTime?
@@ -105,7 +105,7 @@ struct Secret: Serializable, Equatable, Debug {
     }
 }
 
-fn trades() -> Trade[>..] {
+fn trades() -> Trade[] {
     let moment = LocalDateTime.of(year: 2026, month: 12, day: 16, hour: 9, minute: 5, second: 3, nanosecond: 250_000_000)!
     return [
         Trade {
@@ -167,7 +167,7 @@ fn integersOfEveryWidth() throws {
 
 @test
 fn noRowsMakeAnEmptyFrame() throws {
-    let nobody: Trade[>..] = []
+    let nobody: Trade[] = []
     let frame = try DataFrame(rows: nobody, types: ["px": price])
     expect(frame.rowCount == 0 && frame.schema == try Schema(of: Trade.self, types: ["px": price]))
     expect(try Schema(of: Trade.self).type(of: "px") == .Decimal(precision: 38, scale: 18))
@@ -178,7 +178,7 @@ fn noRowsMakeAnEmptyFrame() throws {
 fn anyOptionalIntegersComeBack() {
     forAll(Gen.number(in: 0...1_000_000)) { seed in
         var random = SeededRandomNumberGenerator(seed: U64(seed))
-        var rows: One<Int?>[>..] = []
+        var rows: One<Int?>[] = []
         for _ in 0..<Int.random(in: 0...20, using: &random) {
             rows.append(One { x: Bool.random(using: &random) ? none : Int.random(in: -5...5, using: &random) })
         }
@@ -203,7 +203,7 @@ fn aFrameThatDoesNotMatchNamesTheColumn() throws {
     expectThrows(FrameError.WrongType(name: "x", type: .String, field: "an integer")) { _ = try frame.rows(as: One<Int?>.self) }
     expectThrows(FrameError.WrongType(name: "x", type: .String, field: "a Bool")) { _ = try frame.rows(as: One<Bool>.self) }
     expectThrows(FrameError.WrongType(name: "x", type: .String, field: "a float")) { _ = try frame.rows(as: One<F64>.self) }
-    expectThrows(FrameError.WrongType(name: "x", type: .String, field: "bytes")) { _ = try frame.rows(as: One<U8[>..]>.self) }
+    expectThrows(FrameError.WrongType(name: "x", type: .String, field: "bytes")) { _ = try frame.rows(as: One<U8[]>.self) }
     let numbers = DataFrame(schema: try Schema([Field("x", .I64)]))
     expectThrows(FrameError.WrongType(name: "x", type: .I64, field: "text")) { _ = try numbers.rows(as: One<String>.self) }
     expectThrows(FrameError.WrongType(name: "x", type: .I64, field: "a date")) { _ = try numbers.rows(as: One<Date>.self) }
@@ -229,7 +229,7 @@ fn aValueTheFieldDoesNotTakeNamesTheRow() throws {
     expectThrows(invalid(0, "there is no case 'Hold'")) { _ = try DataFrame([Series("x", ["Hold"])]).rows(as: One<Side>.self) }
     expectThrows(invalid(0, "'soon' is not an ISO 8601 date")) { _ = try DataFrame([Series("x", ["soon"])]).rows(as: One<Date>.self) }
 
-    let ends: I64[>..] = [.min]
+    let ends: I64[] = [.min]
     let far = try DataFrame([Series("x", Column(sharing: ends, type: .Datetime(unit: .Second, zone: "UTC")))])
     expectThrows(invalid(0, "a year that ISO 8601 does not write")) { _ = try far.rows(as: One<UtcDateTime>.self) }
     let long = try DataFrame([Series("x", Column(sharing: ends, type: .Duration(unit: .Second)))])
@@ -286,10 +286,10 @@ fn typesThatDoNotSuitAreRefused() {
 @test
 fn fieldsNoColumnHoldsAreRefused() {
     expectThrows(FrameError.UnsupportedField(name: "x", reason: "a struct")) { _ = try Schema(of: One<Venue>.self) }
-    expectThrows(FrameError.UnsupportedField(name: "x", reason: "a sequence")) { _ = try Schema(of: One<Int[>..]>.self) }
-    expectThrows(FrameError.UnsupportedField(name: "x", reason: "a sequence")) { _ = try Schema(of: One<U8?[>..]>.self) }
-    expectThrows(FrameError.UnsupportedField(name: "x", reason: "a sequence")) { _ = try Schema(of: One<Venue[>..]>.self) }
-    expectThrows(FrameError.UnsupportedField(name: "x", reason: "a sequence")) { _ = try Schema(of: One<U8[>..][>..]>.self) }
+    expectThrows(FrameError.UnsupportedField(name: "x", reason: "a sequence")) { _ = try Schema(of: One<Int[]>.self) }
+    expectThrows(FrameError.UnsupportedField(name: "x", reason: "a sequence")) { _ = try Schema(of: One<U8?[]>.self) }
+    expectThrows(FrameError.UnsupportedField(name: "x", reason: "a sequence")) { _ = try Schema(of: One<Venue[]>.self) }
+    expectThrows(FrameError.UnsupportedField(name: "x", reason: "a sequence")) { _ = try Schema(of: One<U8[][]>.self) }
     expectThrows(FrameError.UnsupportedField(name: "x", reason: "a map")) { _ = try Schema(of: One<Dictionary<String, Int>>.self) }
     expectThrows(FrameError.UnsupportedField(name: "x", reason: "a value that does not say what it is: ask for a type, by 'types'")) { _ = try Schema(of: One<Secret>.self) }
 }
@@ -318,7 +318,7 @@ fn aTypeThatSaysNothingIsWrittenWhereAsked() throws {
 
 // Written by hand: it says it has fields 'x' and 'b', and writes 'fields'.
 struct ByHand: Serializable {
-    var fields: String[>..]
+    var fields: String[]
 
     fn encode<E: Encoder>(to encoder: E) throws(SerializeError) {
         try encoder.beginStruct("ByHand", count: fields.count)
@@ -387,7 +387,7 @@ fn aTypeThatDoesNotWriteWhatItSaysIsRefused() throws {
 
 @test
 fn aDecoderSaysWhatItHolds() throws {
-    let bytes: U8[>..] = [8, 9]
+    let bytes: U8[] = [8, 9]
     let frame = try DataFrame([Series("x", [true]), Series("b", [bytes[0..<2]])])
     expect(try frame.rows(as: ByHand.self).count == 1)
 }

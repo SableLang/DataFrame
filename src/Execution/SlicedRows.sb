@@ -4,7 +4,7 @@ module DataFrame
 /// be needed.
 struct SlicedRows {
     private let step: SliceStep
-    private var frames: DataFrame[>..] = []
+    private var frames: DataFrame[] = []
 
     /// How many rows there are in the frames, and how many have come.
     private var kept: Int = 0

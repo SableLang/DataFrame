@@ -8,6 +8,6 @@ struct ParquetColumnRows {
 
     /// Of each value, and of each List without one and whatever is missing on the way
     /// to it. Empty where the values are a column of the frame.
-    let definitions: I32[>..]
-    let repetitions: I32[>..]
+    let definitions: I32[]
+    let repetitions: I32[]
 }

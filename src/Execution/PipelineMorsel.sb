@@ -4,7 +4,7 @@ module DataFrame
 struct PipelineMorsel {
     let segment: Int
     let morsel: any Morsel
-    let steps: MorselStep[>..]
+    let steps: MorselStep[]
 
     /// Takes the rows, or the first so many, through the steps and the last stage.
     fn run<T>(limit: Int?, _ finish: (DataFrame) throws(FrameError) -> T) -> MorselOutcome<T> {

@@ -7,13 +7,13 @@ fn frame() -> DataFrame {
     let rows = try! DataFrame([Series("x", [1, none, 3]), Series("y", ["a", "b", "c"])])
     return try! DataFrame([
         Series("id", [0, 1, 2, 3]),
-        Series("l", [Column([1, 2, none]), none, Column([] as Int[>..]), Column([1, 2, none])]),
+        Series("l", [Column([1, 2, none]), none, Column([] as Int[]), Column([1, 2, none])]),
         Series("s", [rows.row(at: 0), none, rows.row(at: 1), rows.row(at: 0)]),
     ])
 }
 
 /// The result as text, `-` for a null.
-fn texts(_ expression: Expr) throws(FrameError) -> String[>..] {
+fn texts(_ expression: Expr) throws(FrameError) -> String[] {
     let made = try frame().select([expression.cast(to: .String)]).columns[0]
     return made.toArray(of: String.self).map { $0 ?? "-" }
 }
@@ -82,7 +82,7 @@ fn theyAreCastWithin() throws {
     expect(try frame().select([s.cast(to: wider)]).schema.fields[0].type == wider)
     expect(try texts(s.cast(to: wider)) == ["{x: 1.0, y: \"a\"}", "-", "{x: null, y: \"b\"}", "{x: 1.0, y: \"a\"}"])
 
-    let strings = try DataFrame([Series("t", [Column(["1"]), none, Column([] as String[>..]), Column(["2", "x"])])])
+    let strings = try DataFrame([Series("t", [Column(["1"]), none, Column([] as String[]), Column(["2", "x"])])])
     expect(error { _ = try strings.select([col("t").cast(to: .List(.I64))]) } == "col(\"t\").cast(to: List(I64)), row 3: 'x' does not make I64")
     let made = try strings.select([col("t").cast(to: .List(.I64), orNull: true)]).columns[0]
     expect(made.value(at: 3, as: Column.self)!.toArray(of: Int.self) == [2, none])

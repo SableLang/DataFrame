@@ -10,7 +10,7 @@ struct TableColumn {
     private(set) var type: String
 
     /// The values shown, and `…` where others are left out.
-    private(set) var cells: String[>..]
+    private(set) var cells: String[]
 
     /// Whether its texts are on the right, and its values never cut.
     let isNumeric: Bool
@@ -36,7 +36,7 @@ struct TableColumn {
     init(gapOf rows: Int) {
         name = "…"
         type = "…"
-        cells = String[>..](repeating: "…", count: rows)
+        cells = String[](repeating: "…", count: rows)
         isNumeric = false
         width = 1
     }
@@ -78,7 +78,7 @@ fn isNumber(_ type: DataType) -> Bool {
 }
 
 /// The values at the rows as a table shows them.
-fn cellTexts(_ column: Column, _ rows: Int[:], _ textWidth: Int) -> String[>..] {
+fn cellTexts(_ column: Column, _ rows: Int[:], _ textWidth: Int) -> String[] {
     return match column.type {
         case .I8                    => texts(column, rows, I8.self) { "\($0)" }
         case .I16                   => texts(column, rows, I16.self) { "\($0)" }
@@ -105,8 +105,8 @@ fn cellTexts(_ column: Column, _ rows: Int[:], _ textWidth: Int) -> String[>..] 
     }
 }
 
-fn texts<T: ColumnElement>(_ column: Column, _ rows: Int[:], _ type: T.Type, _ text: (T) -> String) -> String[>..] {
-    var made: String[>..] = []
+fn texts<T: ColumnElement>(_ column: Column, _ rows: Int[:], _ type: T.Type, _ text: (T) -> String) -> String[] {
+    var made: String[] = []
     for row in rows {
         if let value = column.value(at: row, as: T.self) {
             made.append(text(value))
@@ -120,7 +120,7 @@ fn texts<T: ColumnElement>(_ column: Column, _ rows: Int[:], _ type: T.Type, _ t
 
 /// Floats, with as many decimals as the one that needs most, up to 6; one that
 /// Sable writes with an exponent, with one too.
-fn floatTexts<T: ColumnElement & Formattable>(_ column: Column, _ rows: Int[:], _ type: T.Type) -> String[>..] {
+fn floatTexts<T: ColumnElement & Formattable>(_ column: Column, _ rows: Int[:], _ type: T.Type) -> String[] {
     var spec = FormatSpec()
     spec.precision = 1
     let shortest = texts(column, rows, T.self) { "\($0)" }
@@ -148,9 +148,9 @@ fn decimals(of text: String) -> Int {
 
 /// Decimals, with as many decimals as the one that needs most. They are
 /// written from their coefficients, which may be past what a Decimal holds.
-fn decimalTexts(_ column: Column, _ rows: Int[:], _ scale: Int) -> String[>..] {
+fn decimalTexts(_ column: Column, _ rows: Int[:], _ scale: Int) -> String[] {
     var places = 0
-    var coefficients: I128?[>..] = []
+    var coefficients: I128?[] = []
     for row in rows {
         let coefficient = column.isNull(at: row) ? none : column.number(at: row, as: I128.self)
         coefficients.append(coefficient)
@@ -160,7 +160,7 @@ fn decimalTexts(_ column: Column, _ rows: Int[:], _ scale: Int) -> String[>..] {
         }
     }
 
-    var made: String[>..] = []
+    var made: String[] = []
     for coefficient in coefficients {
         guard let coefficient else {
             made.append("null")
@@ -186,9 +186,9 @@ fn binaryText(_ bytes: U8[:], _ textWidth: Int) -> String {
 /// Dates and times, with as many digits of the second's fraction, in threes, as
 /// the one that needs most. One with a zone is that zone's time and its offset,
 /// or UTC's where Sable does not know the zone.
-fn momentTexts(_ column: Column, _ rows: Int[:], _ zone: String?) -> String[>..] {
+fn momentTexts(_ column: Column, _ rows: Int[:], _ zone: String?) -> String[] {
     let known = zone == none ? none : try? TimeZone.find(zone!)
-    var moments: UtcDateTime?[>..] = []
+    var moments: UtcDateTime?[] = []
     var digits = 0
     for row in rows {
         if column.isNull(at: row) {
@@ -204,7 +204,7 @@ fn momentTexts(_ column: Column, _ rows: Int[:], _ zone: String?) -> String[>..]
         }
     }
 
-    var made: String[>..] = []
+    var made: String[] = []
     for moment in moments {
         guard let moment else {
             made.append("null")
@@ -228,8 +228,8 @@ fn momentTexts(_ column: Column, _ rows: Int[:], _ zone: String?) -> String[>..]
 
 /// Durations as Sable.Time writes them; one past what it holds, as its count
 /// of the unit.
-fn durationTexts(_ column: Column, _ rows: Int[:], _ unit: TimeUnit) -> String[>..] {
-    var made: String[>..] = []
+fn durationTexts(_ column: Column, _ rows: Int[:], _ unit: TimeUnit) -> String[] {
+    var made: String[] = []
     for row in rows {
         if column.isNull(at: row) {
             made.append("null")

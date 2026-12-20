@@ -19,7 +19,7 @@ extension Schema {
     /// | `LocalDateTime` | Datetime(ns), without a zone |
     /// | `Duration` | Duration(ns) |
     /// | `Decimal` | Decimal(38, 18) |
-    /// | `U8[>..]` | Binary |
+    /// | `U8[]` | Binary |
     ///
     /// An optional is as what it holds. 'types' asks for other types, by
     /// column: a Decimal of some precision, Categorical text, a narrower
@@ -44,7 +44,7 @@ extension Schema {
     /// assert(schema == try! Schema([Field("name", .String), Field("people", .U32)]))
     /// ```
     public init<T: Serializable>(of type: T.Type, types: Dictionary<String, DataType> = [:]) throws(FrameError) {
-        var fields: Field[>..] = []
+        var fields: Field[] = []
         for described in try RowDescriber.fields(of: T.self) {
             if let asked = types[described.name] {
                 if !described.kind.fits(asked) {
@@ -132,7 +132,7 @@ extension DataFrame {
     ///     assert(error.description() == "column 'age', row 1: expected an integer, found null")
     /// }
     /// ```
-    public fn rows<T: Serializable>(as type: T.Type) throws(FrameError) -> T[>..] {
+    public fn rows<T: Serializable>(as type: T.Type) throws(FrameError) -> T[] {
         for described in try RowDescriber.fields(of: T.self) {
             if let type = schema.type(of: described.name) {
                 if !described.kind.fits(type) {
@@ -144,7 +144,7 @@ extension DataFrame {
         }
 
         let source = RowSource(self)
-        var rows: T[>..] = []
+        var rows: T[] = []
         rows.reserveCapacity(rowCount)
         for at in 0..<rowCount {
             do {

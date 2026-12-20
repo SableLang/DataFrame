@@ -27,8 +27,8 @@ struct ArrowMorsels: MorselReader {
         morselBytes = size * smaller(rowBytes, (1 << 60) / size)
     }
 
-    mutating fn next(_ count: Int) -> (any Morsel)[>..] {
-        var morsels: (any Morsel)[>..] = []
+    mutating fn next(_ count: Int) -> (any Morsel)[] {
+        var morsels: (any Morsel)[] = []
         while morsels.count < count {
             guard var morsel = current else {
                 if next == reading.contents.batches.count {

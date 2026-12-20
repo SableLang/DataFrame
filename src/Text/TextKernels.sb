@@ -44,7 +44,7 @@ private fn texted(_ function: TextFunction, _ regex: Regex?, _ chunk: ColumnChun
 
     match function {
         case .Test(let test) => {
-            var bytes = U8[>..](repeating: 0, count: (chunk.count + 7) / 8)
+            var bytes = U8[](repeating: 0, count: (chunk.count + 7) / 8)
             try forEach { at, text in
                 if test(text) {
                     bytes[at >> 3] |= 1 << (at & 7)
@@ -54,7 +54,7 @@ private fn texted(_ function: TextFunction, _ regex: Regex?, _ chunk: ColumnChun
             return bools(Bitmap(bytes: bytes, count: chunk.count), chunk.validity)
         }
         case .Count(let count) => {
-            var counts = I64[>..](repeating: 0, count: chunk.count)
+            var counts = I64[](repeating: 0, count: chunk.count)
             try forEach { counts[$0] = I64(count($1)) }
             return numbers(type, counts, chunk.validity)
         }
@@ -69,7 +69,7 @@ private fn texted(_ function: TextFunction, _ regex: Regex?, _ chunk: ColumnChun
         }
         case .Texts(let make) => {
             var parts = ColumnBuilder(.String)
-            var ends = I64[>..](repeating: 0, count: chunk.count + 1)
+            var ends = I64[](repeating: 0, count: chunk.count + 1)
             var row = 0
             try forEach { at, text in
                 // Those passed by are null, and have none.
@@ -98,7 +98,7 @@ private fn texted(_ function: TextFunction, _ regex: Regex?, _ chunk: ColumnChun
 
 fn captured(_ regex: Regex, _ chunk: ColumnChunk, _ type: DataType, _ forEach: ((Int, String) -> Void) throws(RowFailure) -> Void) throws(RowFailure) -> ColumnChunk {
     var groups = (0..<regex.groupCount).map { _ in ColumnBuilder(.String) }
-    var found = U8[>..](repeating: 0, count: (chunk.count + 7) / 8)
+    var found = U8[](repeating: 0, count: (chunk.count + 7) / 8)
     fn fill(to row: Int) {
         for group in 0..<groups.count {
             while groups[group].count < row {
@@ -120,7 +120,7 @@ fn captured(_ regex: Regex, _ chunk: ColumnChunk, _ type: DataType, _ forEach: (
     }
 
     fill(to: chunk.count)
-    var children: ColumnChunk[>..] = []
+    var children: ColumnChunk[] = []
     for group in 0..<groups.count {
         children.append(groups[group].finish())
     }
@@ -133,10 +133,10 @@ fn captured(_ regex: Regex, _ chunk: ColumnChunk, _ type: DataType, _ forEach: (
 /// rows of it.
 fn textedCategories(_ operation: TextOperation, _ chunk: ColumnChunk, _ type: DataType) throws(RowFailure) -> ColumnChunk {
     let codes = chunk.values(as: I32.self)
-    var places = Int[>..](repeating: -1, count: chunk.children[0].count)
-    var used: Int[>..] = []
-    var firsts: Int[>..] = []
-    var rows: Int[>..] = []
+    var places = Int[](repeating: -1, count: chunk.children[0].count)
+    var used: Int[] = []
+    var firsts: Int[] = []
+    var rows: Int[] = []
     rows.reserveCapacity(chunk.count)
     for row in 0..<chunk.count {
         if chunk.isNull(at: row) {

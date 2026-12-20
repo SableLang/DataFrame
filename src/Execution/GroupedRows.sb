@@ -10,14 +10,14 @@ struct GroupedRows {
     private let budget: MemoryBudget
 
     // The keys of each group, and what its rows came to.
-    private var keys: ColumnChunk[>..] = []
+    private var keys: ColumnChunk[] = []
     private var count: Int
-    private var aggregates: FoldedAggregate[>..]
+    private var aggregates: FoldedAggregate[]
 
     // Morsels not added yet, and how many groups they have. To find the groups of
     // some among all costs as much as there are of all, so it waits for some times
     // as many, and where room is short for as many.
-    private var waiting: GroupedMorsel[>..] = []
+    private var waiting: GroupedMorsel[] = []
     private var waitingGroups: Int = 0
 
     /// How many bytes it holds of the budget.
@@ -31,7 +31,7 @@ struct GroupedRows {
         aggregates = plan.steps.map { FoldedAggregate($0) }
     }
 
-    mutating fn add(_ morsels: GroupedMorsel[>..]) throws(FrameError) {
+    mutating fn add(_ morsels: GroupedMorsel[]) throws(FrameError) {
         for morsel in morsels {
             // The keys of none still say what types there are.
             if morsel.rowCount > 0 || (keys.isEmpty && waiting.isEmpty) {
@@ -50,13 +50,13 @@ struct GroupedRows {
         let morsels = waiting
         waiting = []
         waitingGroups = 0
-        var groups: Int[>..][>..] = []
+        var groups: Int[][] = []
         if plan.keys.isEmpty {
             groups = morsels.map { _ in [0] }
         } else if !morsels.isEmpty {
-            var chunks: ColumnChunk[>..] = []
+            var chunks: ColumnChunk[] = []
             for at in 0..<plan.keys.count {
-                var parts: ColumnChunk[>..] = keys.isEmpty ? [] : [keys[at]]
+                var parts = keys.isEmpty ? [] : [keys[at]]
                 for morsel in morsels {
                     parts.append(morsel.keys[at])
                 }
@@ -107,7 +107,7 @@ struct GroupedRows {
             return outcome
         }
 
-        var columns: Series[>..] = []
+        var columns: Series[] = []
         for (at, outcome) in made.enumerated() {
             guard let chunk = outcome.value else {
                 throw plan.named(outcome.error!)
@@ -116,7 +116,7 @@ struct GroupedRows {
             columns.append(Series("\(at)", Column(chunk)))
         }
 
-        var all: Series[>..] = []
+        var all: Series[] = []
         for (at, key) in keys.enumerated() {
             all.append(Series(plan.keys[at].node.resultName, Column(key)))
         }

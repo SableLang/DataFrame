@@ -9,8 +9,8 @@ union TextFunction {
 
     /// A none is a null.
     Text((String) -> String?)
-    Texts((String) -> String[>..])
-    Bytes((String) -> U8[>..])
+    Texts((String) -> String[])
+    Bytes((String) -> U8[])
 
     /// A Struct of what the regex's groups matched first.
     Captures(Regex)

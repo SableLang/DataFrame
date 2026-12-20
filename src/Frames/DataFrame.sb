@@ -19,7 +19,7 @@ module DataFrame
 /// ```
 public struct DataFrame {
     /// Its columns, in order.
-    public let columns: Series[>..]
+    public let columns: Series[]
 
     /// Its columns' names and types.
     public let schema: Schema
@@ -32,7 +32,7 @@ public struct DataFrame {
     /// one name, and `FrameError.UnequalLengths` where one is not as long as
     /// the first.
     public init(_ columns: Series[:]) throws(FrameError) {
-        var fields: Field[>..] = []
+        var fields: Field[] = []
         fields.reserveCapacity(columns.count)
         for column in columns {
             fields.append(column.field)
@@ -55,7 +55,7 @@ public struct DataFrame {
     /// assert(empty.rowCount == 0 && empty.columns[0].type == .I64)
     /// ```
     public init(schema: Schema) {
-        var columns: Series[>..] = []
+        var columns: Series[] = []
         for field in schema.fields {
             columns.append(Series(field.name, Column(field.type, ofChecked: [])))
         }
@@ -63,7 +63,7 @@ public struct DataFrame {
         self.init(columns, schema: schema, rowCount: 0)
     }
 
-    init(_ columns: Series[>..], schema: Schema, rowCount: Int) {
+    init(_ columns: Series[], schema: Schema, rowCount: Int) {
         self.columns = columns
         self.schema = schema
         self.rowCount = rowCount
@@ -120,7 +120,7 @@ public struct DataFrame {
     /// ```
     public fn sliced(_ range: Range<Int>) -> DataFrame {
         precondition(range.lowerBound >= 0 && range.upperBound <= rowCount, "rows \(range.lowerBound) to \(range.upperBound) of \(rowCount)")
-        var parts: Series[>..] = []
+        var parts: Series[] = []
         parts.reserveCapacity(columns.count)
         for column in columns {
             parts.append(column.sliced(range))

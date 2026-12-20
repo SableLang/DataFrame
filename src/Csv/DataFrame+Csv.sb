@@ -51,7 +51,7 @@ extension DataFrame {
     }
 
     /// The frame that the CSV holds whose bytes these are. As `readCsv`.
-    public static fn parseCsv(bytes: U8[>..], _ options: CsvOptions = CsvOptions()) throws(FrameError) -> DataFrame {
+    public static fn parseCsv(bytes: U8[], _ options: CsvOptions = CsvOptions()) throws(FrameError) -> DataFrame {
         return try whole(.Memory(bytes, format: "CSV"), options)
     }
 

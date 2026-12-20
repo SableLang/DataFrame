@@ -43,16 +43,16 @@ extension DataFrame {
             type = try widened(type, with: series.field)
         }
 
-        var labels: ColumnChunk[>..] = []
-        var chunks: ColumnChunk[>..] = []
+        var labels: ColumnChunk[] = []
+        var chunks: ColumnChunk[] = []
         for series in turned {
             labels.append(contentsOf: Column([series.name]).repeated(rowCount).chunks)
             chunks.append(contentsOf: try converted(series, to: type).chunks)
         }
 
-        var made: Series[>..] = []
+        var made: Series[] = []
         for series in beside.columns {
-            var copies: ColumnChunk[>..] = []
+            var copies: ColumnChunk[] = []
             for _ in turned {
                 copies.append(contentsOf: series.column.chunks)
             }

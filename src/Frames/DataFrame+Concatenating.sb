@@ -36,7 +36,7 @@ extension DataFrame {
             return try sideBySide(frames)
         }
 
-        var fields: Field[>..] = []
+        var fields: Field[] = []
         var places: Dictionary<String, Int> = [:]
         for (at, frame) in frames.enumerated() {
             if at > 0 && kind == .Vertical {
@@ -64,9 +64,9 @@ extension DataFrame {
             }
         }
 
-        var columns: Series[>..] = []
+        var columns: Series[] = []
         for field in fields {
-            var chunks: ColumnChunk[>..] = []
+            var chunks: ColumnChunk[] = []
             for frame in frames {
                 if let at = frame.schema.index(of: field.name) {
                     chunks.append(contentsOf: try converted(frame.columns[at], to: field.type).chunks)
@@ -88,7 +88,7 @@ private fn sideBySide(_ frames: DataFrame[:]) throws(FrameError) -> DataFrame {
         count = larger(count, frame.rowCount)
     }
 
-    var columns: Series[>..] = []
+    var columns: Series[] = []
     for frame in frames {
         for series in frame.columns {
             var chunks = series.column.chunks

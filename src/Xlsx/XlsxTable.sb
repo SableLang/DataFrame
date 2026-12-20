@@ -5,15 +5,15 @@ import Sable.Time
 
 /// The table that the pieces of a sheet have, one after another.
 struct XlsxTable {
-    private let pieces: XlsxPiece[>..]
+    private let pieces: XlsxPiece[]
     private let strings: ColumnChunk
     private let options: XlsxOptions
     private let isFrom1904: Bool
 
     /// Of each piece, the first row of the table that is in it.
-    private var starts: Int[>..] = []
+    private var starts: Int[] = []
 
-    init(_ pieces: XlsxPiece[>..], _ strings: ColumnChunk, _ options: XlsxOptions, isFrom1904: Bool) {
+    init(_ pieces: XlsxPiece[], _ strings: ColumnChunk, _ options: XlsxOptions, isFrom1904: Bool) {
         self.pieces = pieces
         self.strings = strings
         self.options = options
@@ -85,7 +85,7 @@ struct XlsxTable {
 
     /// The type that holds all of a column's values.
     private fn type(of column: Int) -> DataType {
-        var kinds: XlsxCellKind[>..] = []
+        var kinds: XlsxCellKind[] = []
         var isWhole = true
         for (at, piece) in pieces.enumerated() where column < piece.columns.count {
             let own = piece.columns[column]
@@ -160,7 +160,7 @@ struct XlsxTable {
         let count = piece.rows.count - start
         let first = cells.first(from: start)
         // Which cell each row has.
-        var places = Int[>..](repeating: -1, count: count)
+        var places = Int[](repeating: -1, count: count)
         var nullCount = count
         for cell in first..<cells.rows.count where cells.kinds[cell] != .Null {
             places[Int(cells.rows[cell]) - start] = cell

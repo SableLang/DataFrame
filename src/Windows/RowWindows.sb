@@ -6,16 +6,16 @@ struct RowWindows {
 
     /// Where each place's window starts and ends among the places: neither ever
     /// goes back.
-    let lows: Int[>..]
-    let highs: Int[>..]
+    let lows: Int[]
+    let highs: Int[]
 
     /// How many values in each are not null; -1 where that is too few.
-    let counts: Int[>..]
+    let counts: Int[]
 
     init(_ chunk: ColumnChunk, _ partitions: RowPartitions, _ window: RowWindow) {
         let rowCount = partitions.rowCount
-        var lows: Int[>..] = []
-        var highs: Int[>..] = []
+        var lows: Int[] = []
+        var highs: Int[] = []
         lows.reserveCapacity(rowCount)
         highs.reserveCapacity(rowCount)
         let before = window.count == none ? rowCount : window.count! - 1 - window.after
@@ -28,7 +28,7 @@ struct RowWindows {
         }
 
         // How many values come before each place.
-        var seen: Int[>..] = [0]
+        var seen = [0]
         seen.reserveCapacity(rowCount + 1)
         for place in 0..<rowCount {
             seen.append(seen[place] + (chunk.isNull(at: partitions.row(at: place)) ? 0 : 1))
@@ -51,10 +51,10 @@ struct RowWindows {
     /// no harm once the window has left it. The window is two runs: for the
     /// first there is what is left from each place on, and the second grows; when
     /// the first is used up, the second becomes it. Each row is merged twice.
-    fn folded<S>(_ empty: S, _ one: (Int) -> S, _ merged: (S, S) -> S) -> S[>..] {
-        var made: S[>..] = []
+    fn folded<S>(_ empty: S, _ one: (Int) -> S, _ merged: (S, S) -> S) -> S[] {
+        var made: S[] = []
         made.reserveCapacity(lows.count)
-        var left: S[>..] = []
+        var left: S[] = []
         var (start, middle, end) = (0, 0, 0)
         var second = empty
         for place in 0..<lows.count {

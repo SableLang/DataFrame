@@ -20,7 +20,7 @@ struct ParquetElement {
                 case 2 => length = try reader.int(type)
                 case 3 => {
                     let number = try reader.int(type)
-                    let known: ParquetRepetition[>..] = [.Required, .Optional, .Repeated]
+                    let known: ParquetRepetition[] = [.Required, .Optional, .Repeated]
                     if number < 0 || number >= known.count {
                         throw ParquetFailure { reason: "its schema has a column that repeats in no known way, \(number)" }
                     }

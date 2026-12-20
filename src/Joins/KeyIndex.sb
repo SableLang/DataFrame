@@ -3,11 +3,11 @@ module DataFrame
 /// A number for each row of some keys, the same for rows equal in every one, by
 /// which the rows of other chunks of those types are found.
 struct KeyIndex {
-    private let columns: (any ValueIndex)[>..]
+    private let columns: (any ValueIndex)[]
 
     // For each key after the first: the numbers so far with that key's, as one
     // number, and what number they make together.
-    private let pairs: Dictionary<Int, Int>[>..]
+    private let pairs: Dictionary<Int, Int>[]
     private let matchesNulls: Bool
 
     /// How many numbers there are.
@@ -15,12 +15,12 @@ struct KeyIndex {
 
     /// Of the rows it was made of: -1 for one that matches nothing, as a null does
     /// not unless told to.
-    let own: Int[>..]
+    let own: Int[]
 
     init(_ chunks: ColumnChunk[:], matchesNulls: Bool) {
-        var columns: (any ValueIndex)[>..] = []
-        var pairs: Dictionary<Int, Int>[>..] = []
-        var (ids, count) = ([] as Int[>..], 0)
+        var columns: (any ValueIndex)[] = []
+        var pairs: Dictionary<Int, Int>[] = []
+        var (ids, count) = ([] as Int[], 0)
         for (at, chunk) in chunks.enumerated() {
             let (index, found) = valueIndex(of: chunk)
             let next = withNulls(found, chunk, index.count, matchesNulls)
@@ -48,7 +48,7 @@ struct KeyIndex {
 
     /// The numbers of the rows of other chunks; -1 for one that no row it was made
     /// of is equal to.
-    fn ids(of chunks: ColumnChunk[:]) -> Int[>..] {
+    fn ids(of chunks: ColumnChunk[:]) -> Int[] {
         var ids = withNulls(columns[0].ids(of: chunks[0]), chunks[0], columns[0].count, matchesNulls)
         for at in 1..<larger(columns.count, 1) {
             let size = columns[at].count
@@ -64,7 +64,7 @@ struct KeyIndex {
 }
 
 /// The ids, with one past the last of the values' for nulls if they match.
-private fn withNulls(_ ids: Int[>..], _ chunk: ColumnChunk, _ count: Int, _ matchesNulls: Bool) -> Int[>..] {
+private fn withNulls(_ ids: Int[], _ chunk: ColumnChunk, _ count: Int, _ matchesNulls: Bool) -> Int[] {
     if !matchesNulls || chunk.validity == none {
         return ids
     }

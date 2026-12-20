@@ -28,7 +28,7 @@ fn areClose(_ made: F64?, _ wanted: F64?) -> Bool {
 
 /// Numbers without a pattern, the same each time, with nulls here and there.
 fn frame(_ count: Int) -> DataFrame {
-    var (first, second, keys): (F64?[>..], F64?[>..], Int[>..]) = ([], [], [])
+    var (first, second, keys): (F64?[], F64?[], Int[]) = ([], [], [])
     for at in 0..<count {
         let x = F64.converting(at * 7919 % 101) / 7
         first.append(at % 11 == 3 ? none : x)

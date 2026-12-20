@@ -39,7 +39,7 @@ fn otherTypesAreLaidOutAsArrows() throws {
     let bools = Column([true, none, false, true]).chunks[0].buffers
     expect(bools[0]! == [0b1101] && bools[1]! == [0b1001])
     let decimal = try Column([Decimal(-1)], type: .Decimal(precision: 5, scale: 0)).chunks[0]
-    expect(decimal.buffers[1]! == U8[>..](repeating: 0xFF, count: 16))
+    expect(decimal.buffers[1]! == U8[](repeating: 0xFF, count: 16))
     expect(try Column([Date.of(year: 1970, month: 1, day: 2)!]).chunks[0].buffers[1]! == [1, 0, 0, 0])
 }
 
@@ -115,7 +115,7 @@ fn aChunksOwnBuffersMakeItAgain() throws {
         for range in [0..<3, 1..<3] {
             let chunk = column.chunks[0].sliced(range)
             let buffers = chunk.buffers
-            var given: U8[:][>..] = []
+            var given: U8[:][] = []
             for buffer in buffers[1...] {
                 given.append(buffer!)
             }
@@ -143,12 +143,12 @@ fn paddingIsNoPartOfTheValues() throws {
 
 @test
 fn misalignedBuffersAreCopied() throws {
-    var bytes: U8[>..] = [0xEE]
-    bytes.append(contentsOf: ([1, 2] as I64[>..]).bytes)
+    var bytes: U8[] = [0xEE]
+    bytes.append(contentsOf: ([1, 2] as I64[]).bytes)
     let chunk = try made(.I64, 2, [bytes[1...]])
     expect(chunk.values(as: I64.self) == [1, 2])
-    var offsets: U8[>..] = [0xEE]
-    offsets.append(contentsOf: ([0, 1] as I64[>..]).bytes)
+    var offsets: U8[] = [0xEE]
+    offsets.append(contentsOf: ([0, 1] as I64[]).bytes)
     expect(try made(.String, 1, [offsets[1...], [0x61]]).value(at: 0, as: String.self) == "a")
 }
 
@@ -169,7 +169,7 @@ fn buffersThatAreNotTheTypesAreRefused() {
 
 @test
 fn offsetsAndTextAreChecked() {
-    fn text(_ offsets: I64[>..], _ bytes: U8[:], type: DataType = .String) throws -> ColumnChunk {
+    fn text(_ offsets: I64[], _ bytes: U8[:], type: DataType = .String) throws -> ColumnChunk {
         return try made(type, offsets.count - 1, [offsets.bytes, bytes])
     }
 
@@ -187,9 +187,9 @@ fn offsetsAndTextAreChecked() {
 @test
 fn codesAreChecked() throws {
     let categories = Column(["a", "b"]).chunks[0]
-    let codes: I32[>..] = [0, 2]
+    let codes: I32[] = [0, 2]
     isRefused("code 2 of 2") { try made(.Categorical, 2, [codes.bytes], categories: categories) }
-    let negative: I32[>..] = [-1]
+    let negative: I32[] = [-1]
     isRefused("code -1 of 2") { try made(.Categorical, 1, [negative.bytes], categories: categories) }
     isRefused("without nulls") { try made(.Categorical, 1, [codes.bytes], categories: Column(["a", none]).chunks[0]) }
     isRefused("children for") { try made(.Categorical, 1, [codes.bytes]) }
@@ -202,7 +202,7 @@ fn codesAreChecked() throws {
 @test
 fn childrenAreChecked() throws {
     let values = Column([1, 2, 3]).chunks[0]
-    fn list(_ offsets: I64[>..], _ count: Int, _ children: ColumnChunk[:]) throws -> ColumnChunk {
+    fn list(_ offsets: I64[], _ count: Int, _ children: ColumnChunk[:]) throws -> ColumnChunk {
         return try ColumnChunk(type: .List(.I64), count: count, validity: none, buffers: [offsets.bytes], children: children)
     }
 
@@ -225,7 +225,7 @@ fn childrenAreChecked() throws {
 @test
 fn categoriesOfOneTextBecomeOne() throws {
     let categories = Column(["b", "a", "b", "c"]).chunks[0]
-    let codes: I32[>..] = [2, 0, 9, 1, 3]
+    let codes: I32[] = [2, 0, 9, 1, 3]
     let chunk = try ColumnChunk(type: .Categorical, count: 5, validity: Bitmap(bytes: [0b11011], count: 5), buffers: [codes.bytes], children: [categories])
     expect(Column(chunk.categories!).toArray(of: String.self) == ["b", "a", "c"])
     expect(chunk.values(as: I32.self)[0] == 0 && chunk.values(as: I32.self)[1] == 0 && chunk.values(as: I32.self)[3] == 1 && chunk.values(as: I32.self)[4] == 2)
@@ -237,7 +237,7 @@ fn manyCategoriesAreLookedThrough() {
     let count = 200_000
     fn look(isRepeated: Bool) {
         let texts = (0..<count).map { "c\(isRepeated && $0 == count - 1 ? 7 : $0)" }
-        let codes: I32[>..] = [I32(count - 1), 7]
+        let codes = [I32(count - 1), 7]
         let chunk = try! ColumnChunk(type: .Categorical, count: 2, validity: none, buffers: [codes.bytes], children: [Column(texts).chunks[0]])
         expect(chunk.categories!.count == (isRepeated ? count - 1 : count))
         expect((chunk.values(as: I32.self)[0] == 7) == isRepeated)

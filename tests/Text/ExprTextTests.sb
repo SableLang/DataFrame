@@ -8,13 +8,13 @@ import Sable.Text
 let t: Expr = col("t")
 
 /// Text in four scripts, marks of their own, white space, nothing, and nulls.
-let texts: String?[>..] = [
+let texts: String?[] = [
     "Crème brûlée", none, "", "  né\u{3000}", "straße STRASSE", "e\u{301}e\u{301}", "👩‍👩‍👧 family", "日本語 テスト", none, "ΟΔΟΣ a1b22c333", "a,b,,c", "Crème brûlée", "İstanbul",
 ]
 
 /// The texts as String, as Categorical, and of several chunks, the first of
 /// which starts within another's storage.
-fn frames() -> (String, DataFrame)[>..] {
+fn frames() -> (String, DataFrame)[] {
     let whole = try! DataFrame([Series("t", texts)])
     let parts = try! DataFrame.concatenated([whole.sliced(0..<3), whole.sliced(3..<9), whole.sliced(9..<9), whole.sliced(9..<texts.count)])
     return [("String", whole), ("Categorical", try! whole.select([t.cast(to: .Categorical)])), ("chunks", parts), ("chunks of Categorical", try! parts.select([t.cast(to: .Categorical)]))]
@@ -32,7 +32,7 @@ fn expectEach<T: ColumnElement & Equatable>(_ expression: Expr, _ type: DataType
     }
 }
 
-fn expectLists(_ expression: Expr, _ own: (String) -> String[>..]) {
+fn expectLists(_ expression: Expr, _ own: (String) -> String[]) {
     for (name, frame) in frames() {
         let made = try! frame.select([expression]).columns[0]
         expect(made.type == .List(.String), "\(expression)")
@@ -55,7 +55,7 @@ fn error(_ body: () throws(FrameError) -> Void) -> String {
 @test
 fn patternsAreFound() {
     let loose = Collator(.invariant, strength: .Primary).pattern("BRULEE")
-    for pattern in ["é", "", "日本", 'a', CharSet("0123456789"), try! Regex(#"\p{Lu}\w+"#), try! Regex("^$"), loose] as (any Pattern)[>..] {
+    for pattern in ["é", "", "日本", 'a', CharSet("0123456789"), try! Regex(#"\p{Lu}\w+"#), try! Regex("^$"), loose] as (any Pattern)[] {
         expectEach(t.contains(pattern), .Bool) { $0.contains(pattern) }
         expectEach(t.hasPrefix(pattern), .Bool) { $0.hasPrefix(pattern) }
         expectEach(t.hasSuffix(pattern), .Bool) { $0.hasSuffix(pattern) }
@@ -165,8 +165,8 @@ fn aLanguageSaysTheOrder() throws {
     }
 }
 
-extension String?[>..] {
-    fn sliceFirst(_ count: Int) -> String?[>..] => self[0..<count].toArray()
+extension String?[] {
+    fn sliceFirst(_ count: Int) -> String?[] => self[0..<count].toArray()
 }
 
 @test
@@ -193,7 +193,7 @@ fn textGoesWithOtherExpressions() throws {
         expect(try frame.select([lit("né").length(in: .Bytes)]).columns[0].toArray(of: Int.self) == [3], name)
     }
 
-    let nulls = try DataFrame([Series("t", [none, none] as String?[>..])])
+    let nulls = try DataFrame([Series("t", [none, none] as String?[])])
     for expression in [t.trimmed(), t.contains("a"), t.split(by: ","), t.captures(of: try Regex("(a)")), t.length(in: .Bytes)] {
         expect(try nulls.select([expression]).columns[0].nullCount == 2 && nulls.select([t.cast(to: .Categorical)]).select([expression]).columns[0].nullCount == 2, "\(expression)")
     }

@@ -4,7 +4,7 @@ extension ParquetNode {
     /// The chunk that the columns make in some rows: those of 'parts' from 'next' on,
     /// which goes past its own. It has a value for each that begins at the repetition
     /// level or below, where the definition level is reached.
-    fn assembled(_ parts: ParquetColumnRows[>..], _ next: inout Int, repetition: Int = 0, definition outer: Int = 0) throws(ParquetFailure) -> ColumnChunk {
+    fn assembled(_ parts: ParquetColumnRows[], _ next: inout Int, repetition: Int = 0, definition outer: Int = 0) throws(ParquetFailure) -> ColumnChunk {
         if case .Values(_) = shape {
             next += 1
             return parts[next - 1].values
@@ -23,7 +23,7 @@ extension ParquetNode {
             }
 
             let valid = validity.finish()
-            var chunks: ColumnChunk[>..] = []
+            var chunks: ColumnChunk[] = []
             for field in fields {
                 let chunk = try field.assembled(parts, &next, repetition: repetition, definition: outer)
                 if chunk.count != valid.count {
@@ -41,7 +41,7 @@ extension ParquetNode {
         }
 
         let (deepest, there) = (I32(inner), I32(start))
-        var ends: I64[>..] = []
+        var ends: I64[] = []
         var size: I64 = 0
         for at in 0..<count {
             let (repeats, level) = (levels.repetitions[at], levels.definitions[at])

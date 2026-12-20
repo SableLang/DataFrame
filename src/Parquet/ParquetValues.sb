@@ -5,18 +5,18 @@ import Sable.Core
 /// The values of a column, as its pages add them.
 struct ParquetValues {
     private let column: ParquetColumn
-    private var chunks: ColumnChunk[>..] = []
+    private var chunks: ColumnChunk[] = []
 
     // What is stored, as it is: bytes, and for those of their own length each, where
     // they end; or bits.
     private var data: ByteBuffer = ByteBuffer(endian: .Little)
-    private var ends: I64[>..] = [0]
+    private var ends: I64[] = [0]
     private var bits: BitmapBuilder = BitmapBuilder()
     private var storedCount: Int = 0
 
     // Where each value is, in the dictionary or in what is stored, -1 for a null. Empty
     // while what is stored is all of them.
-    private var places: Int[>..] = []
+    private var places: Int[] = []
     private var dictionary: ColumnChunk? = none
 
     init(_ column: ParquetColumn) {
@@ -31,7 +31,7 @@ struct ParquetValues {
         _ dictionary: ColumnChunk?,
         skipping skipped: Int,
         count: Int,
-        levels: I32[>..]?
+        levels: I32[]?
     ) throws(ParquetFailure) {
         let isCoded = encoding == 2 || encoding == 8
         if isCoded != (self.dictionary != none) {
@@ -102,7 +102,7 @@ struct ParquetValues {
     }
 
     /// Adds the places in a dictionary, and -1 for each null.
-    private mutating fn place(_ codes: I32[>..], _ levels: I32[>..]?) {
+    private mutating fn place(_ codes: I32[], _ levels: I32[]?) {
         guard let levels, levels.count != codes.count else {
             for code in codes {
                 places.append(Int(code))
@@ -125,7 +125,7 @@ struct ParquetValues {
 
     /// Adds the places of so many that follow one another in what is stored, and -1 for
     /// each null.
-    private mutating fn place(from start: Int, _ count: Int, _ levels: I32[>..]?) {
+    private mutating fn place(from start: Int, _ count: Int, _ levels: I32[]?) {
         guard let levels, levels.count != count else {
             for at in start..<(start + count) {
                 places.append(at)
@@ -143,7 +143,7 @@ struct ParquetValues {
         }
     }
 
-    private fn codes(_ bytes: U8[:], _ size: Int, _ skipped: Int, _ count: Int) throws(ParquetFailure) -> I32[>..] {
+    private fn codes(_ bytes: U8[:], _ size: Int, _ skipped: Int, _ count: Int) throws(ParquetFailure) -> I32[] {
         guard let width = bytes.first, width <= 32 else {
             throw ParquetFailure { reason: "a page has places of \(bytes.isEmpty ? "no" : "\(bytes[0])") bits in a dictionary" }
         }
@@ -298,7 +298,7 @@ struct ParquetValues {
         }
 
         var at = start
-        var last: U8[>..] = []
+        var last: U8[] = []
         var size = 0
         for index in 0..<(skipped + count) {
             let (prefix, length) = (prefixes[index], lengths[index])
@@ -333,14 +333,14 @@ struct ParquetValues {
 private let fewValues: ParquetFailure = ParquetFailure { reason: "a page has fewer values than it says" }
 
 /// All of the values in their order, and a null for each -1.
-private fn spread(_ values: ColumnChunk, _ places: Int[>..]) -> ColumnChunk {
+private fn spread(_ values: ColumnChunk, _ places: Int[]) -> ColumnChunk {
     if values.type.physical != .Binary {
         return picked(values, places)
     }
 
     // The bytes stay as they are: a null has none.
     let offsets = values.offsets
-    var ends: I64[>..] = [0]
+    var ends: I64[] = [0]
     ends.reserveCapacity(places.count + 1)
     var last: I64 = 0
     for place in places {
@@ -360,9 +360,9 @@ private fn spread(_ values: ColumnChunk, _ places: Int[>..]) -> ColumnChunk {
 }
 
 /// Values whose first bytes are together, and their second, and so on.
-private fn joined(_ bytes: U8[:], _ width: Int, _ skipped: Int, _ count: Int) -> U8[>..] {
+private fn joined(_ bytes: U8[:], _ width: Int, _ skipped: Int, _ count: Int) -> U8[] {
     let stride = bytes.count / width
-    var made = U8[>..](repeating: 0, count: count * width)
+    var made = U8[](repeating: 0, count: count * width)
     for byte in 0..<width {
         let start = byte * stride + skipped
         for at in 0..<count {

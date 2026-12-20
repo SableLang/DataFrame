@@ -5,8 +5,8 @@ module DataFrame
 
 /// So many numbers of that many bits each, up to 32, after the ones skipped, from runs
 /// of them.
-fn runs(_ bytes: U8[:], width: Int, skipping skipped: Int, count: Int) throws(ParquetFailure) -> I32[>..] {
-    var made: I32[>..] = []
+fn runs(_ bytes: U8[:], width: Int, skipping skipped: Int, count: Int) throws(ParquetFailure) -> I32[] {
+    var made: I32[] = []
     if count == 0 {
         return made
     }
@@ -59,7 +59,7 @@ fn isOneRun(_ bytes: U8[:], of value: Int, count: Int) -> Bool {
 
 /// Adds so many numbers, of up to 64 bits each, from the one of that place on; the
 /// bytes must have them.
-fn unpack<T: FixedWidthInteger>(_ bytes: U8[:], width: Int, from: Int, count: Int, into made: inout T[>..]) {
+fn unpack<T: FixedWidthInteger>(_ bytes: U8[:], width: Int, from: Int, count: Int, into made: inout T[]) {
     precondition((from + count) * width <= bytes.count * 8, "more numbers than there are")
     if width == 0 {
         made.append(repeating: T.zero, count: count)

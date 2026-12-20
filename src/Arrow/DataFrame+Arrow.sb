@@ -42,7 +42,7 @@ extension DataFrame {
     ///     assert(error.description() == "cannot read Arrow: it is not Arrow: it begins with neither ARROW1 nor a schema")
     /// }
     /// ```
-    public static fn parseArrow(bytes: U8[>..], _ options: ArrowOptions = ArrowOptions()) throws(FrameError) -> DataFrame {
+    public static fn parseArrow(bytes: U8[], _ options: ArrowOptions = ArrowOptions()) throws(FrameError) -> DataFrame {
         return try whole(.Memory(bytes, format: "Arrow"), options)
     }
 
@@ -75,7 +75,7 @@ extension DataFrame {
     /// let again = try! DataFrame.parseArrow(bytes: try! frame.toArrow())
     /// assert(again.schema == frame.schema && again.columns[0].nullCount == 1)
     /// ```
-    public fn toArrow(_ options: ArrowWriteOptions = ArrowWriteOptions()) throws(FrameError) -> U8[>..] {
+    public fn toArrow(_ options: ArrowWriteOptions = ArrowWriteOptions()) throws(FrameError) -> U8[] {
         var writing = ArrowWriting(self, options)
         return try writing.bytes()
     }

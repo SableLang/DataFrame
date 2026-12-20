@@ -7,10 +7,10 @@ import Sable.Data
 @immutable
 public final class TypedDriver: DataDriver {
     public let name: String = "typed"
-    private let columns: Sable.Data.Column[>..]
-    private let rows: DataValue[>..][>..]
+    private let columns: Sable.Data.Column[]
+    private let rows: DataValue[][]
 
-    public init(_ columns: (String, String)[>..], _ rows: DataValue[>..][>..]) {
+    public init(_ columns: (String, String)[], _ rows: DataValue[][]) {
         self.columns = columns.map { Sable.Data.Column($0.0, typeName: $0.1) }
         self.rows = rows
     }
@@ -25,10 +25,10 @@ public final class TypedDriver: DataDriver {
 
 private final class TypedConnection: DriverConnection {
     let serverVersion: String = "1"
-    private let columns: Sable.Data.Column[>..]
-    private let rows: DataValue[>..][>..]
+    private let columns: Sable.Data.Column[]
+    private let rows: DataValue[][]
 
-    init(_ columns: Sable.Data.Column[>..], _ rows: DataValue[>..][>..]) {
+    init(_ columns: Sable.Data.Column[], _ rows: DataValue[][]) {
         self.columns = columns
         self.rows = rows
     }
@@ -53,17 +53,17 @@ private final class TypedConnection: DriverConnection {
 }
 
 private final class TypedResult: DriverResult {
-    let columns: Sable.Data.Column[>..]
+    let columns: Sable.Data.Column[]
     let rowsAffected: Int = 0
-    private let rows: DataValue[>..][>..]
+    private let rows: DataValue[][]
     private var at: Int = 0
 
-    init(_ columns: Sable.Data.Column[>..], _ rows: DataValue[>..][>..]) {
+    init(_ columns: Sable.Data.Column[], _ rows: DataValue[][]) {
         self.columns = columns
         self.rows = rows
     }
 
-    async fn next() throws -> DataValue[>..]? {
+    async fn next() throws -> DataValue[]? {
         at += 1
         return at <= rows.count ? rows[at - 1] : none
     }

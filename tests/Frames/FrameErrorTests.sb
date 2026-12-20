@@ -20,7 +20,7 @@ fn aLimitIsNamedWithWhatItTook() {
 
 @test
 fn manyColumnsAreNotAllNamed() {
-    var known: String[>..] = []
+    var known: String[] = []
     for at in 0..<10 {
         known.append("c\(at)")
     }

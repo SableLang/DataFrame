@@ -5,9 +5,9 @@ struct GroupedMorsel {
     let rowCount: Int
 
     /// The groups' keys, and the group of each row.
-    let keys: ColumnChunk[>..]
+    let keys: ColumnChunk[]
     let groups: Grouping
-    let parts: AggregatePart[>..]
+    let parts: AggregatePart[]
 
     var byteCount: Int {
         get {

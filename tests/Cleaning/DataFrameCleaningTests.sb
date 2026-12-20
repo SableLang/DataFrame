@@ -22,7 +22,7 @@ fn frame() -> DataFrame {
     return try! .concatenated([whole.sliced(0..<3), whole.sliced(3..<6)])
 }
 
-fn rows(_ frame: DataFrame) -> Int[>..] => frame.columns[2].toArray(of: Int.self).map { $0! }
+fn rows(_ frame: DataFrame) -> Int[] => frame.columns[2].toArray(of: Int.self).map { $0! }
 
 @test
 fn rowsWithNullsAreDropped() throws {

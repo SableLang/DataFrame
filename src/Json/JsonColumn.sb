@@ -19,15 +19,15 @@ struct JsonColumn {
 
     // Integers, floats and Bools are read where their bytes are, and any other by
     // way of its text.
-    private var integers: I64[>..] = []
-    private var floats: F64[>..] = []
+    private var integers: I64[] = []
+    private var floats: F64[] = []
     private var bits: BitmapBuilder = BitmapBuilder()
     private var texts: ColumnBuilder
 
     // Of a List, where each one's values begin, and where the last one's end.
-    private var offsets: I64[>..] = [0]
-    private var children: JsonColumn[>..]
-    private let names: String[>..]
+    private var offsets: I64[] = [0]
+    private var children: JsonColumn[]
+    private let names: String[]
     private let places: Dictionary<String, Int>
 
     // Empty until the first null.
@@ -49,14 +49,14 @@ struct JsonColumn {
         })
     }
 
-    private init(_ type: DataType, _ invalidAsNull: Bool, _ inferredRows: Int?, _ children: JsonColumn[>..]) {
+    private init(_ type: DataType, _ invalidAsNull: Bool, _ inferredRows: Int?, _ children: JsonColumn[]) {
         self.type = type
         self.invalidAsNull = invalidAsNull
         self.inferredRows = inferredRows
         self.children = children
         kind = columnKind(of: type)
         texts = ColumnBuilder(type == .Binary ? .Binary : .String)
-        var found: String[>..] = []
+        var found: String[] = []
         if case .Struct(let fields) = type {
             found = fields.map { $0.name }
         }
@@ -263,7 +263,7 @@ struct JsonColumn {
     /// The values as a chunk of the type.
     mutating fn finish() throws(RowFailure) -> ColumnChunk {
         let validity = nullCount > 0 ? valid.finish() : none
-        var made: ColumnChunk[>..] = []
+        var made: ColumnChunk[] = []
         if kind == .Struct {
             let (chunks, first) = self.finishFields()
             if let (column, failure) = first {
@@ -314,8 +314,8 @@ struct JsonColumn {
 
     /// A Struct's values of each field, and the first row that is wrong, with the
     /// field that is, or none for the row itself.
-    mutating fn finishFields() -> (ColumnChunk[>..], (Int?, RowFailure)?) {
-        var chunks: ColumnChunk[>..] = []
+    mutating fn finishFields() -> (ColumnChunk[], (Int?, RowFailure)?) {
+        var chunks: ColumnChunk[] = []
         var first: (Int?, RowFailure)? = none
         if let failure {
             first = (none, failure)

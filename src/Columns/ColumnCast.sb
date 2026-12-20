@@ -53,7 +53,7 @@ fn castColumn(_ column: Column, to type: DataType, orNull: Bool) throws(RowFailu
         return column
     }
 
-    var chunks: ColumnChunk[>..] = []
+    var chunks: ColumnChunk[] = []
     for (at, chunk) in column.chunks.enumerated() {
         chunks.append(try castChunk(CastSource { chunk: chunk, row: column.starts[at], type: type, orNull: orNull }))
     }

@@ -14,11 +14,11 @@ fn error(_ body: () throws(FrameError) -> Void) -> String {
     }
 }
 
-fn floats(_ frame: DataFrame, _ column: Int) -> F64?[>..] => frame.columns[column].toArray(of: F64.self)
+fn floats(_ frame: DataFrame, _ column: Int) -> F64?[] => frame.columns[column].toArray(of: F64.self)
 
-fn ints(_ frame: DataFrame, _ column: Int) -> Int?[>..] => frame.columns[column].toArray(of: Int.self)
+fn ints(_ frame: DataFrame, _ column: Int) -> Int?[] => frame.columns[column].toArray(of: Int.self)
 
-let labels: String?[>..] = ["count", "nullCount", "mean", "standardDeviation", "min", "25%", "50%", "75%", "max"]
+let labels: String?[] = ["count", "nullCount", "mean", "standardDeviation", "min", "25%", "50%", "75%", "max"]
 
 @test
 fn numbersAreDescribed() throws {
@@ -35,7 +35,7 @@ fn numbersAreDescribed() throws {
 
 @test
 fn whatIsNoNumberIsDescribedInText() throws {
-    let nulls: String?[>..] = [none, none, none]
+    let nulls: String?[] = [none, none, none]
     let frame = try DataFrame([
         Series("s", ["é", none, "a"]),
         Series("d", ["2024-01-03", "2024-01-01", none]),
@@ -49,7 +49,7 @@ fn whatIsNoNumberIsDescribedInText() throws {
     ])
     let made = try frame.described()
     expect(made.schema.names == ["statistic", "s", "d", "t", "n", "c", "l", "b"])
-    fn text(_ column: Int) -> String?[>..] => made.columns[column].toArray(of: String.self)
+    fn text(_ column: Int) -> String?[] => made.columns[column].toArray(of: String.self)
 
     expect(text(1) == ["2", "1", none, none, "a", none, none, none, "é"])
     expect(text(2)[2]!.hasPrefix("2024-01-02") && text(2)[4] == "2024-01-01" && text(2)[8] == "2024-01-03")
@@ -67,7 +67,7 @@ fn nothingAndTheSameAreDescribed() throws {
     let empty = try frame.head(0).described()
     expect(floats(empty, 1) == [0, 0, none, none, none, none, none, none, none])
     expect(empty.columns[2].toArray(of: String.self) == ["0", "0", none, none, none, none, none, none, none])
-    let nulls = try DataFrame([Series("a", [none, none] as F64?[>..])]).described()
+    let nulls = try DataFrame([Series("a", [none, none] as F64?[])]).described()
     expect(floats(nulls, 1) == [0, 2, none, none, none, none, none, none, none])
     expect(try DataFrame([]).described().schema.names == ["statistic"])
 
@@ -95,7 +95,7 @@ fn everyTwoColumnsAreSetTogether() throws {
         Series("s", ["x", "y", "z", "w"]),
         Series("b", [3.0, 2, 1, 50]),
         Series("same", [5, 5, 5, 5]),
-        Series("none", [none, none, none, none] as F64?[>..]),
+        Series("none", [none, none, none, none] as F64?[]),
     ])
     let made = try frame.correlations()
     expect(made.schema.names == ["column", "a", "b", "same", "none"])
@@ -137,7 +137,7 @@ fn numbersFallIntoBins() throws {
 
 @test
 fn nothingAndTheSameFallIntoBins() throws {
-    let nulls = try DataFrame([Series("a", [none, none] as F64?[>..])])
+    let nulls = try DataFrame([Series("a", [none, none] as F64?[])])
     for frame in [nulls, nulls.head(0)] {
         let made = try frame.histogram(of: col("a"), bins: 2)
         expect(floats(made, 0) == [0, 0.5] && floats(made, 1) == [0.5, 1] && ints(made, 2) == [0, 0])

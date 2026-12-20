@@ -101,8 +101,8 @@ struct ExprBinder {
                 return BoundExpr { node: .Text(operation, operand), type: operation.type, source: node, shape: operand.shape }
             }
             case .Structure(let nodes) => {
-                var operands: BoundExpr[>..] = []
-                var fields: Field[>..] = []
+                var operands: BoundExpr[] = []
+                var fields: Field[] = []
                 var shape = ExprShape.Constant
                 for node in nodes {
                     let operand = try self.bind(node)

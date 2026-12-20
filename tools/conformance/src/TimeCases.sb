@@ -5,11 +5,11 @@ import Sable.Time
 
 fn timeCases(_ cases: Cases) {
     let (day, at, there, took) = (col("day"), col("at"), col("there"), col("took"))
-    let dayParts: (String, TimePart)[>..] = [
+    let dayParts: (String, TimePart)[] = [
         ("year", .Year), ("quarter", .Quarter), ("month", .Month), ("week", .Week), ("isoYear", .IsoYear),
         ("day", .Day), ("dayOfYear", .DayOfYear), ("weekday", .Weekday),
     ]
-    let clockParts: (String, TimePart)[>..] = [("hour", .Hour), ("minute", .Minute), ("second", .Second), ("millisecond", .Millisecond), ("microsecond", .Microsecond), ("nanosecond", .Nanosecond)]
+    let clockParts: (String, TimePart)[] = [("hour", .Hour), ("minute", .Minute), ("second", .Second), ("millisecond", .Millisecond), ("microsecond", .Microsecond), ("nanosecond", .Nanosecond)]
     for (name, part) in dayParts {
         cases.select("time.\(name)", [day.part(part).renamed("day"), at.part(part).renamed("at"), there.part(part).renamed("there")])
     }
@@ -18,7 +18,7 @@ fn timeCases(_ cases: Cases) {
         cases.select("time.\(name)", [at.part(part).renamed("at"), there.part(part).renamed("there")])
     }
 
-    let steps: (String, TimeStep)[>..] = [
+    let steps: (String, TimeStep)[] = [
         ("year", .years(1)), ("quarter", .quarters(1)), ("month", .months(1)), ("fiveMonths", .months(5)), ("week", .weeks(1)), ("day", .days(1)),
         ("hour", .hours(1)), ("sixHours", .hours(6)), ("quarterHour", .minutes(15)), ("second", .seconds(1)),
     ]
@@ -36,7 +36,7 @@ fn timeCases(_ cases: Cases) {
     cases.select("time.compared", [(at > at.mean()).renamed("late"), (day == day.max()).renamed("last")])
 
     let sums = [col("y").sum(), .rowCount]
-    let grids: (String, TimeStep, TimeStep?, TimeStep, WindowEdges)[>..] = [
+    let grids: (String, TimeStep, TimeStep?, TimeStep, WindowEdges)[] = [
         ("days", .days(1), none, .days(0), .Start), ("months", .months(1), none, .days(0), .Start), ("weeks", .weeks(1), none, .days(0), .Start),
         ("overlapping", .days(2), .days(5), .days(0), .Start), ("apart", .days(7), .days(2), .days(0), .Start),
         ("offset", .days(1), none, .hours(6), .Start), ("endEdge", .hours(6), none, .days(0), .End), ("bothEdges", .hours(6), none, .days(0), .Both),

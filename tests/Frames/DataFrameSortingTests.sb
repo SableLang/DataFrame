@@ -6,7 +6,7 @@ import Sable.Testing
 import Sable.Time
 
 /// The rows' numbers in the order that sorting by the column puts them.
-fn order(_ column: Column, _ key: (Expr) -> SortKey) throws(FrameError) -> Int?[>..] {
+fn order(_ column: Column, _ key: (Expr) -> SortKey) throws(FrameError) -> Int?[] {
     let frame = try DataFrame([Series("a", column), Series("row", (0..<column.count).map { $0 })])
     return try frame.sorted(by: [key(col("a"))]).columns[1].toArray(of: Int.self)
 }
@@ -65,7 +65,7 @@ fn laterKeysSettleWhatEarlierLeave() throws {
         Series("b", [1, none, 5, none, 3, 2, 6]),
         Series("row", [0, 1, 2, 3, 4, 5, 6]),
     ])
-    fn sorted(_ keys: SortKey[>..]) throws(FrameError) -> Int?[>..] => try frame.sorted(by: keys).columns[2].toArray(of: Int.self)
+    fn sorted(_ keys: SortKey[]) throws(FrameError) -> Int?[] => try frame.sorted(by: keys).columns[2].toArray(of: Int.self)
 
     expect(try sorted([col("a").ascending(), col("b").descending()]) == [6, 2, 3, 5, 0, 1, 4])
     expect(try sorted([col("a").descending(nulls: .Last), col("b").ascending(nulls: .Last)]) == [4, 1, 0, 5, 3, 2, 6])
@@ -101,7 +101,7 @@ fn everyColumnMovesWithItsRow() throws {
 @test
 fn categoriesOfOneTextAreEqual() throws {
     // As another program may write them: 'b' is there twice.
-    let codes: I32[>..] = [2, 1, 0]
+    let codes: I32[] = [2, 1, 0]
     let chunk = try ColumnChunk(type: .Categorical, count: 3, validity: none, buffers: [codes.bytes], children: [Column(["b", "a", "b"]).chunks[0]])
     expect(try order(Column(chunk)) { $0.ascending() } == [1, 0, 2])
 }
@@ -113,13 +113,13 @@ fn fewRowsAreSorted() throws {
     expect((try? empty.sorted(by: [col("b").ascending()])) == none)
     expect(try DataFrame([]).sorted(by: []).rowCount == 0)
     expect(try order(Column([1])) { $0.descending() } == [0])
-    expect(try order(Column([none, none, none] as Int?[>..])) { $0.ascending(nulls: .Last) } == [0, 1, 2])
+    expect(try order(Column([none, none, none] as Int?[])) { $0.ascending(nulls: .Last) } == [0, 1, 2])
 }
 
 @test
 fn anySortIsStableAndInOrder() {
-    forAll { (seeds: U8[>..], isDescending: Bool, isLast: Bool) in
-        let values: Int?[>..] = seeds.map { $0 % 7 == 0 ? none : Int($0 % 5) }
+    forAll { (seeds: U8[], isDescending: Bool, isLast: Bool) in
+        let values: Int?[] = seeds.map { $0 % 7 == 0 ? none : Int($0 % 5) }
         let sorted = try! order(Column(values)) {
             let nulls = isLast ? NullOrder.Last : .First
             return isDescending ? $0.descending(nulls: nulls) : $0.ascending(nulls: nulls)

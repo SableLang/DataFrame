@@ -19,7 +19,7 @@ public union FrameError: Error {
     UnequalLengths(name: String, count: Int, other: String, otherCount: Int)
 
     /// There is no column of the name; those there are.
-    UnknownColumn(name: String, known: String[>..])
+    UnknownColumn(name: String, known: String[])
 
     /// A type cannot be a frame's rows: it is no struct, or does not say what
     /// its fields are.
@@ -38,7 +38,7 @@ public union FrameError: Error {
 
     /// No operation of an expression takes values of these types, or a cast does
     /// not go from the one; the expression as written.
-    UnsupportedOperation(expression: String, types: DataType[>..])
+    UnsupportedOperation(expression: String, types: DataType[])
 
     /// An expression used as a condition is not Bool, but this.
     NotACondition(expression: String, type: DataType)

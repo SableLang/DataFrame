@@ -16,13 +16,13 @@ fn error(_ body: () throws(FrameError) -> Void) -> String {
 }
 
 /// Every kind of type, of the numbers 1, null, null, 3, 1, null.
-fn everyType() -> DataFrame[>..] {
+fn everyType() -> DataFrame[] {
     let whole = try! DataFrame([Series("a", [1, none, none, 3, 1, none])])
-    let numbers: DataType[>..] = [
+    let numbers: DataType[] = [
         .I8, .I16, .I32, .I64, .U8, .U16, .U32, .U64, .F32, .F64, .Decimal(precision: 9, scale: 2), .String, .Date, .Duration(unit: .Second), .Datetime(unit: .Millisecond, zone: none),
         .Datetime(unit: .Nanosecond, zone: "Europe/Prague"),
     ]
-    var frames: DataFrame[>..] = []
+    var frames: DataFrame[] = []
     for type in numbers {
         frames.append(try! whole.select([a.cast(to: type)]))
     }
@@ -37,13 +37,13 @@ fn everyType() -> DataFrame[>..] {
 }
 
 /// The same rows, whole and in three chunks of which one is empty.
-fn chunkings(_ frame: DataFrame) -> DataFrame[>..] {
+fn chunkings(_ frame: DataFrame) -> DataFrame[] {
     let parts = [frame.sliced(0..<2), frame.sliced(2..<2), frame.sliced(2..<frame.rowCount)]
     return [frame, try! DataFrame.concatenated(parts)]
 }
 
 /// Which row's value each is, by equality; -1 for a null.
-fn sources(_ frame: DataFrame, _ expression: Expr) -> Int[>..] {
+fn sources(_ frame: DataFrame, _ expression: Expr) -> Int[] {
     let made = try! frame.withColumns([expression.renamed("made")])
     expect(made.columns[1].type == frame.columns[0].type, "\(frame.columns[0].type)")
     return (0..<frame.rowCount).map { row in
@@ -141,7 +141,7 @@ fn valuesGoWithTheOther() throws {
 fn nanIsAValue() throws {
     for type in [DataType.F32, .F64] {
         let frame = try DataFrame([Series("a", [F64.nan, none, 1, none, -F64.nan, 0, -0.0])]).select([a.cast(to: type)])
-        fn isNaN(_ expression: Expr) -> Bool?[>..] => try! frame.select([expression.cast(to: .F64).isNaN]).columns[0].toArray(of: Bool.self)
+        fn isNaN(_ expression: Expr) -> Bool?[] => try! frame.select([expression.cast(to: .F64).isNaN]).columns[0].toArray(of: Bool.self)
 
         expect(try frame.select([a.isNaN]).columns[0].toArray(of: Bool.self) == [true, none, false, none, true, false, false])
         expect(isNaN(a.filled(with: 0)) == [true, false, false, false, true, false, false])
@@ -215,7 +215,7 @@ fn partitionsAreFilledFromThemselves() throws {
     ])
     let k = [col("k")]
     let at = [col("at").ascending()]
-    fn made(_ expression: Expr) -> Int?[>..] => try! frame.select([expression.cast(to: .I64)]).columns[0].toArray(of: Int.self)
+    fn made(_ expression: Expr) -> Int?[] => try! frame.select([expression.cast(to: .I64)]).columns[0].toArray(of: Int.self)
 
     expect(made(a.filledForward().over(k)) == [5, none, 5, none, 1, 8])
     expect(made(a.filledForward().over(k, orderedBy: at)) == [5, none, 1, none, 1, 8])
@@ -231,7 +231,7 @@ fn partitionsAreFilledFromThemselves() throws {
 
 @test
 fn emptyAndAllNullStaySo() throws {
-    let nulls = try DataFrame([Series("a", [none, none] as F64?[>..])])
+    let nulls = try DataFrame([Series("a", [none, none] as F64?[])])
     for expression in [a.filledForward(), a.filledBackward(), a.interpolated(), a.filled(with: a), a.isNaN] {
         expect(try nulls.select([expression]).columns[0].nullCount == 2, "\(expression)")
         expect(try nulls.head(0).select([expression]).rowCount == 0, "\(expression)")

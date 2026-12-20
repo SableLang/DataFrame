@@ -4,9 +4,9 @@ module DataFrame
 
 /// Whether each row has the group of another, and is not the one that is kept of
 /// them.
-fn repeated(_ rowCount: Int, _ groupCount: Int, _ kept: KeptDuplicate, _ group: (Int) -> Int) -> Bool[>..] {
-    var counts = Int[>..](repeating: 0, count: groupCount)
-    var isRepeated = Bool[>..](repeating: false, count: rowCount)
+fn repeated(_ rowCount: Int, _ groupCount: Int, _ kept: KeptDuplicate, _ group: (Int) -> Int) -> Bool[] {
+    var counts = Int[](repeating: 0, count: groupCount)
+    var isRepeated = Bool[](repeating: false, count: rowCount)
     for at in 0..<rowCount {
         let row = kept == .Last ? rowCount - 1 - at : at
         let own = group(row)
@@ -35,7 +35,7 @@ fn filledAlong(_ chunk: ColumnChunk, _ partitions: RowPartitions, isForward: Boo
         return chunk
     }
 
-    var rows = Int[>..](repeating: -1, count: chunk.count)
+    var rows = Int[](repeating: -1, count: chunk.count)
     for partition in 0..<partitions.starts.count - 1 {
         let (start, end) = (partitions.starts[partition], partitions.starts[partition + 1])
         var last = -1

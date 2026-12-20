@@ -38,14 +38,14 @@ extension DataFrame {
     }
 
     /// The rows where the condition holds.
-    fn rows(where condition: Expr) throws(FrameError) -> Int[>..] {
+    fn rows(where condition: Expr) throws(FrameError) -> Int[] {
         let bound = try ExprBinder(schema).bindCondition(condition.node)
         let holds = try ExprEvaluator(self).evaluate(bound)
         if bound.isConstant {
             return holds.value(at: 0, as: Bool.self) == true ? (0..<rowCount).map { $0 } : []
         }
 
-        var rows: Int[>..] = []
+        var rows: Int[] = []
         for (at, chunk) in holds.chunks.enumerated() {
             let (start, places) = (holds.starts[at], trues(in: chunk).setPlaces)
             if start == 0 {
@@ -59,7 +59,7 @@ extension DataFrame {
     }
 
     /// The rows given, which only ascend.
-    fn taking(ascending rows: Int[>..]) -> DataFrame {
+    fn taking(ascending rows: Int[]) -> DataFrame {
         if rows.count == rowCount {
             return self
         }
@@ -80,7 +80,7 @@ extension DataFrame {
     /// ```
     public fn withColumns(_ expressions: Expr[:]) throws(FrameError) -> DataFrame => try self.withColumns(expressions, sharing: [])
 
-    fn withColumns(_ expressions: Expr[:], sharing shared: BoundExpr[>..]) throws(FrameError) -> DataFrame {
+    fn withColumns(_ expressions: Expr[:], sharing shared: BoundExpr[]) throws(FrameError) -> DataFrame {
         let made = try self.evaluated(expressions, rowCount: columns.isEmpty ? none : rowCount, sharing: shared)
         var all = columns
         for column in made.columns {
@@ -110,10 +110,10 @@ extension DataFrame {
         return try DataFrame(columns.map { $0.renamed(names[$0.name] ?? $0.name) })
     }
 
-    fn evaluated(_ expressions: Expr[:], rowCount: Int?, sharing shared: BoundExpr[>..] = []) throws(FrameError) -> DataFrame {
+    fn evaluated(_ expressions: Expr[:], rowCount: Int?, sharing shared: BoundExpr[] = []) throws(FrameError) -> DataFrame {
         let binder = ExprBinder(schema)
-        var bound: BoundExpr[>..] = []
-        var fields: Field[>..] = []
+        var bound: BoundExpr[] = []
+        var fields: Field[] = []
         for expression in expressions {
             let one = try binder.bind(expression.node)
             bound.append(one)
@@ -124,7 +124,7 @@ extension DataFrame {
         let isConstant = bound.allSatisfy { $0.isConstant }
         let count = rowCount ?? (bound.isEmpty ? 0 : isConstant ? 1 : self.rowCount)
         let evaluator = ExprEvaluator(self, sharing: shared)
-        var results: Series[>..] = []
+        var results: Series[] = []
         for (at, one) in bound.enumerated() {
             let column = try evaluator.evaluate(one)
             results.append(Series(fields[at].name, one.isConstant && count != 1 ? column.repeated(count) : column))

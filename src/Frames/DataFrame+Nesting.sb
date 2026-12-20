@@ -22,7 +22,7 @@ extension DataFrame {
             return self
         }
 
-        var lists: ColumnChunk[>..] = []
+        var lists: ColumnChunk[] = []
         for name in names {
             let series = try self.column(name)
             if series.type.physical != .List {
@@ -33,8 +33,8 @@ extension DataFrame {
         }
 
         // The row each new one is of, and for each List where its value is.
-        var rows: Int[>..] = []
-        var places = Int[>..][>..](repeating: [], count: lists.count)
+        var rows: Int[] = []
+        var places = Int[][](repeating: [], count: lists.count)
         for row in 0..<rowCount {
             let count = lists[0].run(at: row).count
             for (at, list) in lists.enumerated() {
@@ -57,7 +57,7 @@ extension DataFrame {
             }
         }
 
-        var made: Series[>..] = []
+        var made: Series[] = []
         for series in columns {
             if let at = names.firstIndex(of: series.name) {
                 made.append(Series(series.name, Column(picked(lists[at].children[0], places[at]))))
@@ -88,7 +88,7 @@ extension DataFrame {
             throw .UnsupportedOperation(expression: "unnested(\"\(name)\")", types: [nested.type])
         }
 
-        var made: Series[>..] = []
+        var made: Series[] = []
         for series in columns {
             if series.name == name {
                 made.append(contentsOf: fieldFrame(series.column.whole).columns)

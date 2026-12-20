@@ -5,7 +5,7 @@ struct ScanStep {
     let source: any ScanSource
 
     /// The columns read; none for all.
-    var names: String[>..]? = none
+    var names: String[]? = none
 
     /// The rows read; none for all.
     var condition: Expr? = none

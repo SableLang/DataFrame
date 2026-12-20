@@ -22,7 +22,7 @@ union ExprNode {
     Text(TextOperation, ExprNode)
 
     /// A Struct of the values, each a field of its name.
-    Structure(ExprNode[>..])
+    Structure(ExprNode[])
     RowCount
     Aggregate(Aggregation, ExprNode)
 
@@ -34,7 +34,7 @@ union ExprNode {
     Windowed(WindowFunction, ExprNode)
 
     /// Worked out for the rows of each partition by themselves.
-    Over(ExprNode, by: ExprNode[>..], orderedBy: SortKey[>..])
+    Over(ExprNode, by: ExprNode[], orderedBy: SortKey[])
 
     /// The name given, or the first column's; none where there is neither.
     var name: String? {
@@ -108,7 +108,7 @@ union ExprNode {
     }
 
     /// What it is made of.
-    var parts: ExprNode[>..] {
+    var parts: ExprNode[] {
         get {
             return match self {
                 case .Reference(_) | .Value(_) | .Null | .RowCount     => []
@@ -171,7 +171,7 @@ union ExprNode {
     }
 }
 
-private fn listed(_ texts: String[>..]) -> String {
+private fn listed(_ texts: String[]) -> String {
     var text = ""
     for (at, one) in texts.enumerated() {
         text += at == 0 ? one : ", \(one)"

@@ -2,21 +2,21 @@ module DataFrame
 
 /// Aggregates of groups of rows, or of all, that are worked out some rows at a time.
 struct AggregatePlan {
-    let keys: Expr[>..]
-    let steps: AggregateStep[>..]
+    let keys: Expr[]
+    let steps: AggregateStep[]
 
     /// The names and values of the results, whose columns are the steps'.
-    let results: (String, BoundExpr)[>..]
+    let results: (String, BoundExpr)[]
 
     /// Expressions that the steps have in common.
-    let shared: BoundExpr[>..]
+    let shared: BoundExpr[]
 
     /// Whether a result is a group's, which an error then names.
     let isGrouped: Bool
 
     /// None where the expressions must see all rows together: where an aggregate is
     /// of another, or of what is worked out from several rows.
-    static fn of(_ keys: Expr[>..]?, _ expressions: Expr[>..], _ schema: Schema, sharing shared: BoundExpr[>..]) throws(FrameError) -> AggregatePlan? {
+    static fn of(_ keys: Expr[]?, _ expressions: Expr[], _ schema: Schema, sharing shared: BoundExpr[]) throws(FrameError) -> AggregatePlan? {
         for key in keys ?? [] {
             if !key.node.isRowwise {
                 return none
@@ -24,8 +24,8 @@ struct AggregatePlan {
         }
 
         let binder = ExprBinder(schema, isGrouped: keys != none)
-        var steps: AggregateStep[>..] = []
-        var results: (String, BoundExpr)[>..] = []
+        var steps: AggregateStep[] = []
+        var results: (String, BoundExpr)[] = []
         for expression in expressions {
             let bound = try binder.bind(expression.node)
             if bound.shape == .Rows {
@@ -51,7 +51,7 @@ struct AggregatePlan {
         let values = keys.isEmpty ? [] : try frame.evaluated(keys, rowCount: frame.rowCount).columns.map { $0.column.whole }
         let groups = keys.isEmpty ? .whole : Grouping.by(values)
         let evaluator = ExprEvaluator(frame, sharing: shared)
-        var parts: AggregatePart[>..] = []
+        var parts: AggregatePart[] = []
         for step in steps {
             parts.append(try step.part(evaluator, groups))
         }
@@ -60,9 +60,9 @@ struct AggregatePlan {
     }
 
     /// The results, given the steps' columns, for so many groups.
-    fn finished(_ columns: Series[>..], count: Int) throws(FrameError) -> Series[>..] {
+    fn finished(_ columns: Series[], count: Int) throws(FrameError) -> Series[] {
         let evaluator = ExprEvaluator(columns, rowCount: count, .whole, isPartitioned: false)
-        var made: Series[>..] = []
+        var made: Series[] = []
         for (name, bound) in results {
             do {
                 let column = try evaluator.evaluate(bound)
@@ -87,9 +87,9 @@ struct AggregatePlan {
 
 /// The expression with a column in the place of each aggregate, which is added to
 /// the steps unless it is there; none where that cannot be.
-private fn ofSteps(_ bound: BoundExpr, _ steps: inout AggregateStep[>..]) -> BoundExpr? {
-    fn all(_ parts: BoundExpr[>..]) -> BoundExpr[>..]? {
-        var made: BoundExpr[>..] = []
+private fn ofSteps(_ bound: BoundExpr, _ steps: inout AggregateStep[]) -> BoundExpr? {
+    fn all(_ parts: BoundExpr[]) -> BoundExpr[]? {
+        var made: BoundExpr[] = []
         for part in parts {
             guard let one = ofSteps(part, &steps) else {
                 return none

@@ -17,7 +17,7 @@ struct FilterPushing {
     mutating fn pushed(_ node: PlanNode) throws(FrameError) -> PlanNode => try self.pushed(node, [])
 
     /// The node's rows where all the conditions hold, which go by each row alone.
-    private mutating fn pushed(_ node: PlanNode, _ conditions: ExprNode[>..]) throws(FrameError) -> PlanNode {
+    private mutating fn pushed(_ node: PlanNode, _ conditions: ExprNode[]) throws(FrameError) -> PlanNode {
         if !uses.isShared(node) {
             return try self.moved(node, conditions)
         }
@@ -29,7 +29,7 @@ struct FilterPushing {
         return filtered(memo[node]!, conditions)
     }
 
-    private mutating fn moved(_ node: PlanNode, _ conditions: ExprNode[>..]) throws(FrameError) -> PlanNode {
+    private mutating fn moved(_ node: PlanNode, _ conditions: ExprNode[]) throws(FrameError) -> PlanNode {
         if node.inputs.isEmpty {
             return try self.scanned(node, conditions)
         }
@@ -129,8 +129,8 @@ struct FilterPushing {
 
     /// The node with the conditions that pass below it there, as they are there, and
     /// the others above.
-    private mutating fn parted(_ node: PlanNode, _ conditions: ExprNode[>..], _ passes: (ExprNode) throws(FrameError) -> ExprNode?) throws(FrameError) -> PlanNode {
-        var (below, above): (ExprNode[>..], ExprNode[>..]) = ([], [])
+    private mutating fn parted(_ node: PlanNode, _ conditions: ExprNode[], _ passes: (ExprNode) throws(FrameError) -> ExprNode?) throws(FrameError) -> PlanNode {
+        var (below, above): (ExprNode[], ExprNode[]) = ([], [])
         for condition in conditions {
             if let passed = try passes(condition) {
                 below.append(passed)
@@ -142,12 +142,12 @@ struct FilterPushing {
         return filtered(node.with([try self.pushed(node.inputs[0], below)]), above)
     }
 
-    private mutating fn apart(_ nodes: PlanNode[>..]) throws(FrameError) -> PlanNode[>..] {
+    private mutating fn apart(_ nodes: PlanNode[]) throws(FrameError) -> PlanNode[] {
         return try self.each(nodes, [])
     }
 
-    private mutating fn each(_ nodes: PlanNode[>..], _ conditions: ExprNode[>..]) throws(FrameError) -> PlanNode[>..] {
-        var made: PlanNode[>..] = []
+    private mutating fn each(_ nodes: PlanNode[], _ conditions: ExprNode[]) throws(FrameError) -> PlanNode[] {
+        var made: PlanNode[] = []
         for node in nodes {
             made.append(try self.pushed(node, conditions))
         }
@@ -156,8 +156,8 @@ struct FilterPushing {
     }
 
     /// A join with the conditions on one side's columns alone put to that side.
-    private mutating fn joined(_ node: PlanNode, _ conditions: ExprNode[>..], _ columns: JoinedColumn[>..], takesLeft: Bool, takesRight: Bool) throws(FrameError) -> PlanNode {
-        var (left, right, above): (ExprNode[>..], ExprNode[>..], ExprNode[>..]) = ([], [], [])
+    private mutating fn joined(_ node: PlanNode, _ conditions: ExprNode[], _ columns: JoinedColumn[], takesLeft: Bool, takesRight: Bool) throws(FrameError) -> PlanNode {
+        var (left, right, above): (ExprNode[], ExprNode[], ExprNode[]) = ([], [], [])
         fn names(_ isLeft: Bool) -> Dictionary<String, String> {
             var names: Dictionary<String, String> = [:]
             for column in columns {
@@ -184,7 +184,7 @@ struct FilterPushing {
         return filtered(node.with([try self.pushed(node.inputs[0], left), try self.pushed(node.inputs[1], right)]), above)
     }
 
-    private fn scanned(_ node: PlanNode, _ conditions: ExprNode[>..]) throws(FrameError) -> PlanNode {
+    private fn scanned(_ node: PlanNode, _ conditions: ExprNode[]) throws(FrameError) -> PlanNode {
         guard case .Scan(let step) = node.operation, step.condition == none, !conditions.isEmpty else {
             return filtered(node, conditions)
         }
@@ -195,7 +195,7 @@ struct FilterPushing {
     }
 }
 
-private fn all(_ conditions: ExprNode[>..]) -> ExprNode {
+private fn all(_ conditions: ExprNode[]) -> ExprNode {
     var all = conditions[0]
     for condition in conditions[1...] {
         all = .Binary(.And, all, condition)
@@ -204,7 +204,7 @@ private fn all(_ conditions: ExprNode[>..]) -> ExprNode {
     return all
 }
 
-private fn filtered(_ node: PlanNode, _ conditions: ExprNode[>..]) -> PlanNode {
+private fn filtered(_ node: PlanNode, _ conditions: ExprNode[]) -> PlanNode {
     return conditions.isEmpty ? node : PlanNode(.Filter(Expr(all(conditions))), [node])
 }
 
@@ -224,7 +224,7 @@ private fn sliced(_ step: SliceStep, _ node: PlanNode) -> PlanNode {
 
 /// The columns that expressions only give another name, or none, by the name
 /// they give.
-private fn plainNames(_ expressions: Expr[>..]) -> Dictionary<String, String> {
+private fn plainNames(_ expressions: Expr[]) -> Dictionary<String, String> {
     var names: Dictionary<String, String> = [:]
     for expression in expressions {
         if let column = expression.node.column {
@@ -237,7 +237,7 @@ private fn plainNames(_ expressions: Expr[>..]) -> Dictionary<String, String> {
 
 /// The plain keys whose values are all alike within a group: a float's may be
 /// 0 and -0, and so may those in Lists and Structs.
-private fn groupingNames(_ keys: Expr[>..], _ schema: Schema?) -> Dictionary<String, String> {
+private fn groupingNames(_ keys: Expr[], _ schema: Schema?) -> Dictionary<String, String> {
     return plainNames(keys).filter { _, column in
         guard let type = schema?.type(of: column) else {
             return false

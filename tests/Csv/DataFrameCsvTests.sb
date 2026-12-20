@@ -25,7 +25,7 @@ fn written(_ frame: DataFrame) -> String {
     return text + frame.table(TableFormat { width: none, rows: 10_000, valueWidth: 200 })
 }
 
-fn texts(_ frame: DataFrame, _ at: Int) -> String?[>..] => frame.columns[at].toArray(of: String.self)
+fn texts(_ frame: DataFrame, _ at: Int) -> String?[] => frame.columns[at].toArray(of: String.self)
 
 /// Runs the body with the path of a file that holds the text, and removes it.
 fn withFile(_ name: String, _ text: String, _ body: (String) throws -> Void) throws {
@@ -215,7 +215,7 @@ fn headersAndWhatIsNoRecord() throws {
 /// Of every type that has a text.
 fn everything() throws -> DataFrame {
     let numbers = try DataFrame([Series("n", [0, 1, none, -3, 250])])
-    var columns: Expr[>..] = []
+    var columns: Expr[] = []
     let small = when(col("n") > 100, then: 7, otherwise: col("n"))
     for type in [DataType.I8, .I16, .I32, .I64, .F32, .F64, .Bool, .Decimal(precision: 20, scale: 3), .Date, .Duration(unit: .Millisecond)] {
         columns.append(small.cast(to: type).renamed("\(type)"))
@@ -226,15 +226,15 @@ fn everything() throws -> DataFrame {
     }
 
     for unit in [TimeUnit.Second, .Millisecond, .Microsecond, .Nanosecond] {
-        for zone in [none, "UTC", "Europe/Prague"] as String?[>..] {
+        for zone in [none, "UTC", "Europe/Prague"] as String?[] {
             let type = DataType.Datetime(unit: unit, zone: zone)
             columns.append((col("n") * 1_234_567_891).cast(to: type).renamed("\(type)"))
         }
     }
 
     let frame = try numbers.select(columns)
-    let floats: F64?[>..] = [0.1, -0.0, .nan, none, 1e300]
-    let words: String?[>..] = ["", none, "a,\"b\"\r\nc", " x ", "#日本"]
+    let floats: F64?[] = [0.1, -0.0, .nan, none, 1e300]
+    let words = ["", none, "a,\"b\"\r\nc", " x ", "#日本"]
     let others = try DataFrame([
         Series("floats", floats), Series("words", words), Series("kinds", words, type: .Categorical),
     ])
@@ -270,7 +270,7 @@ fn framesRoundTrip() throws {
     expect(written(back) == written(frame))
 
     // Quoting always, a null with no text of its own is still an empty field.
-    let pair = try DataFrame([Series("a", ["", none] as String?[>..]), Series("b", [1, 2])])
+    let pair = try DataFrame([Series("a", ["", none] as String?[]), Series("b", [1, 2])])
     expect(try pair.toCsv(dialect: always) == "\"a\",\"b\"\r\n\"\",\"1\"\r\n,\"2\"\r\n")
     expect(texts(try DataFrame.parseCsv(pair.toCsv(dialect: always), options { $0.schema = pair.schema }), 0) == ["", none])
 
@@ -285,7 +285,7 @@ fn framesRoundTrip() throws {
 fn whatHasNoTextIsNotWritten() throws {
     let frame = try DataFrame([Series("a", [1, 2])])
     expect(error { _ = try frame.select([col("a").list()]).toCsv() } == "col(\"a\") as CSV: there is no such operation on List(I64)")
-    let bytes: U8[>..] = [0xFF]
+    let bytes: U8[] = [0xFF]
     var builder = ColumnBuilder(.Binary)
     builder.append(bytes as U8[:])
     let binary = try DataFrame([Series("b", Column(builder.finish()))])
@@ -298,8 +298,8 @@ fn whatHasNoTextIsNotWritten() throws {
 fn threadsAndPiecesChangeNothing() {
     forAll(Gen.number(in: 0...1_000_000)) { seed in
         var random = SeededRandomNumberGenerator(seed: U64(seed))
-        let parts: String[>..] = ["x", "\"", ",", "\n", "\r\n", "\r", "#", " ", "", "日", "\\", "\"\""]
-        var (numbers, words): (Int?[>..], String?[>..]) = ([], [])
+        let parts = ["x", "\"", ",", "\n", "\r\n", "\r", "#", " ", "", "日", "\\", "\"\""]
+        var (numbers, words): (Int?[], String?[]) = ([], [])
         for _ in 0..<Int.random(in: 0...40, using: &random) {
             numbers.append(Bool.random(using: &random) ? none : .random(in: -5...500, using: &random))
             var word = ""
@@ -344,7 +344,7 @@ fn anyBytesReadTheSameInPieces() {
     // No CSV that anything wrote: an error is the same too.
     forAll(Gen.number(in: 0...1_000_000)) { seed in
         var random = SeededRandomNumberGenerator(seed: U64(seed))
-        let parts: String[>..] = ["x", "\"", ",", "\n", "\n", "\r", "#", " ", "1", "\"\"", "\\"]
+        let parts = ["x", "\"", ",", "\n", "\n", "\r", "#", " ", "1", "\"\"", "\\"]
         for _ in 0..<5 {
             var text = "a,b\n"
             for _ in 0..<Int.random(in: 0...40, using: &random) {

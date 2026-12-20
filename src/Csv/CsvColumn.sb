@@ -13,8 +13,8 @@ struct CsvColumn {
     // of its text.
     private let isInteger: Bool
     private let isFloat: Bool
-    private var integers: I64[>..] = []
-    private var floats: F64[>..] = []
+    private var integers: I64[] = []
+    private var floats: F64[] = []
     private var valid: BitmapBuilder = BitmapBuilder()
     private var nullCount: Int = 0
     private var texts: ColumnBuilder = ColumnBuilder(.String)

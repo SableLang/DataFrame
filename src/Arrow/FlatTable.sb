@@ -48,12 +48,12 @@ struct FlatTable {
 
     fn table(_ slot: Int) -> FlatTable? => self.target(slot).map { FlatTable { bytes: bytes, start: $0 } }
 
-    fn tables(_ slot: Int) -> FlatTable[>..] {
+    fn tables(_ slot: Int) -> FlatTable[] {
         guard let start = self.target(slot), let count = signed(bytes, start), count >= 0, Int(count) <= (bytes.count - start - 4) / 4 else {
             return []
         }
 
-        var made: FlatTable[>..] = []
+        var made: FlatTable[] = []
         for at in 0..<Int(count) {
             let place = start + 4 + at * 4
             if let target = self.follow(place) {

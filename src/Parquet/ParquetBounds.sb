@@ -5,8 +5,8 @@ import Sable.Text
 /// What is said of the values of a column, so that a reader may leave them out: as
 /// `ParquetStatistics` reads it.
 struct ParquetBounds {
-    private var least: U8[>..]? = none
-    private var most: U8[>..]? = none
+    private var least: U8[]? = none
+    private var most: U8[]? = none
     private var nullCount: Int = 0
     private var nanCount: Int? = none
 
@@ -143,7 +143,7 @@ struct ParquetBounds {
 /// How many bytes of a text are kept.
 private let longest: Int = 64
 
-private fn cut(_ bytes: U8[>..], _ isText: Bool) -> U8[>..] {
+private fn cut(_ bytes: U8[], _ isText: Bool) -> U8[] {
     if bytes.count <= longest {
         return bytes
     }
@@ -159,7 +159,7 @@ private fn cut(_ bytes: U8[>..], _ isText: Bool) -> U8[>..] {
 
 /// The bytes, or fewer that are after all that begin as they do; none where there is no
 /// such.
-private fn raised(_ bytes: U8[>..], _ isText: Bool) -> U8[>..]? {
+private fn raised(_ bytes: U8[], _ isText: Bool) -> U8[]? {
     if bytes.count <= longest {
         return bytes
     }
@@ -208,7 +208,7 @@ private fn isBelow(_ a: U8[:], _ own: Range<Int>, _ b: U8[:], _ other: Range<Int
     return own.count < other.count
 }
 
-private fn isLess(_ a: U8[>..], _ b: U8[>..], _ storage: ParquetStorage, _ type: DataType) -> Bool {
+private fn isLess(_ a: U8[], _ b: U8[], _ storage: ParquetStorage, _ type: DataType) -> Bool {
     return match storage {
         case .Int32  => type == .U8 || type == .U16 || type == .U32 ? a.readU32(at: 0, endian: .Little) < b.readU32(at: 0, endian: .Little) : a.readI32(at: 0, endian: .Little) < b.readI32(at: 0, endian: .Little)
         case .Int64  => type == .U64 ? a.readU64(at: 0, endian: .Little) < b.readU64(at: 0, endian: .Little) : a.readI64(at: 0, endian: .Little) < b.readI64(at: 0, endian: .Little)

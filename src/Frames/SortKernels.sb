@@ -11,8 +11,8 @@ struct KeyedRow<K> {
 
 /// The rows, sorted by their values in the chunk; equal ones, and nulls, stay
 /// in the order given.
-fn reordered(_ rows: Int[:], by chunk: ColumnChunk, _ key: SortKey) -> Int[>..] {
-    var nulls: Int[>..] = []
+fn reordered(_ rows: Int[:], by chunk: ColumnChunk, _ key: SortKey) -> Int[] {
+    var nulls: Int[] = []
     var valid = rows.toArray()
     if chunk.validity != none {
         valid = []
@@ -32,13 +32,13 @@ fn reordered(_ rows: Int[:], by chunk: ColumnChunk, _ key: SortKey) -> Int[>..] 
 }
 
 /// The rows, none of them a null's, sorted.
-fn sortedRows(_ rows: Int[:], by chunk: ColumnChunk, isDescending: Bool) -> Int[>..] {
-    fn numbers<T: FixedWidthElement & Comparable>(_ type: T.Type) -> Int[>..] {
+fn sortedRows(_ rows: Int[:], by chunk: ColumnChunk, isDescending: Bool) -> Int[] {
+    fn numbers<T: FixedWidthElement & Comparable>(_ type: T.Type) -> Int[] {
         let values = chunk.values(as: T.self)
         return sortedRows(rows, isDescending, { values[$0] }) { $0 < $1 }
     }
 
-    fn floats<T: FixedWidthElement & FloatingPoint>(_ type: T.Type) -> Int[>..] {
+    fn floats<T: FixedWidthElement & FloatingPoint>(_ type: T.Type) -> Int[] {
         let values = chunk.values(as: T.self)
         return sortedRows(rows, isDescending, { values[$0] }) { isLess($0, $1) }
     }
@@ -67,8 +67,8 @@ fn sortedRows(_ rows: Int[:], by chunk: ColumnChunk, isDescending: Bool) -> Int[
     }
 }
 
-fn sortedRows<K>(_ rows: Int[:], _ isDescending: Bool, _ key: (Int) -> K, _ before: (K, K) -> Bool) -> Int[>..] {
-    var keyed: KeyedRow<K>[>..] = []
+fn sortedRows<K>(_ rows: Int[:], _ isDescending: Bool, _ key: (Int) -> K, _ before: (K, K) -> Bool) -> Int[] {
+    var keyed: KeyedRow<K>[] = []
     keyed.reserveCapacity(rows.count)
     for row in rows {
         keyed.append(KeyedRow { key: key(row), row: row })
@@ -85,9 +85,9 @@ fn sortedRows<K>(_ rows: Int[:], _ isDescending: Bool, _ key: (Int) -> K, _ befo
 }
 
 /// Where each category comes among them all by its text.
-fn ranks(of categories: ColumnChunk) -> Int[>..] {
+fn ranks(of categories: ColumnChunk) -> Int[] {
     let order = sortedRows((0..<categories.count).map { $0 }, by: categories, isDescending: false)
-    var ranks = Int[>..](repeating: 0, count: categories.count)
+    var ranks = Int[](repeating: 0, count: categories.count)
     for at in 0..<order.count {
         ranks[order[at]] = at
     }

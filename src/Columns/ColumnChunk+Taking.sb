@@ -17,8 +17,8 @@ extension ColumnChunk {
         }
 
         if type.physical == .List {
-            var elements: Int[>..] = []
-            var ends: I64[>..] = [0]
+            var elements: Int[] = []
+            var ends: I64[] = [0]
             ends.reserveCapacity(rows.count + 1)
             for row in rows {
                 for at in self.run(at: row) {
@@ -33,7 +33,7 @@ extension ColumnChunk {
 
         if type.physical == .Binary {
             var bytes = ByteBuffer(endian: .Little)
-            var ends: I64[>..] = [0]
+            var ends: I64[] = [0]
             ends.reserveCapacity(rows.count + 1)
             // Not by a slice for each: threads would wait for each other to count who
             // holds the bytes.
@@ -53,7 +53,7 @@ extension ColumnChunk {
 
         fn pick<T: PlainData>(_ zero: T) -> U8[:] {
             let values = data.reinterpreted(as: T.self)
-            var made = T[>..](repeating: zero, count: rows.count)
+            var made = T[](repeating: zero, count: rows.count)
             for at in 0..<rows.count {
                 made[at] = values[rows[at]]
             }
@@ -76,12 +76,12 @@ extension ColumnChunk {
 extension Column {
     /// The values at the rows, which only ascend.
     fn taking(ascending rows: Int[:]) -> Column {
-        var parts: ColumnChunk[>..] = []
+        var parts: ColumnChunk[] = []
         var at = 0
         for (index, chunk) in chunks.enumerated() {
             let start = starts[index]
             let end = starts[index + 1]
-            var own: Int[>..] = []
+            var own: Int[] = []
             while at < rows.count && rows[at] < end {
                 own.append(rows[at] - start)
                 at += 1
@@ -108,6 +108,6 @@ extension Column {
 
     /// A constant's one value, so many times.
     fn repeated(_ count: Int) -> Column {
-        return Column(type, ofChecked: [chunks[0].taking(Int[>..](repeating: 0, count: count))])
+        return Column(type, ofChecked: [chunks[0].taking(Int[](repeating: 0, count: count))])
     }
 }

@@ -8,9 +8,9 @@ let at: Expr = col("at")
 
 fn column(_ frame: DataFrame, _ expression: Expr) throws(FrameError) -> Series => try frame.select([expression]).columns[0]
 
-fn ints(_ frame: DataFrame, _ expression: Expr) throws(FrameError) -> Int?[>..] => try column(frame, expression).toArray(of: Int.self)
+fn ints(_ frame: DataFrame, _ expression: Expr) throws(FrameError) -> Int?[] => try column(frame, expression).toArray(of: Int.self)
 
-fn texts(_ frame: DataFrame, _ expression: Expr) throws(FrameError) -> String?[>..] {
+fn texts(_ frame: DataFrame, _ expression: Expr) throws(FrameError) -> String?[] {
     return try column(frame, expression.cast(to: .String)).toArray(of: String.self)
 }
 
@@ -24,7 +24,7 @@ fn error(_ frame: DataFrame, _ expression: Expr) -> String {
 }
 
 /// A frame of one column of local times, or of moments where they end in Z.
-fn times(_ texts: String?[>..], _ unit: TimeUnit = .Second) -> DataFrame {
+fn times(_ texts: String?[], _ unit: TimeUnit = .Second) -> DataFrame {
     let isUtc = texts.contains(where: { $0?.hasSuffix("Z") ?? false })
     return try! DataFrame([Series("at", texts)]).select([at.cast(to: .Datetime(unit: unit, zone: isUtc ? "UTC" : none))])
 }
@@ -42,7 +42,7 @@ fn needZones() throws {
 
 @test
 fn partsAreThoseOfSableTime() throws {
-    forAll { (seeds: I32[>..]) in
+    forAll { (seeds: I32[]) in
         let all = seeds.map { UtcDateTime { secondsSinceEpoch: Int($0) * 4, nanosecond: Int($0.magnitude % 1000000000) } }
         let frame = try! DataFrame([Series("at", all.map { $0.local })])
         fn expectSame(_ part: TimePart, _ own: (LocalDateTime) -> Int) {
@@ -183,7 +183,7 @@ fn hoursFollowTheClocksOverAChange() throws {
         expect(try texts(frame, at.truncated(to: .hours(1))) == texts(frame, at.withZone("UTC").truncated(to: .hours(1))))
     }
 
-    fn starts(_ frame: DataFrame, _ step: TimeStep, _ hours: Range<Int>) -> String?[>..] {
+    fn starts(_ frame: DataFrame, _ step: TimeStep, _ hours: Range<Int>) -> String?[] {
         let place = frame.filterHours(hours)
         return try! texts(place, at.truncated(to: step).withZone("UTC"))
     }

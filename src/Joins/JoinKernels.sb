@@ -15,7 +15,7 @@ fn besides(
     merged: Dictionary<Int, Column> = [:],
     suffix: String
 ) throws(FrameError) -> DataFrame {
-    var columns: Series[>..] = []
+    var columns: Series[] = []
     for (at, series) in left.columns.enumerated() {
         if !leftDropped.contains(at) {
             columns.append(Series(series.name, merged[at] ?? gathered(series.column, leftRows)))

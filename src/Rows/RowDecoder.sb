@@ -18,13 +18,13 @@ struct RowDecoder: Decoder {
 
     /// The column's name: what is put in errors, for the frame's to have.
     let path: String
-    private let excluded: String[>..]
+    private let excluded: String[]
 
     init(_ source: RowSource, row: Int) {
         self.init(source, row: row, column: -1, byte: -1, path: "", excluded: [])
     }
 
-    private init(_ source: RowSource, row: Int, column: Int, byte: Int, path: String, excluded: String[>..]) {
+    private init(_ source: RowSource, row: Int, column: Int, byte: Int, path: String, excluded: String[]) {
         self.source = source
         self.row = row
         self.column = column
@@ -159,7 +159,7 @@ struct RowDecoder: Decoder {
         }
     }
 
-    fn decodeBytes() throws(SerializeError) -> U8[>..] {
+    fn decodeBytes() throws(SerializeError) -> U8[] {
         let values = try self.value("bytes")
         if values.type != .Binary {
             throw self.mismatch("bytes")
@@ -169,8 +169,8 @@ struct RowDecoder: Decoder {
     }
 
     /// A Binary value's bytes: how an array of U8 reads itself.
-    fn decodeSequence() throws(SerializeError) -> RowDecoder[>..] {
-        var all: RowDecoder[>..] = []
+    fn decodeSequence() throws(SerializeError) -> RowDecoder[] {
+        var all: RowDecoder[] = []
         for at in 0..<(try self.decodeBytes()).count {
             all.append(self.part(column, byte: at, path))
         }
@@ -183,12 +183,12 @@ struct RowDecoder: Decoder {
         return index >= 0 && index < count ? self.part(column, byte: index, path) : self.part(-2, path)
     }
 
-    fn decodeMap() throws(SerializeError) -> DecodedMember<RowDecoder>[>..] {
+    fn decodeMap() throws(SerializeError) -> DecodedMember<RowDecoder>[] {
         if column != -1 {
             throw self.mismatch("a row")
         }
 
-        var all: DecodedMember<RowDecoder>[>..] = []
+        var all: DecodedMember<RowDecoder>[] = []
         for (at, described) in source.schema.fields.enumerated() {
             if !excluded.contains(described.name) {
                 all.append(DecodedMember { key: described.name, value: self.part(at, described.name) })
@@ -213,7 +213,7 @@ struct RowDecoder: Decoder {
         return !self.field(key).isMissing
     }
 
-    fn excluding(_ keys: String[>..]) -> RowDecoder {
+    fn excluding(_ keys: String[]) -> RowDecoder {
         var all = excluded
         all.append(contentsOf: keys)
         return RowDecoder(source, row: row, column: column, byte: byte, path: path, excluded: all)

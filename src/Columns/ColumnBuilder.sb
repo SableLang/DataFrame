@@ -23,13 +23,13 @@ public struct ColumnBuilder {
     // As ColumnChunk's.
     var data: ByteBuffer = ByteBuffer(endian: .Little)
     var bits: BitmapBuilder = BitmapBuilder()
-    var offsets: I64[>..] = []
+    var offsets: I64[] = []
 
     // The code of each category of a Categorical.
     var codes: Dictionary<String, I32> = [:]
 
     // One for each of the chunk's children.
-    var children: ColumnBuilder[>..] = []
+    var children: ColumnBuilder[] = []
 
     /// A builder of no values yet. Traps for a type that is not valid
     /// (`DataType.isValid`).
@@ -136,7 +136,7 @@ public struct ColumnBuilder {
 
     /// The values added, as a chunk: the builder is empty after.
     public mutating fn finish() -> ColumnChunk {
-        var made: ColumnChunk[>..] = []
+        var made: ColumnChunk[] = []
         for at in 0..<children.count {
             made.append(children[at].finish())
         }
@@ -174,7 +174,7 @@ public struct ColumnBuilder {
 
     mutating fn appendCodes(of chunk: ColumnChunk) {
         // Only the categories in use are taken, each looked up once.
-        var known = I32[>..](repeating: -1, count: chunk.children[0].count)
+        var known = I32[](repeating: -1, count: chunk.children[0].count)
         let old = chunk.values(as: I32.self)
         for at in 0..<chunk.count {
             if chunk.isNull(at: at) {
@@ -222,4 +222,4 @@ fn nulls(of type: DataType, _ count: Int) -> ColumnChunk {
 }
 
 /// A null's bytes, as many as the widest value has.
-let zeros: U8[>..] = U8[>..](repeating: 0, count: 16)
+let zeros: U8[] = U8[](repeating: 0, count: 16)

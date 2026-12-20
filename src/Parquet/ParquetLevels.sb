@@ -7,7 +7,7 @@ struct ParquetLevels {
     let chunk: ColumnChunk
 
     /// Where those are that are not null; none for all of the chunk.
-    let places: Int[>..]?
+    let places: Int[]?
 
     /// How many levels there are: for each value, each null, and each List without any.
     let count: Int
@@ -16,8 +16,8 @@ struct ParquetLevels {
     let validity: Bitmap?
 
     /// The levels within Lists and Structs; empty for a column of the frame.
-    let definitions: I32[>..]
-    let repetitions: I32[>..]
+    let definitions: I32[]
+    let repetitions: I32[]
 
     /// Goes into a column's chunk as far as the leaf.
     init(_ leaf: ParquetLeaf, _ column: ColumnChunk) {
@@ -34,7 +34,7 @@ struct ParquetLevels {
         // Where each entry is in the chunk gone into, -1 for one that ended before it.
         var chunk = column
         var places = (0..<column.count).toArray()
-        var definitions = I32[>..](repeating: 0, count: column.count)
+        var definitions = I32[](repeating: 0, count: column.count)
         var repetitions = definitions
         var depth: I32 = 0
         for step in leaf.steps {
@@ -55,7 +55,7 @@ struct ParquetLevels {
             }
 
             depth += 1
-            var (ownPlaces, ownDefinitions, ownRepetitions): (Int[>..], I32[>..], I32[>..]) = ([], [], [])
+            var (ownPlaces, ownDefinitions, ownRepetitions): (Int[], I32[], I32[]) = ([], [], [])
             let offsets = chunk.offsets
             for at in 0..<places.count {
                 let place = places[at]
@@ -78,7 +78,7 @@ struct ParquetLevels {
             chunk = chunk.children[0]
         }
 
-        var there: Int[>..] = []
+        var there: Int[] = []
         there.reserveCapacity(places.count)
         let hasNulls = chunk.nullCount > 0
         for at in 0..<places.count {

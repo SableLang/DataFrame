@@ -10,15 +10,15 @@ protocol ValueIndex: Sendable {
 
     /// The number of each value of a chunk of the type; -1 where there is none, and
     /// for a null.
-    fn ids(of chunk: ColumnChunk) -> Int[>..]
+    fn ids(of chunk: ColumnChunk) -> Int[]
 }
 
 /// The index of the chunk's values, and their numbers; -1 for a null.
-fn valueIndex(of chunk: ColumnChunk) -> (any ValueIndex, Int[>..]) {
-    fn integers<T: FixedWidthElement & FixedWidthInteger & Hashable & Sendable>(_ type: T.Type) -> (any ValueIndex, Int[>..]) {
+fn valueIndex(of chunk: ColumnChunk) -> (any ValueIndex, Int[]) {
+    fn integers<T: FixedWidthElement & FixedWidthInteger & Hashable & Sendable>(_ type: T.Type) -> (any ValueIndex, Int[]) {
         let values = chunk.values(as: T.self)
         if let (least, count) = span(values, chunk), isDense(count, chunk.count) {
-            var places = I32[>..](repeating: -1, count: count)
+            var places = I32[](repeating: -1, count: count)
             var found = 0
             forEachValid(chunk) {
                 let place = Int.truncating(values[$0]) &- Int.truncating(least)
@@ -76,7 +76,7 @@ private struct NumberIndex<T: FixedWidthElement & Hashable & Sendable>: ValueInd
 
     var count: Int => known.count
 
-    fn ids(of chunk: ColumnChunk) -> Int[>..] {
+    fn ids(of chunk: ColumnChunk) -> Int[] {
         let values = chunk.values(as: T.self)
         return found(chunk, known) { values[$0] }
     }
@@ -87,10 +87,10 @@ private struct DenseIndex<T: FixedWidthElement & FixedWidthInteger & Sendable>: 
     let least: T
 
     /// The number of each value from the least on, -1 for one that there is not.
-    let places: I32[>..]
+    let places: I32[]
     let count: Int
 
-    fn ids(of chunk: ColumnChunk) -> Int[>..] {
+    fn ids(of chunk: ColumnChunk) -> Int[] {
         let values = chunk.values(as: T.self)
         // Not the property: each time, threads would count that they hold it.
         let (least, greatest, places) = (least, least &+ T.truncating(places.count - 1), places)
@@ -104,7 +104,7 @@ private struct OtherIndex: ValueIndex {
 
     var count: Int => numbers.count
 
-    fn ids(of chunk: ColumnChunk) -> Int[>..] => numbers.ids(of: asNumbers(chunk))
+    fn ids(of chunk: ColumnChunk) -> Int[] => numbers.ids(of: asNumbers(chunk))
 }
 
 private struct BytesIndex: ValueIndex {
@@ -112,18 +112,18 @@ private struct BytesIndex: ValueIndex {
 
     var count: Int => known.count
 
-    fn ids(of chunk: ColumnChunk) -> Int[>..] => found(chunk, known) { U8[:].load(from: chunk, at: $0) }
+    fn ids(of chunk: ColumnChunk) -> Int[] => found(chunk, known) { U8[:].load(from: chunk, at: $0) }
 }
 
 /// Each chunk has categories of its own, so it goes by their texts. Those of one column
 /// mostly have the same, whose texts are looked up once.
 private struct CategoryIndex: ValueIndex {
     let texts: any ValueIndex
-    let last: Mutex<(categories: ColumnChunk, ids: Int[>..])?> = Mutex(none)
+    let last: Mutex<(categories: ColumnChunk, ids: Int[])?> = Mutex(none)
 
     var count: Int => texts.count
 
-    fn ids(of chunk: ColumnChunk) -> Int[>..] {
+    fn ids(of chunk: ColumnChunk) -> Int[] {
         let categories = chunk.children[0]
         if let known = last.withLock({ $0 }), known.categories.hasTexts(of: categories) {
             return picked(known.ids, by: chunk)
@@ -140,45 +140,45 @@ private struct StructIndex: ValueIndex {
 
     var count: Int => fields.count
 
-    fn ids(of chunk: ColumnChunk) -> Int[>..] => withoutNulls(fields.ids(of: chunk.children), chunk)
+    fn ids(of chunk: ColumnChunk) -> Int[] => withoutNulls(fields.ids(of: chunk.children), chunk)
 }
 
 private struct ListIndex: ValueIndex {
     let elements: KeyIndex
-    let known: Dictionary<Int[>..], Int>
+    let known: Dictionary<Int[], Int>
 
     var count: Int => known.count
 
-    fn ids(of chunk: ColumnChunk) -> Int[>..] {
+    fn ids(of chunk: ColumnChunk) -> Int[] {
         let ids = elements.ids(of: chunk.children)
         return found(chunk, known) { ids[chunk.run(at: $0)].toArray() }
     }
 }
 
 /// The different keys, each with its number, and the number of each row's.
-private fn numbered<K: Hashable>(_ chunk: ColumnChunk, _ key: (Int) -> K) -> (Dictionary<K, Int>, Int[>..]) {
+private fn numbered<K: Hashable>(_ chunk: ColumnChunk, _ key: (Int) -> K) -> (Dictionary<K, Int>, Int[]) {
     var known: Dictionary<K, Int> = [:]
     let ids = eachValid(chunk) { known.orInsert(key($0), known.count) }
     return (known, ids)
 }
 
-private fn found<K: Hashable>(_ chunk: ColumnChunk, _ known: Dictionary<K, Int>, _ key: (Int) -> K) -> Int[>..] {
+private fn found<K: Hashable>(_ chunk: ColumnChunk, _ known: Dictionary<K, Int>, _ key: (Int) -> K) -> Int[] {
     return eachValid(chunk) { known[key($0)] ?? -1 }
 }
 
 /// What the body gives for each row; -1 for a null.
-private fn eachValid(_ chunk: ColumnChunk, _ id: (Int) -> Int) -> Int[>..] {
-    var ids = Int[>..](repeating: -1, count: chunk.count)
+private fn eachValid(_ chunk: ColumnChunk, _ id: (Int) -> Int) -> Int[] {
+    var ids = Int[](repeating: -1, count: chunk.count)
     forEachValid(chunk) { ids[$0] = id($0) }
     return ids
 }
 
-private fn withoutNulls(_ ids: Int[>..], _ chunk: ColumnChunk) -> Int[>..] {
+private fn withoutNulls(_ ids: Int[], _ chunk: ColumnChunk) -> Int[] {
     return chunk.validity == none ? ids : eachValid(chunk) { ids[$0] }
 }
 
 /// The ids of a Categorical chunk's values, by those of its categories.
-private fn picked(_ ids: Int[>..], by chunk: ColumnChunk) -> Int[>..] {
+private fn picked(_ ids: Int[], by chunk: ColumnChunk) -> Int[] {
     let codes = chunk.values(as: I32.self)
     return eachValid(chunk) { ids[Int(codes[$0])] }
 }

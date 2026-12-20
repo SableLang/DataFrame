@@ -68,9 +68,9 @@ public struct Bitmap {
     }
 
     /// Where bits are set, found by the word.
-    var setPlaces: Int[>..] {
+    var setPlaces: Int[] {
         get {
-            var places: Int[>..] = []
+            var places: Int[] = []
             places.reserveCapacity(self.setCount)
             let bytes = self.bytes
             var start = 0
@@ -122,7 +122,7 @@ public struct Bitmap {
             }
 
             let needed = (count + 7) / 8
-            var packed: U8[>..] = []
+            var packed: U8[] = []
             packed.reserveCapacity(needed)
             for at in 0..<needed {
                 let low = storage[at] >> U8(offset)

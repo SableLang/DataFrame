@@ -8,7 +8,7 @@ import Sable.Text
 fn sqlType(_ name: String) -> DataType? {
     let text = name.trimmed().lowercased()
     var base = text
-    var sizes: Int[>..] = []
+    var sizes: Int[] = []
     // "timestamp(3) with time zone", "numeric(10, 2)", "int(11) unsigned".
     if let open = text.utf8.firstIndex(of: 0x28), let close = text.utf8.firstIndex(of: 0x29), open < close {
         let bytes = text.utf8.toArray()

@@ -11,13 +11,13 @@ struct ZoneClock {
     let perSecond: Int
 
     /// The runs about the moments first asked for, in order.
-    let runs: ZoneRun[>..]
+    let runs: ZoneRun[]
     var last: ZoneRun
 
     /// The clocks of a zone, or those of no zone, for moments mostly between
     /// two.
     init(_ zone: TimeZone?, perSecond: Int, from low: Int, to high: Int) {
-        var runs: ZoneRun[>..] = [ZoneRun { start: .min, end: .max, offset: 0 }]
+        var runs = [ZoneRun { start: .min, end: .max, offset: 0 }]
         if let zone, !zone.isFixed {
             // More than any two thousand years have.
             let most = 4096

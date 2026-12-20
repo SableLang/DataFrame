@@ -8,7 +8,7 @@ struct TimeWindows {
     /// How long each is; none for the grid's step.
     let period: TimeStep?
     let edges: WindowEdges
-    var known: TimeWindow[>..] = []
+    var known: TimeWindow[] = []
     var numbers: Dictionary<Int, Int> = [:]
     var last: Int = -1
 

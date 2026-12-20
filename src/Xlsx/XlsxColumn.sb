@@ -3,9 +3,9 @@ module DataFrame
 /// The cells of one column in a piece of a sheet, those that are empty left out.
 struct XlsxColumn {
     /// Which of the piece's rows each is in.
-    private(set) var rows: I32[>..] = []
-    private(set) var kinds: XlsxCellKind[>..] = []
-    private(set) var values: F64[>..] = []
+    private(set) var rows: I32[] = []
+    private(set) var kinds: XlsxCellKind[] = []
+    private(set) var values: F64[] = []
 
     mutating fn add(_ row: Int, _ kind: XlsxCellKind, _ value: F64) {
         rows.append(I32(row))

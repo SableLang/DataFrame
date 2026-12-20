@@ -40,7 +40,7 @@ extension DataFrame {
     ///     assert(error.description() == "cannot read Parquet: it is not Parquet: it does not begin and end with PAR1")
     /// }
     /// ```
-    public static fn parseParquet(bytes: U8[>..], _ options: ParquetOptions = ParquetOptions()) throws(FrameError) -> DataFrame {
+    public static fn parseParquet(bytes: U8[], _ options: ParquetOptions = ParquetOptions()) throws(FrameError) -> DataFrame {
         return try whole(.Memory(bytes, format: "Parquet"), options)
     }
 
@@ -84,7 +84,7 @@ extension DataFrame {
     /// let again = try! DataFrame.parseParquet(bytes: bytes)
     /// assert(again.schema == frame.schema && again.columns[0].nullCount == 1)
     /// ```
-    public fn toParquet(_ options: ParquetWriteOptions = ParquetWriteOptions()) throws(FrameError) -> U8[>..] {
+    public fn toParquet(_ options: ParquetWriteOptions = ParquetWriteOptions()) throws(FrameError) -> U8[] {
         var writing = try ParquetWriting(self, options)
         return try writing.bytes()
     }

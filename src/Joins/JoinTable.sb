@@ -13,7 +13,7 @@ struct JoinTable {
     let isLeft: Bool
 
     /// Its keys, and the rows that have each.
-    let values: ColumnChunk[>..]
+    let values: ColumnChunk[]
     let index: KeyIndex
     let rows: RowsById
 

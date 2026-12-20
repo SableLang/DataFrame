@@ -3,7 +3,7 @@ module DataFrame
 /// Has what is in a query more than once worked out once: steps that are the
 /// same, and expressions within a step.
 struct WorkSharing {
-    private var seen: PlanNode[>..] = []
+    private var seen: PlanNode[] = []
     private var memo = PlanMemo()
 
     mutating fn shared(_ node: PlanNode) throws(FrameError) -> PlanNode {
@@ -11,7 +11,7 @@ struct WorkSharing {
             return made
         }
 
-        var inputs: PlanNode[>..] = []
+        var inputs: PlanNode[] = []
         for input in node.inputs {
             inputs.append(try self.shared(input))
         }
@@ -31,8 +31,8 @@ struct WorkSharing {
 }
 
 /// The expressions that those of the step have in common.
-private fn common(_ operation: PlanOperation, _ inputs: PlanNode[>..]) throws(FrameError) -> BoundExpr[>..] {
-    fn found(_ expressions: Expr[>..], isGrouped: Bool) throws(FrameError) -> BoundExpr[>..] {
+private fn common(_ operation: PlanOperation, _ inputs: PlanNode[]) throws(FrameError) -> BoundExpr[] {
+    fn found(_ expressions: Expr[], isGrouped: Bool) throws(FrameError) -> BoundExpr[] {
         guard let schema = try inputs[0].schema() else {
             return []
         }
@@ -48,13 +48,13 @@ private fn common(_ operation: PlanOperation, _ inputs: PlanNode[>..]) throws(Fr
     }
 }
 
-private fn bound(_ expressions: Expr[>..], _ schema: Schema, isGrouped: Bool) throws(FrameError) -> BoundExpr[>..] {
+private fn bound(_ expressions: Expr[], _ schema: Schema, isGrouped: Bool) throws(FrameError) -> BoundExpr[] {
     let binder = ExprBinder(schema, isGrouped: isGrouped)
     return try expressions.map { expression throws(FrameError) in try binder.bind(expression.node) }
 }
 
 /// Whether the operation on the inputs is the same as another step.
-private fn isSame(_ operation: PlanOperation, _ inputs: PlanNode[>..], _ other: PlanNode) throws(FrameError) -> Bool {
+private fn isSame(_ operation: PlanOperation, _ inputs: PlanNode[], _ other: PlanNode) throws(FrameError) -> Bool {
     if inputs.count != other.inputs.count || !(0..<inputs.count).allSatisfy({ inputs[$0] === other.inputs[$0] }) {
         return false
     }
@@ -95,9 +95,9 @@ private fn isSame(_ operation: PlanOperation, _ inputs: PlanNode[>..], _ other: 
     }
 }
 
-private fn listed(_ expression: Expr?) -> Expr[>..] => expression == none ? [] : [expression!]
+private fn listed(_ expression: Expr?) -> Expr[] => expression == none ? [] : [expression!]
 
-private fn areSame(_ a: Expr[>..], _ b: Expr[>..], _ schema: Schema, isGrouped: Bool = false) throws(FrameError) -> Bool {
+private fn areSame(_ a: Expr[], _ b: Expr[], _ schema: Schema, isGrouped: Bool = false) throws(FrameError) -> Bool {
     if a.map({ $0.node.resultName }) != b.map({ $0.node.resultName }) {
         return false
     }

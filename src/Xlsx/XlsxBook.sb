@@ -13,7 +13,7 @@ struct XlsxBook {
     private let entries: Dictionary<String, ZipEntry>
 
     /// The names of the sheets that have cells, and the parts that they are.
-    private(set) var sheets: (name: String, part: String)[>..] = []
+    private(set) var sheets: (name: String, part: String)[] = []
 
     /// Whether days are counted from 1904, as the first Macs did.
     private(set) var isFrom1904: Bool = false
@@ -54,7 +54,7 @@ struct XlsxBook {
         styles = relations.first(where: { $0.1.hasSuffix("/styles") }).map { $0.2 }
         var isWorkbook = false
         var isMac = false
-        var found: (name: String, part: String)[>..] = []
+        var found: (name: String, part: String)[] = []
         try eachElement(bytes, path) { reader, name, isStart in
             match name {
                 case "workbook" => isWorkbook = true
@@ -97,7 +97,7 @@ struct XlsxBook {
     }
 
     /// The part that a sheet is, and its name.
-    fn sheet(_ wanted: XlsxSheet) throws(XlsxFailure) -> (String, U8[>..]) {
+    fn sheet(_ wanted: XlsxSheet) throws(XlsxFailure) -> (String, U8[]) {
         let names = sheets.map { quoted($0.name) }.joined(", ")
         let known = sheets.isEmpty ? "there are no sheets" : "there \(sheets.count == 1 ? "is" : "are") \(names)"
         let place = match wanted {
@@ -122,7 +122,7 @@ struct XlsxBook {
     }
 
     /// The bytes of a part, none where there is none.
-    private fn part(_ path: String) throws(XlsxFailure) -> U8[>..]? {
+    private fn part(_ path: String) throws(XlsxFailure) -> U8[]? {
         guard let entry = entries[path.lowercased()] else {
             return none
         }
@@ -136,7 +136,7 @@ struct XlsxBook {
 
     /// What a part, or the whole for none, points to: by which number, as what, and where
     /// it is.
-    private fn relations(of path: String) throws(XlsxFailure) -> (String, String, String)[>..] {
+    private fn relations(of path: String) throws(XlsxFailure) -> (String, String, String)[] {
         let parts = path.split("/").map { "\($0)" }
         let folder = parts.isEmpty ? [] : parts[..<(parts.count - 1)].toArray()
         var place = folder
@@ -147,7 +147,7 @@ struct XlsxBook {
             return []
         }
 
-        var made: (String, String, String)[>..] = []
+        var made: (String, String, String)[] = []
         try eachElement(bytes, name) { reader, name, isStart in
             if isStart && name == "Relationship", let target = reader.attribute("Target") {
                 made.append((reader.attribute("Id") ?? "", reader.attribute("Type") ?? "", resolved(target, folder)))
@@ -159,7 +159,7 @@ struct XlsxBook {
 }
 
 /// A path from a folder on, or from the top where it begins with a slash.
-private fn resolved(_ target: String, _ folder: String[>..]) -> String {
+private fn resolved(_ target: String, _ folder: String[]) -> String {
     var parts = target.hasPrefix("/") ? [] : folder
     for part in target.split("/") {
         match "\(part)" {
@@ -190,7 +190,7 @@ private fn notZip(_ input: ByteSource) -> String? {
 }
 
 /// Those of the usual files, and of the ones that keep to the standard strictly.
-private let relationSpaces: String[>..] = [
+private let relationSpaces: String[] = [
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
     "http://purl.oclc.org/ooxml/officeDocument/relationships",
 ]

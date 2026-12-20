@@ -3,19 +3,19 @@ module DataFrame
 /// Groups by a key's number and a window's place in time, in the order of both.
 struct TimeCells {
     /// The key and the place of each group.
-    let owners: Int[>..]
-    let places: Int[>..]
+    let owners: Int[]
+    let places: Int[]
     let groups: Grouping
 
     /// The groups for rows of such keys and places; with `includesEmpty` also
     /// those between a key's first and last.
-    init(owners: Int[>..], places: Int[>..], placeCount: Int, includesEmpty: Bool) {
+    init(owners: Int[], places: Int[], placeCount: Int, includesEmpty: Bool) {
         let found = distinct(owners.count) { owners[$0] * placeCount + places[$0] }
         var cells = found.firsts.map { owners[$0] * placeCount + places[$0] }
         let own = cells
         cells.sort()
         if includesEmpty {
-            var all: Int[>..] = []
+            var all: Int[] = []
             for cell in cells {
                 if !all.isEmpty && all[all.count - 1] / placeCount == cell / placeCount {
                     for empty in all[all.count - 1] + 1..<cell {
@@ -35,7 +35,7 @@ struct TimeCells {
             numbers[cell] = number
         }
 
-        var firsts = Int[>..](repeating: -1, count: cells.count)
+        var firsts = Int[](repeating: -1, count: cells.count)
         let moved = own.map { numbers[$0]! }
         for (at, number) in moved.enumerated() {
             firsts[number] = found.firsts[at]

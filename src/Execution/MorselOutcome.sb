@@ -7,5 +7,5 @@ struct MorselOutcome<T> {
 
     /// How many rows there were to read, and then how many each stage was given, up
     /// to the one that failed.
-    var rows: Int[>..] = []
+    var rows: Int[] = []
 }

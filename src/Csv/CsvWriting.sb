@@ -27,7 +27,7 @@ struct CsvWriting: FrameWriting {
         rows = RowParts(frame.columns.isEmpty ? 0 : frame.rowCount)
     }
 
-    mutating fn next() throws(FrameError) -> U8[>..][>..] {
+    mutating fn next() throws(FrameError) -> U8[][] {
         if hasHeader {
             hasHeader = false
             var writer = CsvWriter(dialect: dialect)
@@ -41,8 +41,8 @@ struct CsvWriting: FrameWriting {
     }
 }
 
-private fn written(_ frame: DataFrame, _ rows: Range<Int>, _ dialect: CsvDialect, _ nullText: String) throws(FrameError) -> U8[>..] {
-    var texts: ColumnChunk[>..] = []
+private fn written(_ frame: DataFrame, _ rows: Range<Int>, _ dialect: CsvDialect, _ nullText: String) throws(FrameError) -> U8[] {
+    var texts: ColumnChunk[] = []
     for series in frame.columns {
         do {
             let text = try castColumn(series.column.sliced(rows), to: .String, orNull: false)

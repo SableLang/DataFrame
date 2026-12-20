@@ -5,17 +5,17 @@ import Sable.Serialize.Xml
 /// What numbers are, by the style of their cells: only the format that a style shows
 /// them in says that one is a time.
 struct XlsxFormats {
-    private var kinds: XlsxCellKind[>..] = []
+    private var kinds: XlsxCellKind[] = []
 
     /// None where a workbook has no styles.
-    init(_ bytes: U8[>..]?) throws(XlsxFailure) {
+    init(_ bytes: U8[]?) throws(XlsxFailure) {
         guard let bytes else {
             return
         }
 
         var formats: Dictionary<Int, String> = [:]
         var isInCells = false
-        var found: XlsxCellKind[>..] = []
+        var found: XlsxCellKind[] = []
         try eachElement(bytes, "its styles") { reader, name, isStart in
             match name {
                 case "cellXfs" => isInCells = isStart

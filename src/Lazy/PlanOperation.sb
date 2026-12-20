@@ -3,18 +3,18 @@ module DataFrame
 /// What a step of a lazy query does with the frames of its inputs.
 union PlanOperation {
     Scan(ScanStep)
-    Select(Expr[>..])
-    WithColumns(Expr[>..])
+    Select(Expr[])
+    WithColumns(Expr[])
     Rename(Dictionary<String, String>)
     Filter(Expr)
     Slice(SliceStep)
-    Sort(SortKey[>..])
-    Aggregate(by: Expr[>..], Expr[>..])
+    Sort(SortKey[])
+    Aggregate(by: Expr[], Expr[])
 
     /// By every column where no keys are given, and so with nulls.
-    Unique(by: Expr[>..]?, KeptDuplicate)
-    DropNulls(in: Expr[>..]?)
-    Explode(String[>..])
+    Unique(by: Expr[]?, KeptDuplicate)
+    DropNulls(in: Expr[]?)
+    Explode(String[])
     Join(JoinStep)
     CrossJoin(suffix: String)
     Concatenate(ConcatenationKind, widensTypes: Bool)
@@ -63,7 +63,7 @@ union PlanOperation {
 
     /// The frame that the eager operation makes of the inputs', where the
     /// expressions given are worked out once.
-    fn run(_ frames: DataFrame[>..], sharing shared: BoundExpr[>..] = []) throws(FrameError) -> DataFrame {
+    fn run(_ frames: DataFrame[], sharing shared: BoundExpr[] = []) throws(FrameError) -> DataFrame {
         return match self {
             case .Scan(_)                              => preconditionFailure("a scan is read by PlanRunner")
             case .Select(let expressions)              => try frames[0].evaluated(expressions, rowCount: none, sharing: shared)

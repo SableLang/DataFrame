@@ -3,12 +3,12 @@ module DataFrame
 /// Finds what a condition cannot be in a row group by what the file says of the group's
 /// columns, so that it need not be read.
 struct ParquetPruning {
-    let nodes: ParquetNode[>..]
+    let nodes: ParquetNode[]
     let group: ParquetRowGroup
 
     /// Of each column of the file, whether its least and greatest values are in the
     /// order that the format gives its type; empty where the file does not say.
-    let isOrdered: Bool[>..]
+    let isOrdered: Bool[]
 
     /// Whether the condition may be true, or false, in a row: not whether it is. A
     /// null is neither.

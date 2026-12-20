@@ -2,10 +2,10 @@ module DataFrame
 
 /// Writes a table in FlatBuffers, each thing after what points to it.
 struct FlatWriter {
-    private var bytes: U8[>..] = []
+    private var bytes: U8[] = []
 
     /// The whole buffer, whose root is the table.
-    static fn write(_ root: FlatValue) -> U8[>..] {
+    static fn write(_ root: FlatValue) -> U8[] {
         var writer = FlatWriter()
         writer.bytes.append(repeating: 0, count: 4)
         writer.point(0, to: root)
@@ -51,10 +51,10 @@ struct FlatWriter {
         }
     }
 
-    private mutating fn write(_ fields: (Int, FlatValue)[>..], for place: Int) {
+    private mutating fn write(_ fields: (Int, FlatValue)[], for place: Int) {
         // Where each field is, then the table: how far back that is, and the fields.
         let slots = fields.isEmpty ? 0 : fields[fields.count - 1].0 + 1
-        var places = Int[>..](repeating: 0, count: slots)
+        var places = Int[](repeating: 0, count: slots)
         var size = 4
         for (slot, value) in fields {
             let width = width(value)

@@ -34,10 +34,10 @@ extension DataFrame {
     ) throws(FrameError) -> DataFrame {
         precondition(shares.allSatisfy { $0 >= 0 && $0 <= 1 }, "a quantile outside 0 to 1")
         let frame = expressions == none ? self : try self.evaluated(expressions!, rowCount: rowCount)
-        var labels: String[>..] = ["count", "nullCount", "mean", "standardDeviation", "min"]
+        var labels = ["count", "nullCount", "mean", "standardDeviation", "min"]
         labels.append(contentsOf: shares.map { percentText($0) })
         labels.append("max")
-        var made: Series[>..] = [Series(names, labels)]
+        var made = [Series(names, labels)]
         for series in frame.columns {
             made.append(isNumeric(series.type) ? try describedNumbers(series, shares) : try describedOther(series, shares.count))
         }
@@ -125,7 +125,7 @@ extension DataFrame {
         // Cast once, not for each pair.
         let numbers = try DataFrame(chosen).select(chosen.map { col($0.name).cast(to: .F64) })
         let count = chosen.count
-        var values = F64?[>..](repeating: none, count: count * count)
+        var values = F64?[](repeating: none, count: count * count)
         for row in 0..<count {
             for column in row..<count {
                 let value = try numbers.select([made(col(chosen[row].name), col(chosen[column].name))]).columns[0].value(at: 0, as: F64.self)
@@ -134,7 +134,7 @@ extension DataFrame {
             }
         }
 
-        var results: Series[>..] = [Series(names, chosen.map { $0.name })]
+        var results = [Series(names, chosen.map { $0.name })]
         for (at, series) in chosen.enumerated() {
             results.append(Series(series.name, values[at * count..<(at + 1) * count]))
         }
@@ -150,7 +150,7 @@ fn describedNumbers(_ series: Series, _ shares: F64[:]) throws(FrameError) -> Se
         return try DataFrame([wide]).select([Expr(.Aggregate(aggregation, .Reference(name: series.name))).cast(to: .F64)]).columns[0].value(at: 0, as: F64.self)
     }
 
-    var made: F64?[>..] = [
+    var made: F64?[] = [
         F64.converting(series.count - series.nullCount),
         F64.converting(series.nullCount),
         try one(.Mean),
@@ -174,7 +174,7 @@ fn describedOther(_ series: Series, _ shareCount: Int) throws(FrameError) -> Ser
         return made.isNull(at: 0) ? none : valueText(made, at: 0)
     }
 
-    var made: String?[>..] = ["\(series.count - series.nullCount)", "\(series.nullCount)", try one(.Mean), none, try one(.Minimum)]
+    var made = ["\(series.count - series.nullCount)", "\(series.nullCount)", try one(.Mean), none, try one(.Minimum)]
     for _ in 0..<shareCount {
         made.append(none)
     }
@@ -192,13 +192,13 @@ fn percentText(_ share: F64) -> String {
 }
 
 /// The values of a chunk of F64 that are not null.
-fn numbersThere(_ chunk: ColumnChunk) -> F64[>..] {
+fn numbersThere(_ chunk: ColumnChunk) -> F64[] {
     let values = chunk.values(as: F64.self)
     if chunk.validity == none {
         return values.toArray()
     }
 
-    var made: F64[>..] = []
+    var made: F64[] = []
     made.reserveCapacity(chunk.count)
     forEachValid(chunk) { made.append(values[$0]) }
     return made

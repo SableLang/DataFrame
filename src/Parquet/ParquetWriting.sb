@@ -6,8 +6,8 @@ import Sable.Concurrency
 struct ParquetWriting: FrameWriting {
     private let frame: DataFrame
     private let options: ParquetWriteOptions
-    private let leaves: ParquetLeaf[>..]
-    private var groups: ParquetWrittenGroup[>..] = []
+    private let leaves: ParquetLeaf[]
+    private var groups: ParquetWrittenGroup[] = []
     private var row: Int = 0
 
     /// How many bytes there are so far.
@@ -31,12 +31,12 @@ struct ParquetWriting: FrameWriting {
         self.options = options
     }
 
-    mutating fn next() throws(FrameError) -> U8[>..][>..] {
+    mutating fn next() throws(FrameError) -> U8[][] {
         if isDone {
             return []
         }
 
-        var parts: U8[>..][>..] = size == 0 ? [magic] : []
+        var parts = size == 0 ? [magic] : []
         size += size == 0 ? magic.count : 0
         if row < frame.rowCount {
             let end = frame.rowCount - row > options.rowGroupSize ? row + options.rowGroupSize : frame.rowCount
@@ -51,7 +51,7 @@ struct ParquetWriting: FrameWriting {
     }
 
     /// The pages of a row group, and what the foot says of it.
-    private mutating fn group(_ rows: Range<Int>) throws(FrameError) -> U8[>..][>..] {
+    private mutating fn group(_ rows: Range<Int>) throws(FrameError) -> U8[][] {
         let (frame, options) = (frame, options)
         let made = try leaves.parallel.withGrain(1).map { leaf throws(FrameError) in
             let name = leaf.path[0]
@@ -63,7 +63,7 @@ struct ParquetWriting: FrameWriting {
         }
 
         // The pages of all columns together, as one may have most of them.
-        var places: (Int, Int)[>..] = []
+        var places: (Int, Int)[] = []
         for (part, own) in made.enumerated() {
             for page in 0..<own.pages.count {
                 places.append((part, page))
@@ -75,8 +75,8 @@ struct ParquetWriting: FrameWriting {
             return try unwritable(part.leaf) { () throws(ParquetFailure) in try part.written(part.pages[place.1], options) }
         }
 
-        var parts: U8[>..][>..] = []
-        var columns: ParquetWrittenColumn[>..] = []
+        var parts: U8[][] = []
+        var columns: ParquetWrittenColumn[] = []
         var at = 0
         for part in made {
             var column = ParquetWrittenColumn(part.leaf, part.encoding)
@@ -114,7 +114,7 @@ struct ParquetWriting: FrameWriting {
     }
 
     /// What the file says of itself.
-    private fn foot() -> U8[>..] {
+    private fn foot() -> U8[] {
         var writer = ThriftWriter()
         writer.int(1, 2)
         writeElements(&writer, frame.schema)
@@ -146,7 +146,7 @@ struct ParquetWriting: FrameWriting {
     }
 }
 
-private let magic: U8[>..] = [0x50, 0x41, 0x52, 0x31]
+private let magic: U8[] = [0x50, 0x41, 0x52, 0x31]
 
 private fn unwritable<T>(_ leaf: ParquetLeaf, _ body: () throws(ParquetFailure) -> T) throws(FrameError) -> T {
     do {

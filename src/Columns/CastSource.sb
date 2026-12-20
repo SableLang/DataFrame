@@ -10,7 +10,7 @@ struct CastSource {
     /// The chunk of what each value becomes; a none is one that the type
     /// cannot hold.
     fn mapped<T: FixedWidthElement>(_ zero: T, _ made: (Int) -> T?) throws(RowFailure) -> ColumnChunk {
-        var values = T[>..](repeating: zero, count: chunk.count)
+        var values = T[](repeating: zero, count: chunk.count)
         var isWhole = true
         for at in 0..<chunk.count {
             if let value = made(at) {

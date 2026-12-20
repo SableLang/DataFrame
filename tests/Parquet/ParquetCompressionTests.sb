@@ -5,7 +5,7 @@ import Sable.Testing
 
 @test(arguments: [ParquetCompression.Snappy, .Gzip, .Brotli, .Lz4, .Zstd])
 fn whatIsCompressedIsSmallerAndTheSame(compression: ParquetCompression) throws {
-    let values: Int?[>..] = (0..<20_000).map { $0 / 7 }
+    let values: Int?[] = (0..<20_000).map { $0 / 7 }
     let frame = try DataFrame([Series("n", values)])
     var options = ParquetWriteOptions()
     options.encodings = ["n": .Plain]

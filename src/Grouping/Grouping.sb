@@ -4,14 +4,14 @@ module DataFrame
 /// rows.
 struct Grouping {
     // The group of each row, or one for them all, with a step of 0.
-    let ids: Int[>..]
+    let ids: Int[]
     let step: Int
 
     /// How many groups there are.
     let count: Int
 
     /// The first row of each; empty for `whole`.
-    let firsts: Int[>..]
+    let firsts: Int[]
 
     /// Every row in one group, which is there without any too.
     static let whole: Grouping = Grouping { ids: [0], step: 0, count: 1, firsts: [] }
@@ -56,7 +56,7 @@ struct Grouping {
 }
 
 /// A number for each row below the limit, the same for equal values.
-private fn numbered(_ chunk: ColumnChunk, _ degree: Int) -> (Int[>..], limit: Int) {
+private fn numbered(_ chunk: ColumnChunk, _ degree: Int) -> (Int[], limit: Int) {
     if let direct = digits(chunk) {
         return direct
     }
@@ -66,14 +66,14 @@ private fn numbered(_ chunk: ColumnChunk, _ degree: Int) -> (Int[>..], limit: In
 }
 
 /// The same, worked out from each value alone; none where it cannot be.
-private fn digits(_ chunk: ColumnChunk) -> (Int[>..], limit: Int)? {
-    fn made(_ limit: Int, _ key: (Int) -> Int) -> (Int[>..], limit: Int) {
-        var keys = Int[>..](repeating: limit, count: chunk.count)
+private fn digits(_ chunk: ColumnChunk) -> (Int[], limit: Int)? {
+    fn made(_ limit: Int, _ key: (Int) -> Int) -> (Int[], limit: Int) {
+        var keys = Int[](repeating: limit, count: chunk.count)
         forEachValid(chunk) { keys[$0] = key($0) }
         return (keys, limit: chunk.validity == none ? limit : limit + 1)
     }
 
-    fn integers<T: FixedWidthElement & FixedWidthInteger>(_ type: T.Type) -> (Int[>..], limit: Int)? {
+    fn integers<T: FixedWidthElement & FixedWidthInteger>(_ type: T.Type) -> (Int[], limit: Int)? {
         let values = chunk.values(as: T.self)
         guard let (least, count) = span(values, chunk) else {
             return none
@@ -107,9 +107,9 @@ fn distinct(_ keys: Int[:], below limit: Int, degree: Int = 1) -> Grouping {
         return distinct(keys, degree: degree)
     }
 
-    var known = I32[>..](repeating: -1, count: limit)
-    var ids: Int[>..] = []
-    var firsts: Int[>..] = []
+    var known = I32[](repeating: -1, count: limit)
+    var ids: Int[] = []
+    var firsts: Int[] = []
     ids.reserveCapacity(keys.count)
     for row in 0..<keys.count {
         let key = keys[row]
@@ -129,8 +129,8 @@ fn distinct(_ keys: Int[:], below limit: Int, degree: Int = 1) -> Grouping {
 /// The rows grouped by a key of each.
 fn distinct<K: Hashable>(_ count: Int, _ key: (Int) -> K) -> Grouping {
     var known: Dictionary<K, Int> = [:]
-    var ids: Int[>..] = []
-    var firsts: Int[>..] = []
+    var ids: Int[] = []
+    var firsts: Int[] = []
     ids.reserveCapacity(count)
     for row in 0..<count {
         let id = known.orInsert(key(row), firsts.count)

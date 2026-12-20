@@ -8,7 +8,7 @@ struct XlsxCells {
     private let name: String
 
     /// What each number or time is written as, and in which style; none for texts.
-    private var numbers: (String, Int)?[>..] = []
+    private var numbers: (String, Int)?[] = []
 
     /// Throws for the first value that a sheet cannot hold.
     init(_ chunk: ColumnChunk, _ column: Int) throws(RowFailure) {

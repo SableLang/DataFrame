@@ -3,15 +3,15 @@ module DataFrame
 /// A column's part of a batch, as it is written.
 struct ArrowWrittenColumn {
     /// How many values, and how many of them null, for it and what is in it.
-    private(set) var nodes: I64[>..] = []
+    private(set) var nodes: I64[] = []
 
     /// Where each buffer is in its bytes, and how many it has.
-    private(set) var buffers: I64[>..] = []
+    private(set) var buffers: I64[] = []
     private var made: ByteBuffer = ByteBuffer(endian: .Little)
     private let compression: ArrowCompression
 
     /// All of its buffers, each at a multiple of 64.
-    var bytes: U8[>..] => made.bytes
+    var bytes: U8[] => made.bytes
 
     init(_ chunk: ColumnChunk, _ compression: ArrowCompression) {
         self.compression = compression
@@ -60,4 +60,4 @@ struct ArrowWrittenColumn {
 }
 
 /// What brings anything to a multiple of 64.
-let padding: U8[>..] = U8[>..](repeating: 0, count: 64)
+let padding: U8[] = U8[](repeating: 0, count: 64)

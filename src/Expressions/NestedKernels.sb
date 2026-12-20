@@ -25,9 +25,9 @@ fn nested(_ operation: NestedOperation, _ chunk: ColumnChunk, _ type: DataType) 
 }
 
 fn structure(_ group: ChunkGroup, _ type: DataType, _ validity: Bitmap?) -> ColumnChunk {
-    var children: ColumnChunk[>..] = []
+    var children: ColumnChunk[] = []
     for (at, chunk) in group.chunks.enumerated() {
-        children.append(group.steps[at] == 1 ? chunk : chunk.taking(Int[>..](repeating: 0, count: group.count)))
+        children.append(group.steps[at] == 1 ? chunk : chunk.taking(Int[](repeating: 0, count: group.count)))
     }
 
     return ColumnChunk(type: type, count: group.count, validity: validity, data: [], bits: Bitmap(bytes: [], count: 0), offsets: [], children: children)
@@ -51,7 +51,7 @@ fn comparedNested(_ operation: BinaryOperation, _ group: ChunkGroup) -> ColumnCh
 fn castNested(_ source: CastSource) throws(RowFailure) -> ColumnChunk {
     let chunk = source.chunk
     if case .Struct(let fields) = source.type {
-        var children: ColumnChunk[>..] = []
+        var children: ColumnChunk[] = []
         for (at, field) in fields.enumerated() {
             children.append(try castChunk(source.with(chunk.field(at: at), field.type)))
         }
@@ -81,7 +81,7 @@ fn castNested(_ source: CastSource) throws(RowFailure) -> ColumnChunk {
 /// The values as text: a List's in square brackets, a Struct's in curly ones
 /// after their names, and text in quotes. Only the first elements of a List,
 /// up to the limit, and any more as `…`.
-fn nestedTexts(_ chunk: ColumnChunk, limit: Int) -> String[>..] {
+fn nestedTexts(_ chunk: ColumnChunk, limit: Int) -> String[] {
     if case .Struct(let fields) = chunk.type {
         let values = (0..<fields.count).map { nestedTexts(chunk.field(at: $0), limit: limit) }
         return (0..<chunk.count).map { row in

@@ -16,7 +16,7 @@ final class FrameSource: ScanSource {
 
     fn isSame(as other: any ScanSource) -> Bool => (other as? FrameSource) === self
 
-    fn reader(_ names: String[>..], where condition: Expr?, _ options: QueryOptions) throws(FrameError) -> any MorselReader {
+    fn reader(_ names: String[], where condition: Expr?, _ options: QueryOptions) throws(FrameError) -> any MorselReader {
         return FrameMorsels(try frame.only(names), options)
     }
 }

@@ -8,7 +8,7 @@ import Sable.Time
 /// frame of: each field to its column.
 final class RowEncoder: Encoder {
     private let schema: Schema
-    private var builders: ColumnBuilder[>..] = []
+    private var builders: ColumnBuilder[] = []
 
     // The column the value next is for, -1 for none.
     private var column: Int = -1
@@ -17,7 +17,7 @@ final class RowEncoder: Encoder {
     private var rows: Int = 0
 
     // The bytes of a Binary value written one by one.
-    private var bytes: U8[>..]? = none
+    private var bytes: U8[]? = none
 
     init(_ schema: Schema) {
         self.schema = schema
@@ -47,7 +47,7 @@ final class RowEncoder: Encoder {
 
     /// The columns of the rows written.
     fn finish() -> DataFrame {
-        var columns: Series[>..] = []
+        var columns: Series[] = []
         for at in 0..<builders.count {
             columns.append(Series(schema.fields[at].name, Column(builders[at].finish())))
         }
@@ -178,7 +178,7 @@ final class RowEncoder: Encoder {
         return value
     }
 
-    fn encodeBytes(_ value: U8[>..]) throws(SerializeError) {
+    fn encodeBytes(_ value: U8[]) throws(SerializeError) {
         let type = try self.next()
         if type != .Binary {
             throw unfit("bytes", type)

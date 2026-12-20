@@ -9,9 +9,9 @@ struct XlsxParts {
 
     /// What goes before and after the items of each, so that names mean what they do in
     /// the whole.
-    private let head: U8[>..]
-    private let tail: U8[>..]
-    private var ranges: Range<Int>[>..] = []
+    private let head: U8[]
+    private let tail: U8[]
+    private var ranges: Range<Int>[] = []
 
     /// Whether the pieces are of the bytes, and are not the one that is all of them.
     private var isDivided: Bool = false
@@ -63,7 +63,7 @@ struct XlsxParts {
 
     /// One of them; none where it cannot be told from a part what it means, and the whole
     /// has to be read as one.
-    fn piece(_ index: Int) -> U8[>..]? {
+    fn piece(_ index: Int) -> U8[]? {
         if !isDivided {
             return bytes.toArray()
         }
@@ -74,7 +74,7 @@ struct XlsxParts {
             return none
         }
 
-        var made: U8[>..] = []
+        var made: U8[] = []
         made.reserveCapacity(head.count + own.count + tail.count)
         made.append(contentsOf: head)
         made.append(contentsOf: own)
@@ -170,7 +170,7 @@ private fn end(of start: Int, _ bytes: U8[:]) -> Int? {
 }
 
 /// Where the next item begins from there on, or the end.
-private fn itemPlace(_ item: U8[>..], in bytes: U8[:], from: Int, to end: Int) -> Int {
+private fn itemPlace(_ item: U8[], in bytes: U8[:], from: Int, to end: Int) -> Int {
     var at = from
     while let found = place(of: 0x3C, in: bytes, from: at), found < end {
         let next = found + item.count
@@ -197,7 +197,7 @@ private fn place(of byte: U8, in bytes: U8[:], from: Int) -> Int? {
     return none
 }
 
-private fn lastPlace(of text: U8[>..], in bytes: U8[:]) -> Int? {
+private fn lastPlace(of text: U8[], in bytes: U8[:]) -> Int? {
     var at = bytes.count - text.count
     while at >= 0 {
         if bytes[at] == text[0] && bytes[at..<(at + text.count)].elementsEqual(text) {

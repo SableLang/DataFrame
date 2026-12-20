@@ -14,7 +14,7 @@ let space: String = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 let office: String = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 let package: String = "http://schemas.openxmlformats.org/package/2006/relationships"
 
-fn zipped(_ parts: (String, String)[>..]) -> U8[>..] {
+fn zipped(_ parts: (String, String)[]) -> U8[] {
     let writer = ZipWriter(MemoryStream())
     for (name, text) in parts {
         try! writer.add(name, text.utf8.toArray())
@@ -26,7 +26,7 @@ fn zipped(_ parts: (String, String)[>..]) -> U8[>..] {
 
 /// A workbook of one sheet, its rows and its texts as XML. Its styles are a number, a day,
 /// a day and a time, and a time.
-fn book(_ rows: String, texts: String = "", book: String = "") -> U8[>..] {
+fn book(_ rows: String, texts: String = "", book: String = "") -> U8[] {
     return zipped([
         ("_rels/.rels", "<Relationships xmlns=\"\(package)\"><Relationship Id=\"a\" Type=\"\(office)/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"),
         ("xl/workbook.xml", "<workbook xmlns=\"\(space)\" xmlns:r=\"\(office)\">\(book)<sheets><sheet name=\"One\" sheetId=\"1\" r:id=\"b\"/></sheets></workbook>"),
@@ -42,7 +42,7 @@ fn book(_ rows: String, texts: String = "", book: String = "") -> U8[>..] {
 
 fn csv(_ frame: DataFrame) -> String => try! frame.toCsv().replacing("\r\n", with: "\n")
 
-fn types(_ frame: DataFrame) -> DataType[>..] => frame.schema.fields.map { $0.type }
+fn types(_ frame: DataFrame) -> DataType[] => frame.schema.fields.map { $0.type }
 
 fn text(of body: () throws(FrameError) -> Void) -> String {
     do {
@@ -135,7 +135,7 @@ class DataFrameXlsxTests {
     ])
     fn formatsSayWhatIsATime(_ code: String, _ type: String) throws {
         let parts = try ZipArchive(book("<row><c s=\"0\"><v>5</v></c></row>"))
-        var made: (String, String)[>..] = []
+        var made: (String, String)[] = []
         for entry in parts.entries {
             let isStyles = entry.name == "xl/styles.xml"
             let quoted = code.replacing("\"", with: "&quot;")
@@ -209,7 +209,7 @@ class DataFrameXlsxTests {
 
     @test
     fn whatIsNoWorkbook() {
-        fn read(_ bytes: U8[>..]) -> String => text { _ = try DataFrame.parseXlsx(bytes: bytes) }
+        fn read(_ bytes: U8[]) -> String => text { _ = try DataFrame.parseXlsx(bytes: bytes) }
 
         expect(read([]) == "cannot read xlsx: it is not xlsx")
         expect(read([0xD0, 0xCF, 0x11, 0xE0, 0xA1]) == "cannot read xlsx: it is encrypted, or of a version of Excel before 2007: save it as xlsx without a password")
@@ -261,7 +261,7 @@ class DataFrameXlsxTests {
     @test
     fn narrowTypesAreRead() throws {
         let numbers = try DataFrame([Series("id", [1, 2, 3]), Series("n", [1, none, 100])])
-        let all: DataType[>..] = [.I8, .I16, .I32, .U8, .U16, .U32, .U64, .F32, .Decimal(precision: 10, scale: 2), .Categorical]
+        let all: DataType[] = [.I8, .I16, .I32, .U8, .U16, .U32, .U64, .F32, .Decimal(precision: 10, scale: 2), .Categorical]
         var columns = all.map { col("n").cast(to: $0).renamed("\($0)") }
         columns.append(col("id"))
         let frame = try numbers.select(columns)

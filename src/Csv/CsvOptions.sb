@@ -31,7 +31,7 @@ public struct CsvOptions {
     public var types: Dictionary<String, DataType> = [:]
 
     /// What stands for a null, quoted or not, besides an empty field.
-    public var nullTexts: String[>..] = []
+    public var nullTexts: String[] = []
 
     /// Whether a value that does not make its column's type is a null, rather
     /// than an error.

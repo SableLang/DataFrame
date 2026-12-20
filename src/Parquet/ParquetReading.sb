@@ -10,7 +10,7 @@ struct ParquetReading {
     let source: String
 
     /// The columns read.
-    let nodes: ParquetNode[>..]
+    let nodes: ParquetNode[]
     let schema: Schema
 
     /// Finds the pages of the columns in a row group.
@@ -48,7 +48,7 @@ struct ParquetReading {
                 throw failure
             }
 
-            var made: Series[>..] = []
+            var made: Series[] = []
             var first = 0
             for node in nodes {
                 var isNested = true
@@ -56,7 +56,7 @@ struct ParquetReading {
                     isNested = false
                 }
 
-                var parts: ParquetColumnRows[>..] = []
+                var parts: ParquetColumnRows[] = []
                 for at in first..<(first + node.columns.count) {
                     let pages = group.columns[at]
                     parts.append(try within(pages.column.path) { () throws(ParquetFailure) in try pages.read(bytes, rows, keepsLevels: isNested) })

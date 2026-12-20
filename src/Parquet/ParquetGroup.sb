@@ -4,7 +4,7 @@ module DataFrame
 struct ParquetGroup {
     let index: Int
     let rowCount: Int
-    var columns: ParquetColumnPages[>..] = []
+    var columns: ParquetColumnPages[] = []
 
     /// Why its columns cannot be read, if so.
     var failure: ParquetFailure? = none
@@ -12,8 +12,8 @@ struct ParquetGroup {
     /// Divides the rows into ranges of about so many. A page that two ranges have
     /// rows of is decompressed for each, so they end where the pages of the largest
     /// column do, if there is an end near enough; none is larger than 'most'.
-    fn ranges(_ size: Int, most: Int) -> Range<Int>[>..] {
-        var ends: Int[>..] = []
+    fn ranges(_ size: Int, most: Int) -> Range<Int>[] {
+        var ends: Int[] = []
         var best = 0
         var widest = 1
         for column in columns {
@@ -29,7 +29,7 @@ struct ParquetGroup {
         // A page has to be gone through up to where a range begins, so there are only so
         // many to a page.
         let usual = smaller(larger(size, widest / rangesPerPage), most)
-        var ranges: Range<Int>[>..] = []
+        var ranges: Range<Int>[] = []
         var (start, next) = (0, 0)
         while start < rowCount {
             var end = smaller(start + usual, rowCount)

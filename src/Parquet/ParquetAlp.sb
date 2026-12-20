@@ -4,7 +4,7 @@ module DataFrame
 // makes of them, in vectors of some thousand, and those that none does as they are.
 
 /// The bytes of so many floats of 4 or 8 bytes each, after the ones skipped.
-fn alp(_ bytes: U8[:], width: Int, skipping skipped: Int, count: Int) throws(ParquetFailure) -> U8[>..] {
+fn alp(_ bytes: U8[:], width: Int, skipping skipped: Int, count: Int) throws(ParquetFailure) -> U8[] {
     if bytes.count < 7 || bytes[0] != 0 || bytes[1] != 0 || bytes[2] < 3 || bytes[2] > 15 {
         throw ParquetFailure { reason: "a page has ALP of no known kind" }
     }
@@ -32,7 +32,7 @@ fn alp(_ bytes: U8[:], width: Int, skipping skipped: Int, count: Int) throws(Par
 
 private let alpEnded: ParquetFailure = ParquetFailure { reason: "a page ends within its ALP vectors" }
 
-private fn vector(_ bytes: U8[:], at start: Int, _ count: Int, _ width: Int) throws(ParquetFailure) -> U8[>..] {
+private fn vector(_ bytes: U8[:], at start: Int, _ count: Int, _ width: Int) throws(ParquetFailure) -> U8[] {
     let data = start + 4 + width + 1
     if data > bytes.count {
         throw alpEnded
@@ -50,7 +50,7 @@ private fn vector(_ bytes: U8[:], at start: Int, _ count: Int, _ width: Int) thr
         throw alpEnded
     }
 
-    var differences: U64[>..] = []
+    var differences: U64[] = []
     unpack(bytes[data..<(data + packed)], width: bits, from: 0, count: count, into: &differences)
     var made = ByteBuffer(endian: .Little)
     if width == 4 {
@@ -83,14 +83,14 @@ private fn vector(_ bytes: U8[:], at start: Int, _ count: Int, _ width: Int) thr
 }
 
 /// Up to 10^18, each of which an F64 has exactly, and an F32 the nearest to.
-private let tens: I64[>..] = [
+private let tens: I64[] = [
     1, 10, 100, 1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000, 10_000_000_000, 100_000_000_000, 1_000_000_000_000,
     10_000_000_000_000, 100_000_000_000_000, 1_000_000_000_000_000, 10_000_000_000_000_000, 100_000_000_000_000_000, 1_000_000_000_000_000_000,
 ]
 
-private let tenths64: F64[>..] = [1, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12, 1e-13, 1e-14, 1e-15, 1e-16, 1e-17, 1e-18]
+private let tenths64: F64[] = [1, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12, 1e-13, 1e-14, 1e-15, 1e-16, 1e-17, 1e-18]
 
-private let tenths32: F32[>..] = [1, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10]
+private let tenths32: F32[] = [1, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10]
 
 // MARK: Writing
 
@@ -99,12 +99,12 @@ private let triedOfVector: Int = 32
 private let triedVectors: Int = 8
 
 /// The floats in ALP.
-fn alpWritten(_ stored: ParquetStored) -> U8[>..] {
+fn alpWritten(_ stored: ParquetStored) -> U8[] {
     let floats = AlpFloats(stored)
     let size = 1 << vectorBits
     let vectorCount = (stored.count + size - 1) / size
     var body = ByteBuffer(endian: .Little)
-    var starts: Int[>..] = []
+    var starts: Int[] = []
     let powers = floats.powers(vectorCount, size)
     for vector in 0..<vectorCount {
         starts.append(vectorCount * 4 + body.count)
@@ -189,9 +189,9 @@ private struct AlpFloats {
     }
 
     /// The powers that are best for some of the vectors, each once.
-    fn powers(_ vectorCount: Int, _ size: Int) -> (Int, Int)[>..] {
+    fn powers(_ vectorCount: Int, _ size: Int) -> (Int, Int)[] {
         let count = width == 4 ? shorts.count : longs.count
-        var found: (Int, Int)[>..] = []
+        var found: (Int, Int)[] = []
         let step = larger(vectorCount / triedVectors, 1)
         var vector = 0
         while vector < vectorCount {
@@ -217,7 +217,7 @@ private struct AlpFloats {
     }
 
     fn write(_ range: Range<Int>, _ power: (Int, Int), to body: inout ByteBuffer) {
-        var values: I64?[>..] = []
+        var values: I64?[] = []
         values.reserveCapacity(range.count)
         var (least, most) = (I64.max, I64.min)
         for at in range {
@@ -245,7 +245,7 @@ private struct AlpFloats {
         }
 
         body.write(bytes: [U8(bits)])
-        var packed: U8[>..] = []
+        var packed: U8[] = []
         appendPacked(values.map { ($0 ?? least) - least }, width: bits, to: &packed)
         body.write(bytes: packed)
         for at in exceptions {

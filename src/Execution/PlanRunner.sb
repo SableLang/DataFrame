@@ -60,7 +60,7 @@ struct PlanRunner {
             default => { }
         }
 
-        var frames: DataFrame[>..] = []
+        var frames: DataFrame[] = []
         var held = 0
         for input in node.inputs {
             let (frame, own) = try self.run(input)
@@ -171,7 +171,7 @@ struct PlanRunner {
             }
             case .Concatenate(_, _) => {
                 let names = try node.schema()!.names
-                var parts: Pipeline[>..] = []
+                var parts: Pipeline[] = []
                 for input in node.inputs {
                     parts.append(try self.rows(of: input).then(.Arrange(names)))
                 }
@@ -186,7 +186,7 @@ struct PlanRunner {
     private mutating fn collected(_ node: PlanNode) throws(FrameError) -> (DataFrame, held: Int) {
         var pipeline = try self.pipeline(node)
         let budget = budget
-        var frames: DataFrame[>..] = []
+        var frames: DataFrame[] = []
         var held = 0
         try pipeline.run(options, budget, bytes: { $0.byteCount }, { $0 }) { made throws(FrameError) in
             for frame in made {
@@ -242,10 +242,10 @@ struct PlanRunner {
     }
 
     /// One row of those that are equal, of which no morsel needs to give more.
-    private mutating fn unique(_ keys: Expr[>..]?, _ kept: KeptDuplicate, _ input: PlanNode) throws(FrameError) -> (DataFrame, held: Int) {
+    private mutating fn unique(_ keys: Expr[]?, _ kept: KeptDuplicate, _ input: PlanNode) throws(FrameError) -> (DataFrame, held: Int) {
         var pipeline = try self.rows(of: input)
         let (budget, degree) = (budget, options.degree)
-        var frames: DataFrame[>..] = []
+        var frames: DataFrame[] = []
         var (known, waiting, held) = (0, 0, 0)
         try pipeline.run(options, budget, bytes: { $0.byteCount }, { frame throws(FrameError) in
             try frame.unique(by: keys.map { $0 as Expr[:] }, keeping: kept)

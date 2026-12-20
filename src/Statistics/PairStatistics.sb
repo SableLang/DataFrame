@@ -77,7 +77,7 @@ struct PairValues {
 }
 
 /// Each group's covariance or correlation, null where there are too few pairs.
-fn pairResults(_ aggregation: Aggregation, _ statistics: PairStatistics[>..]) -> ColumnChunk {
+fn pairResults(_ aggregation: Aggregation, _ statistics: PairStatistics[]) -> ColumnChunk {
     let least = aggregation == .Covariance(.Population) ? 1 : 2
     let made = statistics.map { one in
         if one.count < least {
@@ -94,13 +94,13 @@ fn pairResults(_ aggregation: Aggregation, _ statistics: PairStatistics[>..]) ->
 }
 
 fn paired(_ aggregation: Aggregation, _ chunk: ColumnChunk, _ groups: Grouping) -> ColumnChunk {
-    var statistics = PairStatistics[>..](repeating: PairStatistics(), count: groups.count)
+    var statistics = PairStatistics[](repeating: PairStatistics(), count: groups.count)
     addPairs(&statistics, chunk, groups)
     return pairResults(aggregation, statistics)
 }
 
 /// Each group's pairs to what there is of them.
-fn addPairs(_ statistics: inout PairStatistics[>..], _ chunk: ColumnChunk, _ groups: Grouping) {
+fn addPairs(_ statistics: inout PairStatistics[], _ chunk: ColumnChunk, _ groups: Grouping) {
     let values = PairValues(chunk)
     forEachValid(chunk) { statistics[groups.group(of: $0)].add(values.first[$0], values.second[$0]) }
 }

@@ -5,7 +5,7 @@ import DataFrame
 fn joinCases(_ cases: Cases) {
     let left = try! cases.main.select([col("id"), col("small"), col("key"), col("x"), col("y"), col("day")])
     let right = cases.other
-    let kinds: (String, JoinKind)[>..] = [("inner", .Inner), ("left", .Left), ("right", .Right), ("full", .Full), ("semi", .Semi), ("anti", .Anti)]
+    let kinds: (String, JoinKind)[] = [("inner", .Inner), ("left", .Left), ("right", .Right), ("full", .Full), ("semi", .Semi), ("anti", .Anti)]
     for (name, kind) in kinds {
         cases.both("join.\(name)", on: left) { frame throws(FrameError) in
             try frame.joined(with: right, on: [col("small")], kind: kind)
@@ -27,7 +27,7 @@ fn joinCases(_ cases: Cases) {
     cases.both("join.cross", on: left.head(40)) { frame throws(FrameError) in try frame.crossJoined(with: right) } lazily: { $0.crossJoined(with: right.lazy()) }
 
     let quotes = cases.quotes
-    let directions: (String, AsOfDirection)[>..] = [("backward", .Backward), ("forward", .Forward), ("nearest", .Nearest)]
+    let directions: (String, AsOfDirection)[] = [("backward", .Backward), ("forward", .Forward), ("nearest", .Nearest)]
     for (name, direction) in directions {
         cases.both("asof.\(name)", on: left) { frame throws(FrameError) in
             try frame.joinedAsOf(with: quotes, on: col("y"), rightOn: col("at"), direction: direction)

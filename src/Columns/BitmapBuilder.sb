@@ -11,7 +11,7 @@ module DataFrame
 /// ```
 public struct BitmapBuilder {
     // The bits past 'count' in the last byte are always zero.
-    var bytes: U8[>..] = []
+    var bytes: U8[] = []
 
     /// How many bits have been added.
     public private(set) var count: Int = 0

@@ -3,11 +3,11 @@ module DataFrame
 /// The rows of each partition side by side, in their order.
 struct RowPartitions {
     /// The rows; none where they are all in their order, in one partition.
-    let rows: Int[>..]?
+    let rows: Int[]?
 
     /// The place among them where each partition starts, and where the last
     /// ends.
-    let starts: Int[>..]
+    let starts: Int[]
 
     init(_ groups: Grouping, _ rowCount: Int) {
         if groups.step == 0 {
@@ -16,7 +16,7 @@ struct RowPartitions {
             return
         }
 
-        var starts = Int[>..](repeating: 0, count: groups.count + 1)
+        var starts = Int[](repeating: 0, count: groups.count + 1)
         for id in groups.ids {
             starts[id + 1] += 1
         }
@@ -26,7 +26,7 @@ struct RowPartitions {
         }
 
         var next = starts
-        var rows = Int[>..](repeating: 0, count: rowCount)
+        var rows = Int[](repeating: 0, count: rowCount)
         for (row, id) in groups.ids.enumerated() {
             rows[next[id]] = row
             next[id] += 1
@@ -42,8 +42,8 @@ struct RowPartitions {
     fn row(at place: Int) -> Int => rows == none ? place : rows![place]
 
     /// Which partition each row is in.
-    fn owners() -> Int[>..] {
-        var owners = Int[>..](repeating: 0, count: rowCount)
+    fn owners() -> Int[] {
+        var owners = Int[](repeating: 0, count: rowCount)
         for partition in 0..<starts.count - 1 {
             for place in starts[partition]..<starts[partition + 1] {
                 owners[self.row(at: place)] = partition
@@ -54,7 +54,7 @@ struct RowPartitions {
     }
 
     /// What was made for each place, for each row.
-    fn byRow<T>(_ values: T[>..]) -> T[>..] {
+    fn byRow<T>(_ values: T[]) -> T[] {
         guard let rows else {
             return values
         }

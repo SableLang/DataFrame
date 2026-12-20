@@ -47,7 +47,7 @@ extension DataFrame {
     ///     assert(error.description() == "cannot read xlsx: it is not xlsx")
     /// }
     /// ```
-    public static fn parseXlsx(bytes: U8[>..], _ options: XlsxOptions = XlsxOptions()) throws(FrameError) -> DataFrame {
+    public static fn parseXlsx(bytes: U8[], _ options: XlsxOptions = XlsxOptions()) throws(FrameError) -> DataFrame {
         return try sheetTable(.Memory(bytes, format: "xlsx"), options)
     }
 
@@ -61,7 +61,7 @@ extension DataFrame {
     /// assert(try! DataFrame.xlsxSheetNames(path) == ["Sheet1"])
     /// try! File.remove(path)
     /// ```
-    public static fn xlsxSheetNames(_ path: some PathLike) throws(FrameError) -> String[>..] {
+    public static fn xlsxSheetNames(_ path: some PathLike) throws(FrameError) -> String[] {
         let input = ByteSource.File(path.filePath)
         return try reading(input) { () throws(XlsxFailure) in
             try XlsxBook(input).sheets.map { $0.name }
@@ -102,7 +102,7 @@ extension DataFrame {
     /// let frame = try! DataFrame([Series("name", ["ann", "=1+1"])])
     /// assert(try! DataFrame.parseXlsx(bytes: try! frame.toXlsx()).columns[0].toArray(of: String.self) == ["ann", "=1+1"])
     /// ```
-    public fn toXlsx(_ options: XlsxWriteOptions = XlsxWriteOptions()) throws(FrameError) -> U8[>..] {
+    public fn toXlsx(_ options: XlsxWriteOptions = XlsxWriteOptions()) throws(FrameError) -> U8[] {
         var writing = try XlsxWriting(self, options)
         return try writing.bytes()
     }
@@ -114,7 +114,7 @@ private fn sheetTable(_ input: ByteSource, _ options: XlsxOptions) throws(FrameE
         let (_, bytes) = try book.sheet(options.sheet)
         let (formats, strings) = (try book.formats(), try book.strings(degree: options.degree))
         let isFrom1904 = book.isFrom1904
-        fn read(_ parts: XlsxParts) throws(XlsxFailure) -> XlsxPiece?[>..] {
+        fn read(_ parts: XlsxParts) throws(XlsxFailure) -> XlsxPiece?[] {
             return try (0..<parts.count).toArray().parallel.withDegree(options.degree).withGrain(1).map { at throws(XlsxFailure) in
                 guard let piece = parts.piece(at) else {
                     return none
@@ -130,7 +130,7 @@ private fn sheetTable(_ input: ByteSource, _ options: XlsxOptions) throws(FrameE
             found = try read(parts.whole)
         }
 
-        var pieces: XlsxPiece[>..] = []
+        var pieces: XlsxPiece[] = []
         var last = 0
         for piece in found {
             var own = piece!

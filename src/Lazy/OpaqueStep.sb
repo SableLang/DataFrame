@@ -8,9 +8,9 @@ final class OpaqueStep {
     /// Whether frames without rows show what columns the result has. Those of a
     /// pivot depend on the values.
     let isSchemaKnown: Bool
-    let run: (DataFrame[>..]) throws(FrameError) -> DataFrame
+    let run: (DataFrame[]) throws(FrameError) -> DataFrame
 
-    init(_ text: String, isSchemaKnown: Bool = true, _ run: @escaping (DataFrame[>..]) throws(FrameError) -> DataFrame) {
+    init(_ text: String, isSchemaKnown: Bool = true, _ run: @escaping (DataFrame[]) throws(FrameError) -> DataFrame) {
         self.text = text
         self.isSchemaKnown = isSchemaKnown
         self.run = run

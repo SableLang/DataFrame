@@ -13,7 +13,7 @@ extension XmlReader {
 /// Runs the body for where each element starts and ends, by its name without a prefix.
 /// What newer versions add is in namespaces of its own, some of it under the same names,
 /// and is passed over.
-fn eachElement(_ bytes: U8[>..], _ part: String, _ body: (XmlReader, String, Bool) throws(XlsxFailure) -> Void) throws(XlsxFailure) {
+fn eachElement(_ bytes: U8[], _ part: String, _ body: (XmlReader, String, Bool) throws(XlsxFailure) -> Void) throws(XlsxFailure) {
     let reader: XmlReader
     do {
         reader = try XmlReader(bytes: bytes)
@@ -70,8 +70,8 @@ fn unescaped(_ text: String) -> String {
     }
 
     let bytes = text.utf8.toArray()
-    var units: U16[>..] = []
-    var made: U8[>..] = []
+    var units: U16[] = []
+    var made: U8[] = []
     fn flush() {
         // Two of them may be one character.
         made.append(contentsOf: String.fromUtf16Lossy(units).utf8)

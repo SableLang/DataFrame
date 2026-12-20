@@ -6,14 +6,14 @@ struct ArrowNode {
     let name: String
     let type: DataType
     let layout: ArrowLayout
-    let children: ArrowNode[>..]
+    let children: ArrowNode[]
 
     /// Where what it has in a batch begins, and where that of the next one does.
     let start: ArrowPlace
     let end: ArrowPlace
 
     /// The columns of a schema.
-    static fn all(_ schema: FlatTable) throws(ArrowFailure) -> ArrowNode[>..] {
+    static fn all(_ schema: FlatTable) throws(ArrowFailure) -> ArrowNode[] {
         if let order = schema.short(0), order != 0 {
             throw ArrowFailure { reason: "its numbers have the greatest byte first, which is not read" }
         }
@@ -24,7 +24,7 @@ struct ArrowNode {
 
     /// The numbers of the dictionaries that its values are in, those within others not
     /// among them, and what each has.
-    var dictionaries: (Int, ArrowNode)[>..] {
+    var dictionaries: (Int, ArrowNode)[] {
         get {
             if case .Codes(_, _, let dictionary) = layout {
                 return [(dictionary, children[0])]
@@ -45,13 +45,13 @@ private struct ArrowNodeReading {
     init() { }
 
     /// Those of a vector of fields.
-    mutating fn nodes(_ table: FlatTable, _ slot: Int, depth: Int) throws(ArrowFailure) -> ArrowNode[>..] {
+    mutating fn nodes(_ table: FlatTable, _ slot: Int, depth: Int) throws(ArrowFailure) -> ArrowNode[] {
         let fields = table.tables(slot)
         if fields.count != table.count(slot) || depth > deepestNode {
             throw ArrowFailure { reason: depth > deepestNode ? "its schema is nested too deep" : "its schema is damaged" }
         }
 
-        var made: ArrowNode[>..] = []
+        var made: ArrowNode[] = []
         for field in fields {
             made.append(try self.node(field, depth))
         }
@@ -135,8 +135,8 @@ private struct ArrowNodeReading {
         return ArrowNode { name: name, type: made, layout: layout, children: [], start: start, end: place }
     }
 
-    private fn nested(_ name: String, _ code: Int, _ type: FlatTable, _ children: ArrowNode[>..], _ start: ArrowPlace) throws(ArrowFailure) -> ArrowNode {
-        fn made(_ type: DataType, _ layout: ArrowLayout, _ children: ArrowNode[>..]) -> ArrowNode {
+    private fn nested(_ name: String, _ code: Int, _ type: FlatTable, _ children: ArrowNode[], _ start: ArrowPlace) throws(ArrowFailure) -> ArrowNode {
+        fn made(_ type: DataType, _ layout: ArrowLayout, _ children: ArrowNode[]) -> ArrowNode {
             return ArrowNode { name: name, type: type, layout: layout, children: children, start: start, end: place }
         }
 
@@ -193,7 +193,7 @@ private struct ArrowNodeReading {
 
 /// What a type that is of no others is.
 private fn plain(_ code: Int, _ type: FlatTable) throws(ArrowFailure) -> (DataType, ArrowLayout) {
-    let units: TimeUnit[>..] = [.Second, .Millisecond, .Microsecond, .Nanosecond]
+    let units: TimeUnit[] = [.Second, .Millisecond, .Microsecond, .Nanosecond]
     // A unit that is left out is the second one, but for a moment.
     let unit = type.short(0) ?? (code == 10 ? 0 : 1)
     if [9, 10, 18].contains(code) && (unit < 0 || unit > 3) {

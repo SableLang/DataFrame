@@ -34,9 +34,9 @@ fn frame() -> DataFrame {
 
 fn result(_ expression: Expr) -> Column => try! frame().select([expression]).columns[0].column
 
-fn values<T: ColumnElement>(_ expression: Expr, _ type: T.Type) -> T?[>..] => result(expression).toArray(of: T.self)
+fn values<T: ColumnElement>(_ expression: Expr, _ type: T.Type) -> T?[] => result(expression).toArray(of: T.self)
 
-fn bools(_ expression: Expr) -> Bool?[>..] => values(expression, Bool.self)
+fn bools(_ expression: Expr) -> Bool?[] => values(expression, Bool.self)
 
 fn refused(_ expression: Expr) -> String {
     do {
@@ -356,7 +356,7 @@ fn columnsOfOtherChunksMeet() throws {
 
 @test
 fn slicesAreRightWithinAByte() throws {
-    let flags: Bool?[>..] = (0..<40).map { $0 % 5 == 0 ? none : $0 % 3 == 0 }
+    let flags: Bool?[] = (0..<40).map { $0 % 5 == 0 ? none : $0 % 3 == 0 }
     let frame = try DataFrame([Series("f", flags), Series("n", (0..<40).map { $0 })]).sliced(3..<31)
     let made = try frame.select([!col("f"), (col("f") & (col("n") > 10)).renamed("g"), (col("f") == true).renamed("h")])
     for at in 0..<28 {

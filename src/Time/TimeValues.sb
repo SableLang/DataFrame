@@ -42,7 +42,7 @@ struct TimeValues {
     }
 
     fn mapped<T: FixedWidthElement & FixedWidthInteger>(_ type: DataType, _ zero: T, _ limit: Int, _ made: (Int) -> Int) throws(RowFailure) -> ColumnChunk {
-        var values = T[>..](repeating: zero, count: chunk.count)
+        var values = T[](repeating: zero, count: chunk.count)
         try self.forEach(limit: limit) { at, count throws(RowFailure) in
             guard let value = T.exactly(made(count)) else {
                 throw RowFailure { row: row + at, reason: "the result does not fit \(type)" }

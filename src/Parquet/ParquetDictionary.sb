@@ -3,7 +3,7 @@ module DataFrame
 /// The values of a column that are not the same, and where each is among them.
 struct ParquetDictionary {
     let values: ParquetStored
-    let codes: I32[>..]
+    let codes: I32[]
 
     /// About how many bytes it takes, with the places.
     private var size: Int => values.size(0..<values.count) + codes.count * bitWidth(of: values.count - 1) / 8
@@ -30,8 +30,8 @@ private let mostWantedBytes: Int = 1 << 30
 
 /// Where values are looked for: places in a table, whose size is a power of two.
 private struct ParquetSlots {
-    var slots: I32[>..] = I32[>..](repeating: -1, count: 1 << 10)
-    var hashes: U64[>..] = []
+    var slots: I32[] = I32[](repeating: -1, count: 1 << 10)
+    var hashes: U64[] = []
 
     mutating fn add(_ hash: U64, at slot: Int) {
         slots[slot] = I32(hashes.count)
@@ -41,7 +41,7 @@ private struct ParquetSlots {
         }
 
         // Half full: twice the size.
-        slots = I32[>..](repeating: -1, count: slots.count * 2)
+        slots = I32[](repeating: -1, count: slots.count * 2)
         for (code, own) in hashes.enumerated() {
             var place = Int(own & U64(slots.count - 1))
             while slots[place] >= 0 {
@@ -61,8 +61,8 @@ private fn mixed(_ value: U64) -> U64 {
 
 private fn numbers<T: FixedWidthInteger & PlainData>(_ stored: ParquetStored, _ values: T[:], _ isWanted: Bool) -> ParquetDictionary? {
     var table = ParquetSlots()
-    var found: T[>..] = []
-    var codes: I32[>..] = []
+    var found: T[] = []
+    var codes: I32[] = []
     codes.reserveCapacity(values.count)
     for value in values {
         let hash = mixed(.truncating(value))
@@ -89,9 +89,9 @@ private fn numbers<T: FixedWidthInteger & PlainData>(_ stored: ParquetStored, _ 
 
 private fn bytes(_ stored: ParquetStored, _ isWanted: Bool) -> ParquetDictionary? {
     var table = ParquetSlots()
-    var firsts: Int[>..] = []
+    var firsts: Int[] = []
     var size = 0
-    var codes: I32[>..] = []
+    var codes: I32[] = []
     codes.reserveCapacity(stored.count)
     let data = stored.data
     for at in 0..<stored.count {
@@ -122,7 +122,7 @@ private fn bytes(_ stored: ParquetStored, _ isWanted: Bool) -> ParquetDictionary
     }
 
     var values = ByteBuffer(endian: .Little)
-    var ends: I64[>..] = [0]
+    var ends: I64[] = [0]
     for first in firsts {
         values.write(bytes: data[stored.bytes(at: first)])
         ends.append(I64(values.count))

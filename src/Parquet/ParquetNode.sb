@@ -11,7 +11,7 @@ struct ParquetNode {
     let definition: Int
 
     /// The columns of the file that it is made of.
-    var columns: ParquetColumn[>..] {
+    var columns: ParquetColumn[] {
         get {
             return match shape {
                 case .Values(let column)        => [column]
@@ -22,7 +22,7 @@ struct ParquetNode {
     }
 
     /// Those that the rows of a file are made of.
-    static fn all(_ elements: ParquetElement[>..], _ options: ParquetOptions) throws(ParquetFailure) -> ParquetNode[>..] {
+    static fn all(_ elements: ParquetElement[], _ options: ParquetOptions) throws(ParquetFailure) -> ParquetNode[] {
         guard let root = elements.first else {
             throw ParquetFailure { reason: "it has no schema" }
         }
@@ -89,20 +89,20 @@ private struct ParquetPlace {
 /// Makes a tree of the elements of a schema, where each group comes before what it
 /// has.
 private struct ParquetNodeReading {
-    private let elements: ParquetElement[>..]
+    private let elements: ParquetElement[]
     private let options: ParquetOptions
     private var columnCount: Int = 0
 
     /// The first is the root.
     var next: Int = 1
 
-    init(_ elements: ParquetElement[>..], _ options: ParquetOptions) {
+    init(_ elements: ParquetElement[], _ options: ParquetOptions) {
         self.elements = elements
         self.options = options
     }
 
-    mutating fn children(_ count: Int, _ place: ParquetPlace) throws(ParquetFailure) -> ParquetNode[>..] {
-        var nodes: ParquetNode[>..] = []
+    mutating fn children(_ count: Int, _ place: ParquetPlace) throws(ParquetFailure) -> ParquetNode[] {
+        var nodes: ParquetNode[] = []
         for _ in 0..<larger(count, 0) {
             nodes.append(try self.node(place))
         }

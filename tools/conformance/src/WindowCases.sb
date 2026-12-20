@@ -10,7 +10,7 @@ fn windowCases(_ cases: Cases) {
     cases.select("over.several", [i.sum().over([col("key"), col("flag")])])
     cases.select("over.ordered", [i.shifted().over(keys, orderedBy: [col("id").descending()]).renamed("before"), i.first().over(keys, orderedBy: [col("id").descending()]).renamed("first")])
 
-    let windows: (String, Expr)[>..] = [
+    let windows = [
         ("sum", y.sum()), ("mean", y.mean()), ("min", y.min()), ("max", y.max()),
         ("variance", y.variance()), ("standardDeviation", y.standardDeviation()), ("median", y.quantile(0.5)),
     ]
@@ -29,7 +29,7 @@ fn windowCases(_ cases: Cases) {
     cases.select("window.shifted", [i.shifted().renamed("one"), i.shifted(by: -3).renamed("back"), text.shifted(by: 2).renamed("text"), i.shifted().over(keys).renamed("keyed")])
     cases.select("window.difference", [i.difference().renamed("ints"), y.difference(by: 3).renamed("floats"), y.difference().over(keys).renamed("keyed"), col("at").difference().renamed("times")])
     cases.select("window.relativeChange", [y.relativeChange().renamed("one"), y.relativeChange(by: 2).renamed("two")])
-    let methods: (String, RankMethod)[>..] = [("average", .Average), ("minimum", .Minimum), ("maximum", .Maximum), ("dense", .Dense), ("ordinal", .Ordinal)]
+    let methods: (String, RankMethod)[] = [("average", .Average), ("minimum", .Minimum), ("maximum", .Maximum), ("dense", .Dense), ("ordinal", .Ordinal)]
     for (name, method) in methods {
         cases.select("ranked.\(name)", [
             i.ranked(method).renamed("ints"), i.ranked(method, isDescending: true).renamed("descending"),

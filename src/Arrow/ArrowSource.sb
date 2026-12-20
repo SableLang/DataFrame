@@ -4,7 +4,7 @@ module DataFrame
 /// not read.
 final class ArrowSource: ScanSource {
     private let input: ByteSource
-    private let bytes: U8[>..]
+    private let bytes: U8[]
     private let contents: ArrowContents
     let schema: Schema
 
@@ -34,7 +34,7 @@ final class ArrowSource: ScanSource {
 
     fn isSame(as other: any ScanSource) -> Bool => (other as? ArrowSource) === self
 
-    fn reader(_ names: String[>..], where condition: Expr?, _ options: QueryOptions) throws(FrameError) -> any MorselReader {
+    fn reader(_ names: String[], where condition: Expr?, _ options: QueryOptions) throws(FrameError) -> any MorselReader {
         var isMapped = false
         if case .File(_) = input {
             isMapped = true

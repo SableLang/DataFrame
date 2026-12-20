@@ -61,7 +61,7 @@ fn aggregatesAreThoseOfTheFrame() throws {
         col("x").cast(to: .F32).renamed("f"),
         (col("n") > 0).renamed("b"),
     ])
-    var all: Expr[>..] = [.rowCount]
+    var all: Expr[] = [.rowCount]
     for name in ["k", "n", "x", "d", "c", "f", "b"] {
         let one = col(name)
         for (kind, made) in [("min", one.min()), ("max", one.max()), ("count", one.count()), ("unique", one.uniqueCount()), ("first", one.first()), ("last", one.last()), ("list", one.list())] {
@@ -87,7 +87,7 @@ fn aggregatesAreThoseOfTheFrame() throws {
     // What has to see all rows together.
     let nested = ((col("x") - col("x").mean()).max()).renamed("far")
 
-    for keys in [[], [col("k")], [col("g")], [col("c"), col("g") % 5], [col("x")], [structOf([col("k"), col("b")]).renamed("s")]] as Expr[>..][>..] {
+    for keys in [[], [col("k")], [col("g")], [col("c"), col("g") % 5], [col("x")], [structOf([col("k"), col("b")]).renamed("s")]] as Expr[][] {
         expect(outcome(frame.lazy().grouped(by: keys).aggregated(all)) == written(try frame.grouped(by: keys).aggregated(all)))
         expect(outcome(frame.lazy().grouped(by: keys).aggregated([nested])) == written(try frame.grouped(by: keys).aggregated([nested])))
     }

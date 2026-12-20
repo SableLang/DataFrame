@@ -12,9 +12,9 @@ import Sable.Time
 
 let directory: String = "tests/data/arrow"
 
-private let digits: U8[>..] = "0123456789abcdef".utf8.toArray()
+private let digits: U8[] = "0123456789abcdef".utf8.toArray()
 
-fn hex(_ bytes: U8[:], _ made: inout U8[>..]) {
+fn hex(_ bytes: U8[:], _ made: inout U8[]) {
     for byte in bytes {
         made.append(digits[Int(byte >> 4)])
         made.append(digits[Int(byte & 15)])
@@ -22,7 +22,7 @@ fn hex(_ bytes: U8[:], _ made: inout U8[>..]) {
 }
 
 /// A value as tools/write-arrow-fixtures.py writes it.
-fn write(_ chunk: ColumnChunk, _ at: Int, _ made: inout U8[>..]) {
+fn write(_ chunk: ColumnChunk, _ at: Int, _ made: inout U8[]) {
     if chunk.isNull(at: at) {
         made.append(utf8: "-")
         return
@@ -71,7 +71,7 @@ fn write(_ chunk: ColumnChunk, _ at: Int, _ made: inout U8[>..]) {
 
 /// The rows, the columns, and the CRC-32 of all the values.
 fn summary(_ frame: DataFrame) -> String {
-    var text: U8[>..] = []
+    var text: U8[] = []
     for (index, series) in frame.columns.enumerated() {
         for chunk in series.column.chunks {
             for row in 0..<chunk.count {
@@ -82,7 +82,7 @@ fn summary(_ frame: DataFrame) -> String {
         }
     }
 
-    var sum: U8[>..] = []
+    var sum: U8[] = []
     hex(Crc32.hash(text).bigEndianBytes(), &sum)
     return "\(frame.rowCount) \(frame.columnCount) \(try! String.fromUtf8(sum))"
 }
@@ -97,7 +97,7 @@ fn error(_ body: () throws(FrameError) -> Void) -> String {
 }
 
 /// What is expected of each file.
-fn expected() throws -> (name: String, values: String)[>..] {
+fn expected() throws -> (name: String, values: String)[] {
     return try File.readLines("\(directory)/expected.txt").filter { !$0.isEmpty }.map { line in
         let words = line.split(" ", maxSplits: 1)
         return ("\(words[0])", "\(words[1])")
@@ -170,7 +170,7 @@ fn typesAreTheFiles() throws {
 /// own.
 fn every() throws -> DataFrame {
     let frames = try ["simple", "nested", "coded"].map { try DataFrame.readArrow("\(directory)/\($0)-batches.arrow") }
-    var columns: Series[>..] = []
+    var columns: Series[] = []
     for (at, frame) in frames.enumerated() {
         for series in frame.columns {
             columns.append(Series("\(at)\(series.name)", series.column))

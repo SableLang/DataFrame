@@ -10,11 +10,11 @@ struct ArrowField {
 
     /// Found only when asked for: a file may have the same ones in many places, so that
     /// they would be more than there is memory for.
-    var children: ArrowField[>..] => table.tables(5).map { ArrowField($0) }
+    var children: ArrowField[] => table.tables(5).map { ArrowField($0) }
 
     /// The fields in what Arrow's libraries keep in files of other formats: a schema's
     /// message in Base64. None where it is not one.
-    static fn all(base64 text: String) -> ArrowField[>..] {
+    static fn all(base64 text: String) -> ArrowField[] {
         guard let bytes = try? Base64.decode(text), bytes.count > 8 else {
             return []
         }
@@ -38,7 +38,7 @@ struct ArrowField {
         }
 
         // A unit that is left out is the first, or for a Duration the second.
-        let units: TimeUnit[>..] = [.Second, .Millisecond, .Microsecond, .Nanosecond]
+        let units: TimeUnit[] = [.Second, .Millisecond, .Microsecond, .Nanosecond]
         let unit = type?.short(0) ?? (code == 18 ? 1 : 0)
         let isUnit = unit >= 0 && unit < units.count
         kind = match code {
@@ -50,13 +50,13 @@ struct ArrowField {
 
     /// A schema of those fields. The dictionaries of Categoricals are numbered as they
     /// come, what is in a List or a Struct after it.
-    static fn schema(_ fields: Field[>..]) -> FlatValue {
+    static fn schema(_ fields: Field[]) -> FlatValue {
         var dictionaries = 0
         return .Table([(1, .Tables(fields.map { flat($0.name, $0.type, &dictionaries) }))])
     }
 
     /// The message of a schema of those fields, in Base64.
-    static fn base64(_ fields: Field[>..]) -> String {
+    static fn base64(_ fields: Field[]) -> String {
         let message = FlatWriter.write(.Table([(0, .Short(arrowVersion)), (1, .Byte(U8(schemaHeader))), (2, schema(fields))]))
         var made = ByteBuffer(endian: .Little)
         made.writeU32(.max)
@@ -74,7 +74,7 @@ private let schemaHeader: Int = 1
 /// A field of any type: texts, bytes and Lists as the large ones, whose offsets are of 64
 /// bits as here.
 private fn flat(_ name: String, _ type: DataType, _ dictionaries: inout Int) -> FlatValue {
-    fn int(_ bits: Int, _ isSigned: Bool) -> (Int, (Int, FlatValue)[>..]) => (2, [(0, .Int(I32(bits))), (1, .Flag(isSigned))])
+    fn int(_ bits: Int, _ isSigned: Bool) -> (Int, (Int, FlatValue)[]) => (2, [(0, .Int(I32(bits))), (1, .Flag(isSigned))])
     fn unit(_ unit: TimeUnit) -> FlatValue {
         return match unit {
             case .Second      => .Short(0)
@@ -84,7 +84,7 @@ private fn flat(_ name: String, _ type: DataType, _ dictionaries: inout Int) -> 
         }
     }
 
-    let (code, fields): (Int, (Int, FlatValue)[>..]) = match type {
+    let (code, fields): (Int, (Int, FlatValue)[]) = match type {
         case .I8                             => int(8, true)
         case .I16                            => int(16, true)
         case .I32                            => int(32, true)
@@ -106,13 +106,13 @@ private fn flat(_ name: String, _ type: DataType, _ dictionaries: inout Int) -> 
         case .Struct(_)                      => (13, [])
     }
 
-    var made: (Int, FlatValue)[>..] = [(0, .Text(name)), (1, .Flag(true)), (2, .Byte(U8(code))), (3, .Table(fields))]
+    var made: (Int, FlatValue)[] = [(0, .Text(name)), (1, .Flag(true)), (2, .Byte(U8(code))), (3, .Table(fields))]
     if type == .Categorical {
         made.append((4, .Table([(0, .Long(I64(dictionaries))), (1, .Table([(0, .Int(32)), (1, .Flag(true))]))])))
         dictionaries += 1
     }
 
-    let children: FlatValue[>..] = match type {
+    let children = match type {
         case .List(let element)  => [flat("element", element, &dictionaries)]
         case .Struct(let fields) => fields.map { flat($0.name, $0.type, &dictionaries) }
         default                  => []
