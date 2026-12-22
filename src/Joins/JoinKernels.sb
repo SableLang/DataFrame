@@ -1,5 +1,7 @@
 module DataFrame
 
+import Sable.Concurrency
+
 // Rows of two sides put together. A row is -1 where its side has none.
 
 /// The columns of two frames side by side: the rows given of each, without the
@@ -13,12 +15,14 @@ fn besides(
     dropping leftDropped: Int[:],
     _ rightDropped: Int[:],
     merged: Dictionary<Int, Column> = [:],
-    suffix: String
+    suffix: String,
+    degree: Int = 1
 ) throws(FrameError) -> DataFrame {
-    var columns: Series[] = []
+    // Which rows each is to have, none for all; then the values, which take the longer.
+    var columns: (Series, Int[:]?)[] = []
     for (at, series) in left.columns.enumerated() {
         if !leftDropped.contains(at) {
-            columns.append(Series(series.name, merged[at] ?? gathered(series.column, leftRows)))
+            columns.append(merged[at] == none ? (series, leftRows) : (Series(series.name, merged[at]!), none))
         }
     }
 
@@ -26,11 +30,15 @@ fn besides(
         if !rightDropped.contains(at) {
             let taken = left.schema.index(of: series.name)
             let isTaken = taken != none && !leftDropped.contains(taken!)
-            columns.append(Series(isTaken ? series.name + suffix : series.name, gathered(series.column, rightRows)))
+            columns.append((isTaken ? series.renamed(series.name + suffix) : series, rightRows))
         }
     }
 
-    return try DataFrame(columns)
+    let chosen = columns
+    return try DataFrame((0..<chosen.count).toArray().parallel.withDegree(degree).withGrain(1).map { at in
+        let (series, rows) = chosen[at]
+        return rows == none ? series : Series(series.name, gathered(series.column, rows!))
+    })
 }
 
 /// The values at the rows, a null for each -1; the column itself where they

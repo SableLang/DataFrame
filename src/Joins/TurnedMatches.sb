@@ -1,0 +1,13 @@
+module DataFrame
+
+/// What some rows of a join's right side match, where the left is the side that is
+/// ready.
+struct TurnedMatches {
+    /// The right's columns, a row for each pair.
+    let frame: DataFrame
+
+    /// The left's row of each pair, or else the ids that were found.
+    let rows: Int[]
+
+    var byteCount: Int => frame.byteCount + rows.count * 8
+}

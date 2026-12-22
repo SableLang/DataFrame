@@ -32,6 +32,36 @@ extension BoundExpr {
         }
     }
 
+    /// A number that is the same for two of which `isSame` is true, and seldom for
+    /// others.
+    var sameness: Int {
+        get {
+            var hasher = Hasher()
+            self.addSameness(to: &hasher)
+            return hasher.finalize()
+        }
+    }
+
+    private fn addSameness(to hasher: inout Hasher) {
+        match node {
+            case .Column(let at) => {
+                hasher.combine(0)
+                hasher.combine(at)
+            }
+            case .Value(let value) => {
+                hasher.combine(1)
+                hasher.combine(valueText(value, at: 0))
+            }
+            default => {
+                hasher.combine(2)
+                hasher.combine(parts.count)
+                for part in parts {
+                    part.addSameness(to: &hasher)
+                }
+            }
+        }
+    }
+
     /// What it works out, as it would be written: what it was bound from does not
     /// say what the binder added.
     var text: String {
@@ -117,7 +147,8 @@ private fn isSameValue(_ a: Column, _ b: Column) -> Bool {
 /// The expressions that are in those given more than once, the widest, and cost
 /// something to work out.
 fn repeated(in expressions: BoundExpr[:]) -> BoundExpr[] {
-    var seen: BoundExpr[] = []
+    // By their sameness, so that each is compared with few.
+    var seen: Dictionary<Int, BoundExpr[]> = [:]
     var found: BoundExpr[] = []
     fn visit(_ expression: BoundExpr) {
         match expression.node {
@@ -125,7 +156,8 @@ fn repeated(in expressions: BoundExpr[:]) -> BoundExpr[] {
             default                                 => { }
         }
 
-        if seen.contains(where: { $0.isSame(as: expression) }) {
+        let sameness = expression.sameness
+        if seen[sameness]?.contains(where: { $0.isSame(as: expression) }) == true {
             if !found.contains(where: { $0.isSame(as: expression) }) {
                 found.append(expression)
             }
@@ -133,7 +165,7 @@ fn repeated(in expressions: BoundExpr[:]) -> BoundExpr[] {
             return
         }
 
-        seen.append(expression)
+        seen[sameness, default: []].append(expression)
         // What is within `over` is worked out for other rows.
         if case .Over(_, _, _, _) = expression.node {
             return

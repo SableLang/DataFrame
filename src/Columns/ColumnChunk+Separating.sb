@@ -11,25 +11,25 @@ extension ColumnChunk {
             if type == .Categorical {
                 // Its codes say which values are the same: where there are many, few
                 // are read, and to share them says that those of two chunks are.
-                return children[0].count > count / 16 ? self : self.with(data, offsets, [children[0].separated])
+                return parts[0].count > count / 16 ? self : self.with(data, offsets, [parts[0].separated])
             }
 
             match type.physical {
                 case .Binary => {
                     let (start, end) = (offsets[0], offsets[count])
-                    return self.with(data[Int(start)..<Int(end)].toArray(), offsets.map { $0 - start }, children)
+                    return self.with(data[Int(start)..<Int(end)].toArray(), offsets.map { $0 - start }, parts)
                 }
                 case .List => {
                     let (start, end) = (offsets[0], offsets[count])
-                    return self.with(data, offsets.map { $0 - start }, [children[0].sliced(Int(start)..<Int(end)).separated])
+                    return self.with(data, offsets.map { $0 - start }, [parts[0].sliced(Int(start)..<Int(end)).separated])
                 }
-                case .Struct => return self.with(data, offsets, children.map { $0.separated })
+                case .Struct => return self.with(data, offsets, parts.map { $0.separated })
                 default      => return self
             }
         }
     }
 
     private fn with(_ data: U8[:], _ offsets: I64[:], _ children: ColumnChunk[:]) -> ColumnChunk {
-        return ColumnChunk(type: type, count: count, validity: validity, data: data, bits: bits, offsets: offsets, children: children)
+        return ColumnChunk(type: type, count: count, validity: validity, data: data, bits: bits, offsets: offsets, children: children, unchecked: unchecked)
     }
 }

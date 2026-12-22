@@ -252,3 +252,20 @@ fn eachIsWrittenAsItsSource() {
         expect("\(expression)" == text)
     }
 }
+
+@test
+fn ranksOfManyRowsAreThoseOfEachPartition() throws {
+    // Enough for several threads; every partition has the values of every other.
+    let count = 120_000
+    let keys = (0..<count).map { $0 % 7 }
+    let values = (0..<count).map { ($0 / 7 * 7919) % 5003 }
+    let frame = try DataFrame([Series("k", keys), Series("a", values)])
+    for method in [RankMethod.Ordinal, .Dense, .Minimum] {
+        let rank = col("a").ranked(method, isDescending: true)
+        let all = try frame.select([rank.over([col("k")])]).columns[0].toArray(of: Int.self)
+        for key in 0..<7 {
+            let own = try frame.filter(col("k") == lit(key)).select([rank]).columns[0].toArray(of: Int.self)
+            expect((0..<count).filter { keys[$0] == key }.map { all[$0] } == own, "\(method), partition \(key)")
+        }
+    }
+}

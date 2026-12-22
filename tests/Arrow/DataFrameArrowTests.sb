@@ -107,7 +107,7 @@ fn expected() throws -> (name: String, values: String)[] {
 @test
 fn whatPyarrowWritesIsRead() throws {
     let files = try expected()
-    require(files.count == 24)
+    require(files.count == 27)
     for (name, values) in files {
         let path = "\(directory)/\(name)"
         if values.hasPrefix("! ") {
@@ -275,4 +275,71 @@ fn aDamagedFileIsReadOrAnError(name: String) throws {
     }
 
     expect(refused > 0)
+}
+
+/// The bytes with one I64 in them, which must be there once, changed to another.
+fn changed(_ bytes: U8[], _ from: I64, _ to: I64) -> U8[] {
+    fn little(_ value: I64) -> U8[] => (0..<8).map { U8.truncating(value >> ($0 * 8)) }
+
+    let (old, new) = (little(from), little(to))
+    let places = (0...(bytes.count - 8)).filter { at in
+        (0..<8).allSatisfy { bytes[at + $0] == old[$0] }
+    }
+
+    require(places.count == 1)
+    var made = bytes
+    for at in 0..<8 {
+        made[places[0] + at] = new[at]
+    }
+
+    return made
+}
+
+@test
+fn rowsWithoutColumnsAreNotCountedOut() throws {
+    let bytes = try File.readBytes("\(directory)/no-columns.arrows")
+    expect(try DataFrame.parseArrow(bytes: changed(bytes, 1031, 1 << 46)).rowCount == 1 << 46)
+}
+
+/// list-views.arrows has [[3], [2], null, []] as views of [1, 2, 3], the last two of which
+/// begin at 4611686018427387905 and 4611686018427387906.
+@test(arguments: [I64.min, .max, -1])
+fn theStartOfAListWithoutValuesMayBeAnything(start: I64) throws {
+    let bytes = try File.readBytes("\(directory)/list-views.arrows")
+    let made = try DataFrame.parseArrow(bytes: changed(changed(bytes, 4611686018427387905, start), 4611686018427387906, start))
+    let lists = made.columns[0].toArray(of: Column.self).map { $0?.toArray(of: Int.self) }
+    expect(lists == [[3], [2], none, []])
+}
+
+/// A dictionary from another program may have a text twice, which nothing that compares
+/// values, or hands them on, may show.
+@test
+fn aTextThatIsTwiceInADictionaryIsOneValue() throws {
+    let frame = try DataFrame.readArrow("tests/data/arrow/repeats.arrows")
+    for (name, texts) in [("c", ["b", "a", "b", none, "a", "a"]), ("d", ["b", none, "b", none, "a", none])] {
+        let one = col(name)
+        expect(try frame.column(name).toArray(of: String.self) == texts)
+
+        // As of the same texts, which are in no dictionary.
+        let plain = try frame.withColumns([one.cast(to: .String)])
+        fn isSame(_ make: (DataFrame) throws(FrameError) -> DataFrame) throws(FrameError) -> Bool {
+            return try make(frame).toJsonLines() == make(plain).toJsonLines()
+        }
+
+        expect(try isSame { frame throws(FrameError) in try frame.grouped(by: [one]).aggregated([col("n").sum()]) })
+        expect(try isSame { frame throws(FrameError) in try frame.unique(by: [one]) })
+        expect(try isSame { frame throws(FrameError) in try frame.select([one.uniqueCount(), one.max().renamed("max")]) })
+        expect(try isSame { frame throws(FrameError) in try frame.sorted(by: [one.ascending(), col("n").descending()]) })
+        expect(try isSame { frame throws(FrameError) in try frame.joined(with: frame, on: [one]) })
+        expect(try isSame { frame throws(FrameError) in try frame.withColumns([col("n").sum().over([one]).renamed("all")]) })
+
+        // What is seen of a chunk goes together, and so does what is written.
+        let chunk = try frame.column(name).column.chunks[0]
+        expect(chunk.categories!.count == 2 && chunk.children[0].count == 2)
+        let codes = chunk.values(as: I32.self)
+        expect((0..<6).allSatisfy { chunk.isNull(at: $0) || chunk.categories!.value(at: Int(codes[$0]), as: String.self) == texts[$0] })
+        expect(chunk.sliced(1..<4).values(as: I32.self) == codes[1..<4])
+        let again = try DataFrame.parseArrow(bytes: try frame.toArrow())
+        expect(try again.column(name).toArray(of: String.self) == texts)
+    }
 }

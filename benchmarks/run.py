@@ -37,9 +37,10 @@ SUITES = {
     "groupby-1e8": ("db-benchmark, group-by, 10⁸ rows", range(1, 11)),
     "join-1e8": ("db-benchmark, join, 10⁸ rows", range(1, 6)),
     "tpch": ("TPC-H, scale factor 1", range(1, 23)),
+    "wide": ("4000 columns of 100 rows", range(1, 3)),
 }
 # What Microsoft.Data.Analysis has the operations for, without an engine of queries.
-DOTNET = {"groupby-1e7": {1, 3, 4, 5, 7}, "groupby-1e8": {1, 3, 4, 5, 7}, "join-1e7": set(range(1, 6)), "join-1e8": set(range(1, 6)), "tpch": set()}
+DOTNET = {"groupby-1e7": {1, 3, 4, 5, 7}, "groupby-1e8": {1, 3, 4, 5, 7}, "join-1e7": set(range(1, 6)), "join-1e8": set(range(1, 6)), "tpch": set(), "wide": set()}
 
 
 def build(libraries):

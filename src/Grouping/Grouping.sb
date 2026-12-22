@@ -1,5 +1,7 @@
 module DataFrame
 
+import Sable.Concurrency
+
 /// Which group each row is in. Groups are numbered in the order of their first
 /// rows.
 struct Grouping {
@@ -44,8 +46,13 @@ struct Grouping {
                 }
             }
 
-            for row in 0..<keys.count {
-                keys[row] = keys[row] * size + next[row]
+            let upper = keys
+            keys = filled(upper.count, degree: degree) { rows, place in
+                for row in rows {
+                    unsafe {
+                        place.store(upper[row] * size + next[row], at: row)
+                    }
+                }
             }
 
             limit *= size
@@ -57,7 +64,7 @@ struct Grouping {
 
 /// A number for each row below the limit, the same for equal values.
 private fn numbered(_ chunk: ColumnChunk, _ degree: Int) -> (Int[], limit: Int) {
-    if let direct = digits(chunk) {
+    if let direct = digits(chunk, degree) {
         return direct
     }
 
@@ -66,16 +73,32 @@ private fn numbered(_ chunk: ColumnChunk, _ degree: Int) -> (Int[], limit: Int) 
 }
 
 /// The same, worked out from each value alone; none where it cannot be.
-private fn digits(_ chunk: ColumnChunk) -> (Int[], limit: Int)? {
-    fn made(_ limit: Int, _ key: (Int) -> Int) -> (Int[], limit: Int) {
-        var keys = Int[](repeating: limit, count: chunk.count)
-        forEachValid(chunk) { keys[$0] = key($0) }
+private fn digits(_ chunk: ColumnChunk, _ degree: Int) -> (Int[], limit: Int)? {
+    fn made(_ limit: Int, _ key: @Sendable (Int) -> Int) -> (Int[], limit: Int) {
+        let keys = filled(chunk.count, degree: degree) { rows, place in
+            guard let validity = chunk.validity else {
+                for row in rows {
+                    unsafe {
+                        place.store(key(row), at: row)
+                    }
+                }
+
+                return
+            }
+
+            for row in rows {
+                unsafe {
+                    place.store(validity[row] ? key(row) : limit, at: row)
+                }
+            }
+        }
+
         return (keys, limit: chunk.validity == none ? limit : limit + 1)
     }
 
-    fn integers<T: FixedWidthElement & FixedWidthInteger>(_ type: T.Type) -> (Int[], limit: Int)? {
+    fn integers<T: FixedWidthElement & FixedWidthInteger & Sendable>(_ type: T.Type) -> (Int[], limit: Int)? {
         let values = chunk.values(as: T.self)
-        guard let (least, count) = span(values, chunk) else {
+        guard let (least, count) = span(values, chunk, degree: degree) else {
             return none
         }
 
@@ -107,6 +130,12 @@ fn distinct(_ keys: Int[:], below limit: Int, degree: Int = 1) -> Grouping {
         return distinct(keys, degree: degree)
     }
 
+    let ranges = ranges(of: keys.count, degree: degree)
+    if ranges.count > 1 {
+        // Each thread needs an array of its own for the numbers.
+        return limit <= rowsPerPlace * keys.count / ranges.count ? distinct(keys, below: limit, ranges, degree) : distinct(keys, degree: degree)
+    }
+
     var known = I32[](repeating: -1, count: limit)
     var ids: Int[] = []
     var firsts: Int[] = []
@@ -121,6 +150,45 @@ fn distinct(_ keys: Int[:], below limit: Int, degree: Int = 1) -> Grouping {
         }
 
         ids.append(id)
+    }
+
+    return Grouping { ids: ids, step: 1, count: firsts.count, firsts: firsts }
+}
+
+/// The same on several threads: each finds the first rows of its own, of which those
+/// before are the first of all.
+private fn distinct(_ keys: Int[:], below limit: Int, _ ranges: Range<Int>[], _ degree: Int) -> Grouping {
+    let found = ranges.parallel.withDegree(degree).withGrain(1).map { rows in
+        var isKnown = Bool[](repeating: false, count: limit)
+        var own: Int[] = []
+        for row in rows {
+            if !isKnown[keys[row]] {
+                isKnown[keys[row]] = true
+                own.append(row)
+            }
+        }
+
+        return own
+    }
+
+    var known = I32[](repeating: -1, count: limit)
+    var firsts: Int[] = []
+    for own in found {
+        for row in own {
+            if known[keys[row]] < 0 {
+                known[keys[row]] = I32(firsts.count)
+                firsts.append(row)
+            }
+        }
+    }
+
+    let numbers = known
+    let ids = filled(keys.count, degree: degree) { rows, place in
+        for row in rows {
+            unsafe {
+                place.store(Int(numbers[keys[row]]), at: row)
+            }
+        }
     }
 
     return Grouping { ids: ids, step: 1, count: firsts.count, firsts: firsts }
@@ -150,16 +218,31 @@ fn isDense(_ limit: Int, _ rowCount: Int) -> Bool => limit <= 4 * rowCount + 102
 
 /// The least of the values that are not null, and how many there are from it to the
 /// greatest; none where that is more than an Int has, or there are none.
-fn span<T: FixedWidthElement & FixedWidthInteger>(_ values: T[:], _ chunk: ColumnChunk) -> (least: T, count: Int)? {
-    var (least, greatest, isFound) = (T.max, T.min, false)
-    forEachValid(chunk) {
-        let value = values[$0]
-        least = value < least ? value : least
-        greatest = value > greatest ? value : greatest
-        isFound = true
+fn span<T: FixedWidthElement & FixedWidthInteger & Sendable>(_ values: T[:], _ chunk: ColumnChunk, degree: Int = 1) -> (least: T, count: Int)? {
+    let ends = ranges(of: chunk.count, degree: degree).parallel.withDegree(degree).withGrain(1).map { rows in
+        var (least, greatest) = (T.max, T.min)
+        let validity = chunk.validity
+        for row in rows {
+            if let validity, !validity[row] {
+                continue
+            }
+
+            let value = values[row]
+            least = value < least ? value : least
+            greatest = value > greatest ? value : greatest
+        }
+
+        return (least, greatest)
     }
 
-    if !isFound {
+    var (least, greatest) = (T.max, T.min)
+    for (low, high) in ends {
+        least = low < least ? low : least
+        greatest = high > greatest ? high : greatest
+    }
+
+    // Also where there is no value.
+    if least > greatest {
         return none
     }
 
@@ -185,7 +268,7 @@ fn byValue(_ chunk: ColumnChunk, degree: Int = 1) -> Grouping {
         return grouped { values[$0] }
     }
 
-    if let (keys, limit) = digits(chunk) {
+    if let (keys, limit) = digits(chunk, degree) {
         return distinct(keys, below: limit, degree: degree)
     }
 
@@ -220,3 +303,6 @@ fn byValue(_ chunk: ColumnChunk, degree: Int = 1) -> Grouping {
         }
     }
 }
+
+/// How many rows are worth the place that each thread needs for a number.
+private let rowsPerPlace: Int = 2

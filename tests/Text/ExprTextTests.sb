@@ -228,3 +228,17 @@ fn eachIsWrittenAsItsSource() throws {
         expect("\(expression)" == "col(\"t\").\(text)")
     }
 }
+
+@test
+fn aTextIsFoundWhereItsBytesAre() throws {
+    let texts = ["", "a", "ab", "aab", "élan", "e\u{301}a", none, "banana", "nab"]
+    let frame = try DataFrame([Series("t", texts)])
+    for wanted in ["", "a", "ab", "na", "é", "\u{301}", "banana", "bananas"] {
+        for column in [col("t"), col("t").cast(to: .Categorical)] {
+            let made = try frame.select([column.contains(wanted).renamed("in"), column.hasPrefix(wanted).renamed("first"), column.hasSuffix(wanted).renamed("last")])
+            expect(made.columns[0].toArray(of: Bool.self) == texts.map { $0.map { $0.contains(wanted) } }, wanted)
+            expect(made.columns[1].toArray(of: Bool.self) == texts.map { $0.map { $0.hasPrefix(wanted) } }, wanted)
+            expect(made.columns[2].toArray(of: Bool.self) == texts.map { $0.map { $0.hasSuffix(wanted) } }, wanted)
+        }
+    }
+}

@@ -1,5 +1,7 @@
 module DataFrame
 
+import Sable.Concurrency
+
 /// One side of a join made ready, to put the rows of the other with, all at once or
 /// some at a time.
 struct JoinTable {
@@ -7,31 +9,38 @@ struct JoinTable {
     private let kind: JoinKind
     private let suffix: String
 
-    /// The side that is ready, each column in one chunk: the left for `.Right`, and
-    /// the right for any other.
+    /// The side that is ready, each column in one chunk: the left for `.Right` and where
+    /// it is turned, and the right for any other.
     let side: DataFrame
     let isLeft: Bool
 
-    /// Its keys, and the rows that have each.
+    /// Its keys, the number of each row's, and the rows that have each.
     let values: ColumnChunk[]
     let index: KeyIndex
+
+    /// Only for `.Full` and where it is turned.
+    let ids: Int[]
     let rows: RowsById
 
-    init(_ side: DataFrame, _ keys: JoinKeys, _ kind: JoinKind, matchesNulls: Bool, suffix: String) throws(FrameError) {
+    init(_ side: DataFrame, _ keys: JoinKeys, _ kind: JoinKind, matchesNulls: Bool, suffix: String, isTurned: Bool = false, degree: Int = 0) throws(FrameError) {
         self.keys = keys
         self.kind = kind
         self.suffix = suffix
-        isLeft = kind == .Right
-        self.side = DataFrame(side.columns.map { Series($0.name, $0.column.rechunked()) }, schema: side.schema, rowCount: side.rowCount)
-        values = try keys.values(of: side, isLeft: kind == .Right)
-        index = KeyIndex(values, matchesNulls: matchesNulls)
-        rows = RowsById(index.own, count: index.count)
+        isLeft = kind == .Right || isTurned
+        self.side = DataFrame(side.columns.parallel.withDegree(degree).withGrain(1).map { Series($0.name, $0.column.rechunked()) }, schema: side.schema, rowCount: side.rowCount)
+        // The key columns of `.Full` have the values of both sides.
+        let made = try keys.values(of: side, isLeft: isLeft, mustFit: kind == .Full)
+        values = made.map { $0.chunk }
+        index = KeyIndex(values, matchesNulls: matchesNulls, degree: degree)
+        let own = withoutPast(index.own, made)
+        ids = kind == .Full || isTurned ? own : []
+        rows = RowsById(own, count: index.count, degree: degree)
     }
 
     /// The rows of the join that those of the other side make, in their order.
     /// Not for `.Full`, which has rows of neither side's order.
     fn joined(with other: DataFrame) throws(FrameError) -> DataFrame {
-        let ids = index.ids(of: try keys.values(of: other, isLeft: !isLeft))
+        let ids = self.ids(of: try keys.values(of: other, isLeft: !isLeft))
         if kind == .Semi || kind == .Anti {
             return other.taking(ascending: rows.present(ids, kind == .Semi))
         }
@@ -44,6 +53,62 @@ struct JoinTable {
 
         return try besides(other, side, own, others, dropping: [], shared.map { $0.1 }, suffix: suffix)
     }
+
+    /// The rows of the right side that match some of the left's, one for each pair, and
+    /// the left's rows; for `.Semi` and `.Anti` only the ids that rows have. Where it
+    /// is turned.
+    fn matches(of right: DataFrame) throws(FrameError) -> TurnedMatches {
+        let ids = self.ids(of: try keys.values(of: right, isLeft: false))
+        if kind == .Semi || kind == .Anti {
+            var isFound = Bool[](repeating: false, count: index.count)
+            var found: Int[] = []
+            for id in ids {
+                if id >= 0 && !isFound[id] {
+                    isFound[id] = true
+                    found.append(id)
+                }
+            }
+
+            return TurnedMatches { frame: DataFrame(schema: right.schema), rows: found }
+        }
+
+        let (own, others) = rows.matched(ids, keepsUnmatched: false)
+        let taken = right.columns.map { Series($0.name, gathered($0.column, own)) }
+        return TurnedMatches { frame: DataFrame(taken, schema: right.schema, rowCount: own.count), rows: others }
+    }
+
+    /// The rows of the join in the order of the left's, and of the right's for each,
+    /// from the matches of all morsels in their order.
+    fn finished(_ matches: TurnedMatches[], degree: Int) throws(FrameError) -> DataFrame {
+        if kind == .Semi || kind == .Anti {
+            var isFound = Bool[](repeating: false, count: index.count)
+            for one in matches {
+                for id in one.rows {
+                    isFound[id] = true
+                }
+            }
+
+            return side.taking(ascending: (0..<side.rowCount).filter { (ids[$0] >= 0 && isFound[ids[$0]]) == (kind == .Semi) })
+        }
+
+        let right = DataFrame.stacked(matches.map { $0.frame }, degree)
+        var leftRows = matches.flatMap { $0.rows }
+        if kind == .Left {
+            var isMatched = Bool[](repeating: false, count: side.rowCount)
+            for row in leftRows {
+                isMatched[row] = true
+            }
+
+            leftRows.append(contentsOf: (0..<side.rowCount).filter { !isMatched[$0] })
+        }
+
+        let order = RowsById(leftRows, count: side.rowCount, degree: degree).all()
+        let rightRows = order.map { $0 < right.rowCount ? $0 : -1 }
+        return try besides(side, right, order.map { leftRows[$0] }, rightRows, dropping: [], keys.columns.compactMap { $0?.1 }, suffix: suffix, degree: degree)
+    }
+
+    /// The numbers that the keys of the other side's rows have here.
+    fn ids(of keys: JoinKeyValues[]) -> Int[] => withoutPast(index.ids(of: keys.map { $0.chunk }), keys)
 
     /// About how many bytes it takes beside the side itself.
     var byteCount: Int => side.byteCount + rows.byteCount + index.own.count * 8 + values.reduce(0) { $0 + $1.byteCount }

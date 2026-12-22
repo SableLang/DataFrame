@@ -31,10 +31,7 @@ fn groupBy(_ name: String, _ x: LazyFrame) -> LazyFrame {
         case "5" => return x.grouped(by: [col("id6")]).aggregated([v1.sum(), v2.sum(), v3.sum()])
         case "6" => return x.grouped(by: [col("id4"), col("id5")]).aggregated([v3.quantile(0.5).renamed("median"), v3.standardDeviation().renamed("deviation")])
         case "7" => return x.grouped(by: [col("id3")]).aggregated([(v1.max() - v2.min()).renamed("range")])
-        case "8" => {
-            let place = v3.ranked(.Ordinal, isDescending: true).over([col("id6")])
-            return x.select([col("id6"), v3]).filter(v3.isNotNull).filter(place <= 2)
-        }
+        case "8" => return x.filter(v3.isNotNull).grouped(by: [col("id6")]).aggregated([v3.greatest(2)]).exploded(["v3"])
         case "9" => {
             let r = v1.correlation(with: v2)
             return x.grouped(by: [col("id2"), col("id4")]).aggregated([(r * r).renamed("r2")])

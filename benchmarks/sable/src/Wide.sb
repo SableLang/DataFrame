@@ -1,0 +1,14 @@
+module Benchmarks
+
+import DataFrame
+
+/// Queries over a frame of 4000 columns and few rows, whose time is that of planning
+/// them.
+fn wide(_ name: String) throws(FrameError) -> LazyFrame {
+    let names = (0..<4000).map { "c\($0)" }
+    let frame = try DataFrame(names.map { Series($0, (0..<100).map { $0 % 7 }) }).lazy()
+    match name {
+        case "1" => return frame.withColumns(names.map { (col($0) + 1).renamed($0) }).filter(col("c0") > 3)
+        default  => return frame.grouped(by: [col("c0")]).aggregated(names[1...].map { col($0).sum() })
+    }
+}

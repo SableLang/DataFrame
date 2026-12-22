@@ -62,12 +62,12 @@ union PlanOperation {
     }
 
     /// The frame that the eager operation makes of the inputs', where the
-    /// expressions given are worked out once.
-    fn run(_ frames: DataFrame[], sharing shared: BoundExpr[] = []) throws(FrameError) -> DataFrame {
+    /// expressions given are worked out once, on so many threads.
+    fn run(_ frames: DataFrame[], sharing shared: BoundExpr[] = [], degree: Int = 1) throws(FrameError) -> DataFrame {
         return match self {
             case .Scan(_)                              => preconditionFailure("a scan is read by PlanRunner")
-            case .Select(let expressions)              => try frames[0].evaluated(expressions, rowCount: none, sharing: shared)
-            case .WithColumns(let expressions)         => try frames[0].withColumns(expressions, sharing: shared)
+            case .Select(let expressions)              => try frames[0].evaluated(expressions, rowCount: none, sharing: shared, degree: degree)
+            case .WithColumns(let expressions)         => try frames[0].withColumns(expressions, sharing: shared, degree: degree)
             case .Rename(let names)                    => try frames[0].renamed(names)
             case .Filter(let condition)                => try frames[0].filter(condition)
             case .Slice(let step)                      => step.run(frames[0])

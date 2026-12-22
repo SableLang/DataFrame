@@ -1,0 +1,72 @@
+module DataFrame
+
+import Sable.Math
+import Sable.Serialize
+import Sable.Serialize.Json
+
+// Which column a member of a row's type is. Neither a key path nor `Serializable` says
+// under which name a member is written, so rows are read that differ in one column each:
+// the member is the one whose row has another value there.
+
+/// The column that the key path leads to.
+fn columnName<Root: Serializable, Value: Serializable>(of path: KeyPath<Root, Value>) throws(FrameError) -> String {
+    let fields = try RowDescriber.fields(of: Root.self)
+    let source: RowSource
+    let rows: Root[]
+    do {
+        let frame = try probe(fields)
+        source = RowSource(frame)
+        rows = try frame.rows(as: Root.self)
+    } catch {
+        throw .UnsupportedField(name: path.path, reason: "in a type of which no row could be made to look for it: \(error.description())")
+    }
+
+    let found = rows.map { written(path.value(of: $0)) }
+    let different = (1..<rows.count).filter { found[$0] != found[0] }
+    // One that is worked out from a column has not the column's values.
+    if different.count == 1 {
+        let name = fields[different[0] - 1].name
+        let before = try? Value.decode(from: RowDecoder(source, row: 0).field(name))
+        let after = try? Value.decode(from: RowDecoder(source, row: different[0]).field(name))
+        if written(before) == found[0] && written(after) == found[different[0]] {
+            return name
+        }
+    }
+
+    throw .UnsupportedField(name: path.path, reason: "not written, or worked out from other fields, or has the one value")
+}
+
+/// A value as text that no other of its type has: it need not be Equatable.
+private fn written<T: Serializable>(_ value: T) -> String? => try? Json.encode(value)
+
+/// A row, and for each field one where that alone is different.
+private fn probe(_ fields: RowField[]) throws(FrameError) -> DataFrame {
+    var columns: Series[] = []
+    for (at, field) in fields.enumerated() {
+        let (usual, other) = values(of: field)
+        let texts = (0...fields.count).map { $0 == at + 1 ? other : usual }
+        let column = Series(field.name, texts)
+        let type = field.kind.columnType ?? .String
+        columns.append(type == .String ? column : try DataFrame([column]).select([col(field.name).cast(to: type)]).columns[0])
+    }
+
+    return try DataFrame(columns)
+}
+
+/// Two values that the field may have, as text.
+private fn values(of field: RowField) -> (String, String) {
+    return match field.kind {
+        case .Boolean => ("false", "true")
+        case .Text(let format) => match format {
+            case .Some("date")            => ("2001-02-03", "2004-05-06")
+            case .Some("date-time")       => ("2001-02-03T04:05:06Z", "2004-05-06T07:08:09Z")
+            case .Some("local-date-time") => ("2001-02-03T04:05:06", "2004-05-06T07:08:09")
+            case .Some("uuid")            => ("6ba7b810-9dad-11d1-80b4-00c04fd430c8", "6ba7b811-9dad-11d1-80b4-00c04fd430c8")
+            default                       => ("2", "3")
+        }
+        case .Elapsed => ("PT2S", "PT3S")
+        // With one case alone, no row can be different.
+        case .Case => (field.cases.first ?? "", field.cases.last ?? "")
+        default    => ("2", "3")
+    }
+}

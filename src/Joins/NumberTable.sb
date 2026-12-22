@@ -1,0 +1,180 @@
+module DataFrame
+
+import Sable.Concurrency
+
+/// Numbers that each have an id, by which others equal to them are found.
+///
+/// They are divided by their hash into parts, which threads make one each of; what
+/// the ids are does not go by how many do.
+struct NumberTable {
+    // Where each part's places start, and how a hash becomes one of them.
+    private let bits: Int
+    private let starts: Int[]
+    private let shifts: Int[]
+
+    // For each place the id of the number there, -1 where there is none; and the
+    // number of each id.
+    private let places: I32[]
+    private let numbers: Int[]
+
+    /// How many ids there are.
+    var count: Int => numbers.count
+
+    /// Of the numbers where the bit is set, or of all; and the id of each, -1 where it
+    /// is not.
+    static fn of(_ keys: Int[], where isThere: Bitmap?, degree: Int) -> (NumberTable, Int[]) {
+        precondition(keys.count < 1 << 31, "\(keys.count) rows to number at once")
+        let bits = keys.count < fewNumbers ? 0 : 5
+        let rows = numberParts(keys, isThere, bits, degree)
+        let made = (0..<(1 << bits)).toArray().parallel.withDegree(degree).withGrain(1).map { part in
+            var own = NumberPart(bits)
+            var ids: I32[] = []
+            ids.reserveCapacity(rows.reduce(0) { $0 + $1[part].count })
+            for run in rows {
+                for row in run[part] {
+                    ids.append(own.id(of: keys[Int(row)]))
+                }
+            }
+
+            return (own, ids)
+        }
+
+        var (starts, shifts, firsts) = ([] as Int[], [] as Int[], [0])
+        var (places, numbers) = ([] as I32[], [] as Int[])
+        places.reserveCapacity(made.reduce(0) { $0 + $1.0.places.count })
+        numbers.reserveCapacity(made.reduce(0) { $0 + $1.0.numbers.count })
+        for (part, _) in made {
+            let first = I32(numbers.count)
+            starts.append(places.count)
+            shifts.append(part.shift)
+            for id in part.places {
+                places.append(id < 0 ? -1 : id + first)
+            }
+
+            numbers.append(contentsOf: part.numbers)
+            firsts.append(numbers.count)
+        }
+
+        var ids = Int[](repeating: -1, count: keys.count)
+        let before = firsts
+        unsafe {
+            ids.withMutablePointer { place in
+                (0..<made.count).toArray().parallel.withDegree(degree).withGrain(1).forEach { part in
+                    var at = 0
+                    let (found, first) = (made[part].1, before[part])
+                    for run in rows {
+                        for row in run[part] {
+                            place.store(Int(found[at]) + first, at: Int(row))
+                            at += 1
+                        }
+                    }
+                }
+            }
+        }
+
+        return (NumberTable { bits: bits, starts: starts, shifts: shifts, places: places, numbers: numbers }, ids)
+    }
+
+    /// The id of each number where the bit is set, -1 for one that has none.
+    fn ids(of keys: Int[], where isThere: Bitmap?) -> Int[] {
+        // Not the properties: threads would count that they hold them.
+        let (bits, starts, shifts, places, numbers) = (bits, starts, shifts, places, numbers)
+        let upper = 64 - bits
+        var ids = Int[](repeating: -1, count: keys.count)
+        for row in 0..<keys.count {
+            if let isThere, !isThere[row] {
+                continue
+            }
+
+            let key = keys[row]
+            let hash = scattered(key)
+            let part = bits == 0 ? 0 : .truncating(hash >> upper)
+            let (start, shift) = (starts[part], shifts[part])
+            let last = (1 << (64 - shift)) - 1
+            var at = Int.truncating((hash << bits) >> shift)
+            while true {
+                let id = Int(places[start + at])
+                if id < 0 || numbers[id] == key {
+                    ids[row] = id
+                    break
+                }
+
+                at = (at + 1) & last
+            }
+        }
+
+        return ids
+    }
+}
+
+/// The numbers of one part while they are added.
+private struct NumberPart {
+    // As many as a power of 2, no more than half of them used.
+    var places: I32[]
+    var shift: Int
+    var numbers: Int[] = []
+    let bits: Int
+
+    init(_ bits: Int) {
+        self.bits = bits
+        places = I32[](repeating: -1, count: 1 << 4)
+        shift = 60
+    }
+
+    mutating fn id(of key: Int) -> I32 {
+        var at = Int.truncating((scattered(key) << bits) >> shift)
+        while places[at] >= 0 {
+            if numbers[Int(places[at])] == key {
+                return places[at]
+            }
+
+            at = (at + 1) & (places.count - 1)
+        }
+
+        let id = I32(numbers.count)
+        places[at] = id
+        numbers.append(key)
+        if 2 * numbers.count > places.count {
+            self.grow()
+        }
+
+        return id
+    }
+
+    private mutating fn grow() {
+        shift -= 2
+        places = I32[](repeating: -1, count: places.count * 4)
+        for id in 0..<numbers.count {
+            var at = Int.truncating((scattered(numbers[id]) << bits) >> shift)
+            while places[at] >= 0 {
+                at = (at + 1) & (places.count - 1)
+            }
+
+            places[at] = I32(id)
+        }
+    }
+}
+
+/// The rows of each part, ascending: those of some rows, then those of the next.
+private fn numberParts(_ keys: Int[], _ isThere: Bitmap?, _ bits: Int, _ degree: Int) -> I32[][][] {
+    let upper = 64 - bits
+    return ranges(of: keys.count, degree: degree).parallel.withDegree(degree).withGrain(1).map { own in
+        var rows = I32[][](repeating: [], count: 1 << bits)
+        for part in 0..<rows.count {
+            rows[part].reserveCapacity((own.count >> bits) * 9 / 8)
+        }
+
+        for row in own {
+            if let isThere, !isThere[row] {
+                continue
+            }
+
+            rows[bits == 0 ? 0 : .truncating(scattered(keys[row]) >> upper)].append(I32(row))
+        }
+
+        return rows
+    }
+}
+
+/// Fewer are not worth dividing.
+private let fewNumbers: Int = 1 << 15

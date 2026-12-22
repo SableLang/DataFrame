@@ -139,3 +139,17 @@ fn someTypesHaveNoCast() throws {
     expect(reason(try Column([noon]), .Datetime(unit: .Second, zone: "UTC")).contains("no such operation"))
     expectPanic { _ = col("a").cast(to: .Decimal(precision: 40, scale: 0)) }
 }
+
+@test
+fn aDurationPastSablesIsNamedInErrors() throws {
+    let frame = try DataFrame([Series("d", Column(sharing: [10_000_000_000 as I64, 1], type: .Duration(unit: .Second)))])
+    do {
+        _ = try frame.select([col("d").cast(to: .String)])
+        expect(false)
+    } catch {
+        expect(error.description().contains("'10000000000s' does not make String"))
+    }
+
+    expect(try frame.select([col("d").cast(to: .I64)]).columns[0].toArray(of: Int.self) == [10_000_000_000, 1])
+    expect(try frame.select([col("d").cast(to: .Duration(unit: .Nanosecond), orNull: true)]).columns[0].toArray(of: Duration.self) == [none, .seconds(1)])
+}

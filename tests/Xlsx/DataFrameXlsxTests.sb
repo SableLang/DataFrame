@@ -314,4 +314,40 @@ class DataFrameXlsxTests {
         expect(try DataFrame.parseXlsx(bytes: try DataFrame([]).toXlsx()).columnCount == 0)
         expect(text { try frame.writeXlsx(to: directory.path.appending("no").appending("frame.xlsx")) }.hasPrefix("cannot write "))
     }
+
+    @test
+    fn aCellThereTwiceLeavesNullsAsTheyAre() throws {
+        let frame = try DataFrame.parseXlsx(bytes: book("<row r=\"1\"><c r=\"A1\" t=\"str\"><v>a</v></c><c r=\"B1\" t=\"str\"><v>b</v></c></row><row r=\"2\"><c r=\"A2\"><v>1</v></c><c r=\"B2\"><v>5</v></c><c r=\"B2\"><v>6</v></c></row><row r=\"3\"><c r=\"A3\"><v>2</v></c></row>"))
+        expect(frame.columns[1].toArray(of: Int.self) == [6, none])
+    }
+
+    @test(arguments: ["1e300", "-1e300", "1e12", "9007199254740000"])
+    fn aNumberThatIsNoTimeIsAnError(number: String) throws {
+        let rows = "<row><c t=\"str\"><v>a</v></c></row><row><c><v>\(number)</v></c></row><row><c><v>1</v></c></row>"
+        for type in [DataType.Date, .Datetime(unit: .Millisecond, zone: none), .Duration(unit: .Millisecond)] {
+            var options = XlsxOptions()
+            options.types = ["a": type]
+            expect(failure(rows, options).contains("in cell A2"), "\(type)")
+            options.invalidAsNull = true
+            expect(try DataFrame.parseXlsx(bytes: book(rows), options).columns[0].nullCount == 1, "\(type)")
+        }
+    }
+
+    @test
+    fn timesAtTheEndsOfTheirTypeAreWrittenOrErrors() throws {
+        for count in [I64.min, .max] {
+            let at = try DataFrame([Series("a", Column(sharing: [count], type: .Datetime(unit: .Millisecond, zone: none)))])
+            expect(text { _ = try at.toXlsx() }.contains("is not between 1900 and 9999"))
+            let span = try DataFrame([Series("a", Column(sharing: [count], type: .Duration(unit: .Millisecond)))])
+            expect(try span.toXlsx().count > 0)
+        }
+    }
+
+    @test
+    fn noncharactersAreKept() throws {
+        let texts: String?[] = ["x\u{FFFF}y", "\u{FFFE}", "\u{FFFD}\u{FF5E}"]
+        let frame = try DataFrame([Series("a\u{FFFF}", texts)])
+        let read = try DataFrame.parseXlsx(bytes: frame.toXlsx())
+        expect(read.schema.names == ["a\u{FFFF}"] && read.columns[0].toArray(of: String.self) == texts)
+    }
 }

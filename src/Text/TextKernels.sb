@@ -53,6 +53,7 @@ private fn texted(_ function: TextFunction, _ regex: Regex?, _ chunk: ColumnChun
 
             return bools(Bitmap(bytes: bytes, count: chunk.count), chunk.validity)
         }
+        case .Search(let wanted, let place) => return bools(searched(chunk, wanted, place), chunk.validity)
         case .Count(let count) => {
             var counts = I64[](repeating: 0, count: chunk.count)
             try forEach { counts[$0] = I64(count($1)) }
@@ -96,6 +97,53 @@ private fn texted(_ function: TextFunction, _ regex: Regex?, _ chunk: ColumnChun
     }
 }
 
+/// Which texts have the bytes, looked for where they lie: to make a String of each is
+/// most of the time.
+private fn searched(_ chunk: ColumnChunk, _ wanted: U8[], _ place: TextPlace) -> Bitmap {
+    let (offsets, size) = (chunk.offsets, wanted.count)
+    return unsafe {
+        chunk.data.withPointer { bytes in
+            wanted.withPointer { wanted in
+                fn isAt(_ start: Int) -> Bool {
+                    for at in 0..<size {
+                        if bytes.load(at: start + at) != wanted.load(at: at) {
+                            return false
+                        }
+                    }
+
+                    return true
+                }
+
+                return packed(chunk.count) { row in
+                    let (start, last) = (Int(offsets[row]), Int(offsets[row + 1]) - size)
+                    if last < start {
+                        return false
+                    }
+
+                    match place {
+                        case .Start => return isAt(start)
+                        case .End   => return isAt(last)
+                        case .Anywhere => {
+                            if size == 0 {
+                                return true
+                            }
+
+                            let first = wanted.load(at: 0)
+                            for at in start...last {
+                                if bytes.load(at: at) == first && isAt(at) {
+                                    return true
+                                }
+                            }
+
+                            return false
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn captured(_ regex: Regex, _ chunk: ColumnChunk, _ type: DataType, _ forEach: ((Int, String) -> Void) throws(RowFailure) -> Void) throws(RowFailure) -> ColumnChunk {
     var groups = (0..<regex.groupCount).map { _ in ColumnBuilder(.String) }
     var found = U8[](repeating: 0, count: (chunk.count + 7) / 8)
@@ -132,8 +180,8 @@ fn captured(_ regex: Regex, _ chunk: ColumnChunk, _ type: DataType, _ forEach: (
 /// The operation on each category that a row has, once, and its result for the
 /// rows of it.
 fn textedCategories(_ operation: TextOperation, _ chunk: ColumnChunk, _ type: DataType) throws(RowFailure) -> ColumnChunk {
-    let codes = chunk.values(as: I32.self)
-    var places = Int[](repeating: -1, count: chunk.children[0].count)
+    let codes = chunk.data.reinterpreted(as: I32.self)
+    var places = Int[](repeating: -1, count: chunk.parts[0].count)
     var used: Int[] = []
     var firsts: Int[] = []
     var rows: Int[] = []
@@ -155,7 +203,7 @@ fn textedCategories(_ operation: TextOperation, _ chunk: ColumnChunk, _ type: Da
     }
 
     do {
-        return picked(try texted(operation, chunk.children[0].taking(used), type), rows)
+        return picked(try texted(operation, chunk.parts[0].taking(used), type), rows)
     } catch {
         throw RowFailure { row: firsts[error.row], reason: error.reason }
     }

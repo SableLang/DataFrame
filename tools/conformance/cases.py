@@ -105,8 +105,7 @@ select("expr.when", dict(ints=pl.when(i > 0).then(i).otherwise(j),
 select("expr.literal", {"int": i, "seven": pl.lit(7, pl.Int64), "word": pl.lit("word")}, lambda t: {k: v for k, v in t.d.assign(seven=7, word="word").items() if k in ("int", "seven", "word")})
 select("expr.null", {"int": i, "none": pl.lit(None, pl.Float64)}, lambda t: dict(int=t.d.int))
 select("expr.struct", dict(made=pl.struct("int", "key")), "it has no structs")
-select("expr.field", dict(a=col("pair").struct.field("a"), b=col("pair").struct.field("b")), "it has no structs",
-       ("Polars", "the name of a Struct's field", "`col(\"pair\").field(\"a\")` is named `pair`, after its column, as every expression is; Polars names it `a`."))
+select("expr.field", dict(a=col("pair").struct.field("a"), b=col("pair").struct.field("b")), "it has no structs")
 select("expr.element", dict(first=col("items").list.get(0, null_on_oob=True), last=col("items").list.get(-1, null_on_oob=True), third=col("items").list.get(2, null_on_oob=True)), "it has no lists",
        ("Polars", "an element past a list's end", "`element(at:)` is null where the list is too short; `list.get` of Polars is an error unless told otherwise."))
 select("expr.elementCount", dict(items=col("items").list.len()), "it has no lists")
@@ -191,6 +190,14 @@ def correlated(a, b):
     return pl.when((col(a).is_not_null() & col(b).is_not_null()).sum() > 1).then(pl.corr(a, b))
 
 
+def best(e, count, greatest=True):
+    return e.drop_nulls().sort(descending=greatest).head(count)
+
+
+EXTREMES = ("Polars", "the greatest and least values", "`greatest` and `least` give no more than there are, in their order; Polars's `top_k` and `bottom_k` fill up with nulls and leave the order open.")
+# In a group these are lists already.
+LISTS = ("list", "greatest", "least")
+
 AGGREGATES = {
     "sum": (dict(int=i.sum(), x=x.sum(), y=y.sum(), f=f.sum(), flag=flag.cast(pl.Int64).sum(), money=money.sum(), took=took.sum(), tiny=col("tiny").cast(pl.Int64).sum(), uint=col("uint").cast(pl.UInt64).sum()),
             lambda g: dict(int=g["int"].sum(), y=g["y"].sum(), took=g["took"].sum(), uint=g["uint"].sum()), ()),
@@ -217,17 +224,19 @@ AGGREGATES = {
         ("Polars", "the correlation of one pair", "It is null where there are fewer than two pairs, as the variance is; Polars has NaN."),)),
     "expression": (dict(inner=(i * 2 + 1).sum(), outer=i.sum() + i.max(), when=pl.when(i > 0).then(y).otherwise(0).sum()),
                    lambda g: dict(outer=g["int"].sum() + g["int"].max()), ()),
-    "list": (dict(int=i.implode()), "it has no lists", ()),
+    "greatest": (dict(int=best(i, 3), y=best(y, 2), text=best(text, 1), day=best(day, 2), x=best(x, 3)), "its groups give a row for each value", (EXTREMES,)),
+    "least": (dict(int=best(i, 3, False), y=best(y, 2, False), text=best(text, 1, False), day=best(day, 2, False), x=best(x, 3, False)), "its groups give a row for each value", (EXTREMES,)),
+    "list": (dict(int=i), "it has no lists", ()),
 }
 
 
 def add_aggregates():
     for name, (polars, pandas, differs) in AGGREGATES.items():
         own = dict(tolerance=1e-5 if name in ("sum", "mean", "variance") else 1e-8)
-        grouped = {k: (i if name == "list" else e) for k, e in polars.items()}
-        case("group." + name, lambda t, p=grouped: t.main.group_by("key", maintain_order=True).agg(**p),
+        whole = {k: e.implode() if name in LISTS else e for k, e in polars.items()}
+        case("group." + name, lambda t, p=polars: t.main.group_by("key", maintain_order=True).agg(**p),
              (lambda t, p=pandas: {k: v.reset_index(drop=True) for k, v in p(keyed(t.d)).items()}) if callable(pandas) else pandas, *differs, **own)
-        case("whole." + name, lambda t, p=polars: t.main.select(**p),
+        case("whole." + name, lambda t, p=whole: t.main.select(**p),
              (lambda t, p=pandas: {k: pd.Series([v]) for k, v in p(t.d).items()}) if callable(pandas) else pandas, **own)
 
 

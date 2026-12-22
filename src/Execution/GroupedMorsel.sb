@@ -4,14 +4,17 @@ module DataFrame
 struct GroupedMorsel {
     let rowCount: Int
 
-    /// The groups' keys, and the group of each row.
+    /// The groups' keys, and the group of each row; none where each row is kept as a
+    /// group of its own, as hardly any are alike.
     let keys: ColumnChunk[]
-    let groups: Grouping
+    let groups: Grouping?
     let parts: AggregatePart[]
+
+    var groupCount: Int => groups?.count ?? rowCount
 
     var byteCount: Int {
         get {
-            let own = keys.reduce(groups.ids.count * 8) { $0 + $1.byteCount }
+            let own = keys.reduce((groups?.ids.count ?? 0) * 8) { $0 + $1.byteCount }
             return parts.reduce(own) { $0 + $1.byteCount }
         }
     }

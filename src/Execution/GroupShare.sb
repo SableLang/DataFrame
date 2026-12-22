@@ -1,0 +1,34 @@
+module DataFrame
+
+/// Those of a morsel's rows, or of its groups, that are in groups of one part.
+///
+/// The groups of a query are divided among parts by their numbers, however many threads
+/// there are: each part has what its own come to, so that one thread adds up a group's
+/// rows, in their order, and none waits for another.
+struct GroupShare {
+    /// Where they are in the morsel, ascending.
+    var places: Int[] = []
+
+    /// The number of each one's group among those of the part.
+    var ids: Int[] = []
+
+    /// The share of each of the parts, of which there are 2 to the power of `bits`.
+    static fn all(_ groups: Int[:], bits: Int) -> GroupShare[] {
+        var made = GroupShare[](repeating: GroupShare(), count: 1 << bits)
+        for part in 0..<made.count {
+            made[part].places.reserveCapacity((groups.count >> bits) * 9 / 8)
+            made[part].ids.reserveCapacity((groups.count >> bits) * 9 / 8)
+        }
+
+        for place in 0..<groups.count {
+            let part = groups[place] & (made.count - 1)
+            made[part].places.append(place)
+            made[part].ids.append(groups[place] >> bits)
+        }
+
+        return made
+    }
+
+    /// The groups, as those of the values that `places` picks.
+    fn grouping(count: Int) -> Grouping => Grouping { ids: ids, step: 1, count: count, firsts: [] }
+}

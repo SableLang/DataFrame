@@ -38,7 +38,24 @@ public struct ColumnChunk {
     /// a List's values, one list's after another's, which the offsets are
     /// places in; a Struct's values of each field, as many as it has itself.
     /// Empty for any other type. What is at a null's place means nothing.
-    public let children: ColumnChunk[:]
+    public var children: ColumnChunk[:] {
+        get {
+            if let (texts, _) = repeats {
+                return [texts]
+            }
+
+            return parts
+        }
+    }
+
+    // The same as they were read: a Categorical's may have a text twice, with 'data'
+    // the codes for those. For what does not compare codes, as to look for repeats
+    // takes long.
+    let parts: ColumnChunk[:]
+
+    // Of a Categorical's categories from another program that nobody has looked
+    // through; none for any other chunk.
+    let unchecked: CategoryRepeats?
 
     /// A chunk of buffers another program wrote or a file holds, sharing
     /// them. They are Arrow's for the type, without the validity: the values;
@@ -91,7 +108,7 @@ public struct ColumnChunk {
         var data: U8[:] = []
         var bits = Bitmap(bytes: [], count: 0)
         var offsets: I64[:] = []
-        var parts = children
+        var own = children
         if let width = physical.byteWidth {
             try check(buffers[0].count / width >= count, "\(buffers[0].count) bytes for \(count) values of \(type)")
             data = aligned(buffers[0][0..<(count * width)], to: width)
@@ -103,7 +120,7 @@ public struct ColumnChunk {
                 try check(child.count >= count, "a child of \(child.count) values for \(count)")
             }
 
-            parts = children.map { $0.count == count ? $0 : $0.sliced(0..<count) }
+            own = children.map { $0.count == count ? $0 : $0.sliced(0..<count) }
         } else {
             try check(buffers[0].count / 8 > count, "\(buffers[0].count) bytes for the offsets of \(count) values")
             let isList = physical == .List
@@ -138,17 +155,18 @@ public struct ColumnChunk {
             }
         }
 
-        self.init(type: type, count: count, validity: validity, data: data, bits: bits, offsets: offsets, children: parts)
+        self.init(type: type, count: count, validity: validity, data: data, bits: bits, offsets: offsets, children: own)
     }
 
-    init(type: DataType, count: Int, validity: Bitmap?, data: U8[:], bits: Bitmap, offsets: I64[:], children: ColumnChunk[:]) {
+    init(type: DataType, count: Int, validity: Bitmap?, data: U8[:], bits: Bitmap, offsets: I64[:], children: ColumnChunk[:], unchecked: CategoryRepeats? = none) {
         self.type = type
         self.count = count
         self.validity = validity
         self.data = data
         self.bits = bits
         self.offsets = offsets
-        self.children = children
+        parts = children
+        self.unchecked = unchecked
     }
 
     /// How many values are null, counted each time it is asked.
@@ -195,7 +213,25 @@ public struct ColumnChunk {
     public fn values<T: FixedWidthElement>(as type: T.Type) -> T[:] {
         precondition(T.physicalType == self.type.physical, "a column of \(self.type) is not laid out as \(T.self)")
 
+        if let (_, places) = repeats {
+            // What a null's place holds is no code.
+            let codes = data.reinterpreted(as: I32.self)
+            return (0..<count).map { self.isNull(at: $0) ? 0 as I32 : places[Int(codes[$0])] }.bytes.reinterpreted(as: T.self)
+        }
+
         return data.reinterpreted(as: T.self)
+    }
+
+    /// A Categorical chunk's categories, each once, and what its codes have become;
+    /// none where they are as they were read.
+    private var repeats: (ColumnChunk, I32[])? {
+        get {
+            guard type == .Categorical, let unchecked = parts[0].unchecked else {
+                return none
+            }
+
+            return unchecked.distinct(parts[0])
+        }
     }
 
     /// A Categorical chunk's categories, a String chunk that its codes are
@@ -222,7 +258,7 @@ public struct ColumnChunk {
                 case .Binary => [first, offsets.bytes, data]
                 case .List   => [first, offsets.bytes]
                 case .Struct => [first]
-                default      => [first, data]
+                default      => [first, type == .Categorical ? self.values(as: I32.self).bytes : data]
             }
         }
     }
@@ -240,7 +276,7 @@ public struct ColumnChunk {
             data: width == none ? data : data[(start * width!)..<(end * width!)],
             bits: type == .Bool ? bits.sliced(range) : bits,
             offsets: offsets.isEmpty ? offsets : offsets[start...end],
-            children: type.physical == .Struct ? children.map { $0.sliced(range) } : children
+            children: type.physical == .Struct ? parts.map { $0.sliced(range) } : parts
         )
     }
 
@@ -253,7 +289,7 @@ public struct ColumnChunk {
     /// A Struct's values of the field at the position, null where the Struct is
     /// too.
     fn field(at position: Int) -> ColumnChunk {
-        let child = children[position]
+        let child = parts[position]
         guard let validity else {
             return child
         }
@@ -265,7 +301,7 @@ public struct ColumnChunk {
             data: child.data,
             bits: child.bits,
             offsets: child.offsets,
-            children: child.children
+            children: child.parts
         )
     }
 }

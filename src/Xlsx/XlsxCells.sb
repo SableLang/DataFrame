@@ -94,7 +94,16 @@ fn writeText(_ made: inout ByteBuffer, _ text: String, _ style: String, _ cell: 
 /// A text as XML has it, and as Excel means it: see `unescaped`.
 fn writeEscaped(_ made: inout ByteBuffer, _ text: String, isAttribute: Bool) {
     let bytes = text.utf8.toArray()
-    for (at, byte) in bytes.enumerated() {
+    var at = 0
+    while at < bytes.count {
+        let byte = bytes[at]
+        // U+FFFE and U+FFFF, which XML has no more than most control characters.
+        if byte == 0xEF && bytes[at + 1] == 0xBF && bytes[at + 2] >= 0xBE {
+            made.writeUtf8(bytes[at + 2] == 0xBE ? "_xFFFE_" : "_xFFFF_")
+            at += 3
+            continue
+        }
+
         match byte {
             case 0x26                                         => made.writeUtf8("&amp;")
             case 0x3C                                         => made.writeUtf8("&lt;")
@@ -110,6 +119,8 @@ fn writeEscaped(_ made: inout ByteBuffer, _ text: String, isAttribute: Bool) {
             }
             default => made.writeU8(byte)
         }
+
+        at += 1
     }
 }
 
@@ -126,7 +137,8 @@ private fn xlsxNumber(_ chunk: ColumnChunk, _ row: Int) throws(RowFailure) -> (S
 
     fn time(_ milliseconds: I64, _ style: Int) throws(RowFailure) -> (String, Int) {
         let day = Int(floorQuotient(milliseconds, I64(perDay)).0)
-        let rest = Int(milliseconds) - day * perDay
+        // The day may begin before the least I64, but what is left of it is small.
+        let rest = Int(milliseconds) &- day &* perDay
         let made = style == 5 ? F64(milliseconds) / F64(perDay) : serial(day, rest)
         if style != 5 && (made < 1 || made >= 2_958_466) {
             throw RowFailure { row: row, reason: "'\(valueText(Column(chunk), at: row))' is not between 1900 and 9999, which a sheet has" }

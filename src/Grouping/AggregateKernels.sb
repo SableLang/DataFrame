@@ -17,6 +17,10 @@ fn aggregated(_ aggregation: Aggregation, _ chunk: ColumnChunk, _ groups: Groupi
         case .Last                => picked(chunk, endRows(chunk, groups, isFirst: false))
         case .List                => lists(chunk, groups, type)
         case .Quantile(let share) => quantiles(chunk, groups, share)
+        case .Extremes(let count, let isLeast) => {
+            let (rows, ends) = extremeRows(chunk, groups, count, isLeast: isLeast)
+            return listChunk(type, ends, chunk.taking(rows), none)
+        }
         case .Variance(_) | .StandardDeviation(_) => {
             var statistics = RunningStatistics[](repeating: RunningStatistics(), count: groups.count)
             addValues(&statistics, chunk, groups)
@@ -41,8 +45,24 @@ fn rowCounts(_ rowCount: Int, _ groups: Grouping) -> ColumnChunk {
 
 fn validCounts(_ chunk: ColumnChunk, _ groups: Grouping) -> I64[] {
     var counts = I64[](repeating: 0, count: groups.count)
-    forEachValid(chunk) { counts[groups.group(of: $0)] += 1 }
+    addValid(&counts, chunk, groups)
     return counts
+}
+
+/// Each group's number of values to the counts.
+fn addValid(_ counts: inout I64[], _ chunk: ColumnChunk, _ groups: Grouping) {
+    let (ids, step) = (groups.ids, groups.step)
+    if let validity = chunk.validity {
+        for row in 0..<chunk.count {
+            counts[ids[row * step]] += validity[row] ? 1 : 0
+        }
+    } else if step == 0 {
+        counts[ids[0]] += I64(chunk.count)
+    } else {
+        for id in ids {
+            counts[id] += 1
+        }
+    }
 }
 
 fn forEachValid(_ chunk: ColumnChunk, _ body: (Int) -> Void) {
@@ -74,24 +94,9 @@ fn uniqueCounts(_ chunk: ColumnChunk, _ groups: Grouping) -> I64[] {
 
 /// The sum of each group's integers, coefficients or counts.
 fn integerSums(_ chunk: ColumnChunk, _ groups: Grouping) -> WideSums {
-    fn added<T: FixedWidthElement & FixedWidthInteger>(_ type: T.Type) -> WideSums {
-        let values = chunk.values(as: T.self)
-        var sums = WideSums(count: groups.count)
-        forEachValid(chunk) { sums.add(.truncating(values[$0]), to: groups.group(of: $0)) }
-        return sums
-    }
-
-    return match chunk.type.physical {
-        case .I8  => added(I8.self)
-        case .I16 => added(I16.self)
-        case .I32 => added(I32.self)
-        case .I64 => added(I64.self)
-        case .U8  => added(U8.self)
-        case .U16 => added(U16.self)
-        case .U32 => added(U32.self)
-        case .U64 => added(U64.self)
-        default   => added(I128.self)
-    }
+    var sums = WideSums(count: groups.count)
+    sums.add(chunk, groups)
+    return sums
 }
 
 fn floatSums(_ chunk: ColumnChunk, _ groups: Grouping) -> F64[] {
@@ -188,9 +193,48 @@ fn bestRows(_ chunk: ColumnChunk, _ groups: Grouping, isLeast: Bool) -> Int[] {
     }
 }
 
+/// The rows of each group's so many least or greatest values, the best first and equal
+/// ones in their order, and where each group's end and the next's start.
+fn extremeRows(_ chunk: ColumnChunk, _ groups: Grouping, _ most: Int, isLeast: Bool) -> (Int[], I64[]) {
+    // No more room for a group than it has values.
+    let counts = validCounts(chunk, groups)
+    var ends: I64[] = [0]
+    for count in counts {
+        ends.append(ends[ends.count - 1] + I64(smaller(Int(count), most)))
+    }
+
+    if most == 0 || ends[groups.count] == 0 {
+        return ([], ends)
+    }
+
+    let rows = bestRows(chunk, isLeast, isNaNGreatest: true) { isBetter in
+        var rows = Int[](repeating: -1, count: Int(ends[ends.count - 1]))
+        forEachValid(chunk) { row in
+            let group = groups.group(of: row)
+            let (start, last) = (Int(ends[group]), Int(ends[group + 1]) - 1)
+            if rows[last] >= 0 && !isBetter(row, rows[last]) {
+                return
+            }
+
+            // In the place of the last, and then up past all that it is better than.
+            var at = last
+            while at > start && (rows[at - 1] < 0 || isBetter(row, rows[at - 1])) {
+                rows[at] = rows[at - 1]
+                at -= 1
+            }
+
+            rows[at] = row
+        }
+
+        return rows
+    }
+
+    return (rows, ends)
+}
+
 /// What is found by which of two rows, neither of them a null's, has the lesser
-/// value, or the greater.
-fn bestRows(_ chunk: ColumnChunk, _ isLeast: Bool, _ find: @escaping ((Int, Int) -> Bool) -> Int[]) -> Int[] {
+/// value, or the greater. NaN is the worst either way, unless it is the greatest.
+fn bestRows(_ chunk: ColumnChunk, _ isLeast: Bool, isNaNGreatest: Bool = false, _ find: @escaping ((Int, Int) -> Bool) -> Int[]) -> Int[] {
     fn found<K>(_ value: (Int) -> K, _ isBetter: (K, K) -> Bool) -> Int[] {
         return find { isBetter(value($0), value($1)) }
     }
@@ -204,9 +248,12 @@ fn bestRows(_ chunk: ColumnChunk, _ isLeast: Bool, _ find: @escaping ((Int, Int)
         return ordered({ values[$0] }) { $0 < $1 }
     }
 
-    // NaN is the worst either way.
     fn floats<T: FixedWidthElement & FloatingPoint>(_ type: T.Type) -> Int[] {
         let values = chunk.values(as: T.self)
+        if isNaNGreatest {
+            return ordered({ values[$0] }) { isLess($0, $1) }
+        }
+
         return isLeast ? found({ values[$0] }) { isLess($0, $1) } : found({ values[$0] }) { $0 > $1 || ($1 != $1 && $0 == $0) }
     }
 
@@ -265,7 +312,7 @@ fn picked(_ chunk: ColumnChunk, _ rows: Int[:]) -> ColumnChunk {
         data: taken.data,
         bits: taken.bits,
         offsets: taken.offsets,
-        children: taken.children
+        children: taken.parts
     )
 }
 

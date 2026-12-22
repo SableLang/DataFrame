@@ -79,6 +79,33 @@ extension Expr {
     /// ```
     public fn list() -> Expr => Expr(.Aggregate(.List, node))
 
+    /// The so many greatest values as a List, the greatest first, as sorting by
+    /// `descending` has them: NaN is above every number. Fewer where there are not so
+    /// many: nulls are left out. Traps for a count below 0.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("team", ["a", "b", "a", "a"]), Series("score", [2, none, 9, 5])])
+    /// let best = try! frame.grouped(by: [col("team")]).aggregated([col("score").greatest(2)])
+    /// assert(best.columns[1].value(at: 0, as: Column.self)!.toArray(of: Int.self) == [9, 5])
+    /// assert(best.columns[1].value(at: 1, as: Column.self)!.count == 0)
+    /// ```
+    public fn greatest(_ count: Int) -> Expr {
+        precondition(count >= 0, "the greatest \(count) values")
+        return Expr(.Aggregate(.Extremes(count, isLeast: false), node))
+    }
+
+    /// The so many least values as a List, the least first; otherwise as `greatest`.
+    ///
+    /// ```sable
+    /// let frame = try! DataFrame([Series("a", [3, 1, none, 2])])
+    /// let least = try! frame.select([col("a").least(2)])
+    /// assert(least.columns[0].value(at: 0, as: Column.self)!.toArray(of: Int.self) == [1, 2])
+    /// ```
+    public fn least(_ count: Int) -> Expr {
+        precondition(count >= 0, "the least \(count) values")
+        return Expr(.Aggregate(.Extremes(count, isLeast: true), node))
+    }
+
     /// The number that the share of the values, 0 to 1, is below: 0.5 gives
     /// the median. Between two values it is on the line from one to the other,
     /// as in pandas, NumPy and Sable.Math; Polars takes the nearest unless told

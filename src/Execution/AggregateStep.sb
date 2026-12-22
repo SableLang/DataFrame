@@ -31,13 +31,27 @@ struct AggregateStep {
         }
     }
 
-    /// What it comes to for the groups of the evaluator's rows.
-    fn part(_ evaluator: ExprEvaluator, _ groups: Grouping) throws(FrameError) -> AggregatePart {
+    /// Whether it needs no more than some of the rows, which those of more may be.
+    var keepsFew: Bool {
+        get {
+            return match aggregation {
+                case .Some(.UniqueCount) | .Some(.Extremes(_, _)) => true
+                default                                           => false
+            }
+        }
+    }
+
+    /// What it comes to for the groups of the evaluator's rows, or for each row.
+    fn part(_ evaluator: ExprEvaluator, _ groups: Grouping?) throws(FrameError) -> AggregatePart {
         guard let operand, let aggregation else {
-            return .Counts(rowCounts(evaluator.rowCount, groups).values(as: I64.self).toArray())
+            return .Counts(groups.map { rowCounts(evaluator.rowCount, $0).values(as: I64.self).toArray() } ?? [])
         }
 
         let chunk = try evaluator.evaluate(operand).whole
+        guard let groups else {
+            return aggregation.isPick ? .Picked(chunk) : .Rows(chunk)
+        }
+
         if needsRows {
             return .Rows(chunk)
         }

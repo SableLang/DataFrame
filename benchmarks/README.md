@@ -13,6 +13,8 @@ them are compared with each other, and those of TPC-H with its published answers
 - **TPC-H**: queries 1 to 22 at scale factor 1, as
   [polars-benchmark](https://github.com/pola-rs/polars-benchmark) writes them. Every library reads the
   same Parquet files, and the time has that in it.
+- **Wide**: two queries over 4000 columns of 100 rows, whose time is that of planning
+  them.
 
 Polars runs its streaming engine, as db-benchmark has it. Microsoft.Data.Analysis
 groups by one column, and has no median, deviation, correlation or places within a

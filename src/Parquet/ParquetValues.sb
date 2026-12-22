@@ -25,15 +25,26 @@ struct ParquetValues {
 
     /// Adds so many values that a page has after the ones skipped, and the nulls
     /// among them: 'levels' has the definition level of each, where one may be null.
+    /// Of all of these only the chosen are kept, if any are.
     mutating fn add(
         _ bytes: U8[:],
         _ encoding: Int,
         _ dictionary: ColumnChunk?,
         skipping skipped: Int,
         count: Int,
-        levels: I32[]?
+        levels: I32[]?,
+        choosing chosen: Int[]? = none
     ) throws(ParquetFailure) {
         let isCoded = encoding == 2 || encoding == 8
+        let isWhole = levels == none || levels!.count == count
+        if let chosen, !isWhole || (!isCoded && (encoding != 0 || column.storage == .Bits || column.storage.width == none)) {
+            var all = ParquetValues(column)
+            try all.add(bytes, encoding, dictionary, skipping: skipped, count: count, levels: levels)
+            try self.close()
+            chunks.append(try all.finish().taking(chosen))
+            return
+        }
+
         if isCoded != (self.dictionary != none) {
             try self.close()
         }
@@ -44,18 +55,20 @@ struct ParquetValues {
             }
 
             self.dictionary = dictionary
-            let codes = count == 0 ? [] : try self.codes(bytes, dictionary.count, skipped, count)
-            self.place(codes, levels)
+            let codes = count == 0 ? [] : try dictionaryCodes(bytes, dictionary.count, skipped, count)
+            self.place(chosen.map { $0.map { codes[$0] } } ?? codes, levels)
             return
         }
 
         let start = storedCount
-        if count > 0 {
+        if let chosen {
+            try self.store(bytes, column.storage.width!, skipped, count, chosen)
+            storedCount += chosen.count
+        } else if count > 0 {
             try self.store(bytes, encoding, skipped, count)
             storedCount += count
         }
 
-        let isWhole = levels == none || levels!.count == count
         if isWhole && places.isEmpty {
             return
         }
@@ -64,7 +77,7 @@ struct ParquetValues {
             places = (0..<start).toArray()
         }
 
-        self.place(from: start, count, levels)
+        self.place(from: start, storedCount - start, levels)
     }
 
     /// Adds one value as a statistic has it: without its length.
@@ -104,8 +117,11 @@ struct ParquetValues {
     /// Adds the places in a dictionary, and -1 for each null.
     private mutating fn place(_ codes: I32[], _ levels: I32[]?) {
         guard let levels, levels.count != codes.count else {
-            for code in codes {
-                places.append(Int(code))
+            let own = codes.map { Int($0) }
+            if places.isEmpty {
+                places = own
+            } else {
+                places.append(contentsOf: own)
             }
 
             return
@@ -143,25 +159,6 @@ struct ParquetValues {
         }
     }
 
-    private fn codes(_ bytes: U8[:], _ size: Int, _ skipped: Int, _ count: Int) throws(ParquetFailure) -> I32[] {
-        guard let width = bytes.first, width <= 32 else {
-            throw ParquetFailure { reason: "a page has places of \(bytes.isEmpty ? "no" : "\(bytes[0])") bits in a dictionary" }
-        }
-
-        let codes = try runs(bytes[1...], width: Int(width), skipping: skipped, count: count)
-        var most: U32 = 0
-        for code in codes {
-            let code = code unchecked as U32
-            most = code > most ? code : most
-        }
-
-        if Int(most) >= size {
-            throw ParquetFailure { reason: "a page has place \(most) in a dictionary of \(size) values" }
-        }
-
-        return codes
-    }
-
     /// Makes a chunk of what there is.
     private mutating fn close() throws(ParquetFailure) {
         if let dictionary {
@@ -179,6 +176,21 @@ struct ParquetValues {
     }
 
     // MARK: How values are written
+
+    /// The chosen of so many of a width, one after another.
+    private mutating fn store(_ bytes: U8[:], _ width: Int, _ skipped: Int, _ count: Int, _ chosen: Int[]) throws(ParquetFailure) {
+        if (skipped + count) * width > bytes.count {
+            throw fewValues
+        }
+
+        unsafe {
+            bytes.withPointer { start in
+                for at in chosen {
+                    data.write(from: start + (skipped + at) * width, byteCount: width)
+                }
+            }
+        }
+    }
 
     private mutating fn store(_ bytes: U8[:], _ encoding: Int, _ skipped: Int, _ count: Int) throws(ParquetFailure) {
         match (encoding, column.storage) {
@@ -371,4 +383,24 @@ private fn joined(_ bytes: U8[:], _ width: Int, _ skipped: Int, _ count: Int) ->
     }
 
     return made
+}
+
+/// So many places in a dictionary of the size, after the ones skipped.
+fn dictionaryCodes(_ bytes: U8[:], _ size: Int, _ skipped: Int, _ count: Int) throws(ParquetFailure) -> I32[] {
+    guard let width = bytes.first, width <= 32 else {
+        throw ParquetFailure { reason: "a page has places of \(bytes.isEmpty ? "no" : "\(bytes[0])") bits in a dictionary" }
+    }
+
+    let codes = try runs(bytes[1...], width: Int(width), skipping: skipped, count: count)
+    var most: U32 = 0
+    for code in codes {
+        let code = code unchecked as U32
+        most = code > most ? code : most
+    }
+
+    if Int(most) >= size {
+        throw ParquetFailure { reason: "a page has place \(most) in a dictionary of \(size) values" }
+    }
+
+    return codes
 }

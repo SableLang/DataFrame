@@ -24,7 +24,7 @@ struct ParquetStored {
     static fn of(_ leaf: ParquetLeaf, _ levels: ParquetLevels) throws(RowFailure) -> ParquetStored {
         // None of those taken is null.
         let all = levels.chunk
-        let valid = ColumnChunk(type: all.type, count: all.count, validity: none, data: all.data, bits: all.bits, offsets: all.offsets, children: all.children)
+        let valid = ColumnChunk(type: all.type, count: all.count, validity: none, data: all.data, bits: all.bits, offsets: all.offsets, children: all.parts)
         let chunk = levels.places.map { valid.taking($0) } ?? valid
         let (storage, count) = (leaf.storage, chunk.count)
         fn widened<T: FixedWidthElement & FixedWidthInteger>(_ type: T.Type) -> ParquetStored {
@@ -39,7 +39,7 @@ struct ParquetStored {
             case (_, .U16)  => widened(U16.self)
             case (_, .Categorical) => {
                 // The text of each, as readers of other libraries see it.
-                let texts = chunk.children[0].taking(chunk.values(as: I32.self).map { Int($0) })
+                let texts = chunk.parts[0].taking(chunk.data.reinterpreted(as: I32.self).map { Int($0) })
                 return ParquetStored(storage, count, texts.data, offsets: texts.offsets)
             }
             case (.Bytes, _) => ParquetStored(storage, count, chunk.data, offsets: chunk.offsets)

@@ -242,6 +242,21 @@ def main():
     union = pa.table({"u": pa.UnionArray.from_sparse(pa.array([0, 1], pa.int8()), [pa.array([1, 2]), pa.array(["a", "b"])])})
     write("union.arrow", union.to_batches(), union.schema)
 
+    # Views of lists that are out of order; the starts of the last two, which have no values, are
+    # numbers that a test finds and changes.
+    starts, sizes = [2, 1, 4611686018427387905, 4611686018427387906], [1, 1, 1, 0]
+    buffers = [pa.py_buffer(bytes([0b1011])), pa.py_buffer(struct.pack("<4q", *starts)), pa.py_buffer(struct.pack("<4q", *sizes))]
+    views = pa.record_batch([pa.Array.from_buffers(pa.large_list_view(pa.int64()), 4, buffers, children=[pa.array([1, 2, 3])])], ["l"])
+    write("list-views.arrows", [views], views.schema, isFile=False)
+    # Dictionaries with a text twice, one of them with a null too.
+    twice = {name: pa.DictionaryArray.from_arrays(pa.array([0, 1, 2, None, 3, 1], pa.int8()), pa.array(texts)) for name, texts in
+             {"c": ["b", "a", "b", "a"], "d": ["b", None, "b", "a"]}.items()}
+    repeats = pa.record_batch({**twice, "n": pa.array(range(6), pa.int64())})
+    write("repeats.arrows", [repeats], repeats.schema, isFile=False)
+    # Rows without a column, how many of which only the batch says.
+    bare = pa.RecordBatch.from_struct_array(pa.array([{}] * 1031, pa.struct([])))
+    write("no-columns.arrows", [bare], bare.schema, isFile=False)
+
     with open(os.path.join(OUT, "expected.txt"), "w", encoding="utf-8", newline="\n") as out:
         for name in sorted(os.listdir(OUT)):
             if name == "union.arrow":

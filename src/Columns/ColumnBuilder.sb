@@ -104,12 +104,12 @@ public struct ColumnBuilder {
             self.appendCodes(of: chunk)
         } else if type.physical == .Struct {
             for at in 0..<children.count {
-                try children[at].append(contentsOf: chunk.children[at])
+                try children[at].append(contentsOf: chunk.parts[at])
             }
         } else if type.physical == .List {
             let first = chunk.offsets[0]
             let moved = I64(children[0].count) - first
-            try children[0].append(contentsOf: chunk.children[0].sliced(Int(first)..<Int(chunk.offsets[chunk.count])))
+            try children[0].append(contentsOf: chunk.parts[0].sliced(Int(first)..<Int(chunk.offsets[chunk.count])))
             for offset in chunk.offsets[1...] {
                 offsets.append(offset + moved)
             }
@@ -174,8 +174,8 @@ public struct ColumnBuilder {
 
     mutating fn appendCodes(of chunk: ColumnChunk) {
         // Only the categories in use are taken, each looked up once.
-        var known = I32[](repeating: -1, count: chunk.children[0].count)
-        let old = chunk.values(as: I32.self)
+        var known = I32[](repeating: -1, count: chunk.parts[0].count)
+        let old = chunk.data.reinterpreted(as: I32.self)
         for at in 0..<chunk.count {
             if chunk.isNull(at: at) {
                 data.writeI32(0)
@@ -184,7 +184,7 @@ public struct ColumnBuilder {
 
             let code = Int(old[at])
             if known[code] < 0 {
-                known[code] = self.code(of: .load(from: chunk.children[0], at: code))
+                known[code] = self.code(of: .load(from: chunk.parts[0], at: code))
             }
 
             data.writeI32(known[code])

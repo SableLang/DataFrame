@@ -1,0 +1,77 @@
+module DataFrame
+
+import Sable.Serialize
+
+/// A column that a key path of the rows' type names, which knows what its values are:
+/// to compare it with a value of another type does not compile. An operator gives an
+/// `Expr`, and `toExpr` is the column as one, for whatever else takes it.
+///
+/// ```sable
+/// import Sable.Serialize
+///
+/// @derive(Serializable)
+/// struct Trade {
+///     var symbol: String
+///     @serialize(rename: "unit_price")
+///     var price: F64
+///     var count: Int?
+/// }
+///
+/// let trades = try! DataFrame(rows: [
+///     Trade { symbol: "ABC", price: 19.5, count: 3 },
+///     Trade { symbol: "XYZ", price: 5, count: none },
+/// ])
+/// let (price, count) = (try! col(\Trade.price), try! col(\Trade.count))
+/// assert("\(price > 6)" == "col(\"unit_price\") > 6.0")
+/// let dear = try! trades.filter(price > 6).select([col(\Trade.symbol).toExpr(), price * count])
+/// assert(dear.columns[0].toArray(of: String.self) == ["ABC"])
+/// assert(dear.columns[1].toArray(of: F64.self) == [58.5])
+/// ```
+public struct TypedColumn<Value>: ExprOperand {
+    private let name: String
+
+    init(_ name: String) {
+        self.name = name
+    }
+
+    /// The column as `col` with its name gives it.
+    public fn toExpr() -> Expr => col(name)
+}
+
+/// The column of the field that the key path leads to, under the name that
+/// `@derive(Serializable)` writes it by, as `Schema(of:)` has it: a renamed field's
+/// is its other name, and one in a flattened field is a column too.
+///
+/// Throws `FrameError.UnsupportedField`, which names the field, where the key path
+/// leads to no column: to a field that is not written, or that is worked out from
+/// others; and to the case of an enum that has no other. Throws as `Schema(of:)` does
+/// for a type that is no row.
+///
+/// It is found by reading rows of the type that are made for it, so the type's own
+/// `decode`, if any, is called.
+///
+/// ```sable
+/// import Sable.Serialize
+///
+/// @derive(Serializable)
+/// struct City {
+///     var name: String
+///     @serialize(skip)
+///     var note: Int = 0
+/// }
+///
+/// assert("\(try! col(\City.name) == "Prague")" == "col(\"name\") == \"Prague\"")
+/// do {
+///     _ = try col(\City.note)
+/// } catch {
+///     assert(error.description() == "field 'note' makes no column: it is not written, or worked out from other fields, or has the one value")
+/// }
+/// ```
+public fn col<Root: Serializable, Value: Serializable>(_ path: KeyPath<Root, Value>) throws(FrameError) -> TypedColumn<Value> {
+    return TypedColumn(try columnName(of: path))
+}
+
+/// As of a field that always has a value: a null is one that is none.
+public fn col<Root: Serializable, Value: Serializable>(_ path: KeyPath<Root, Value?>) throws(FrameError) -> TypedColumn<Value> {
+    return TypedColumn(try columnName(of: path))
+}

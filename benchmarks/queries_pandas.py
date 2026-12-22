@@ -32,12 +32,20 @@ JOIN = {
     "5": lambda x, y: x.merge(y, on="id3"),
 }
 
+WIDE = {
+    "1": lambda x: (x + 1)[lambda y: y["c0"] > 3],
+    "2": lambda x: x.groupby("c0", **KEPT).agg({n: "sum" for n in x.columns[1:]}),
+}
+
 
 def prepare(data, suite, name):
     """A function that runs the query and gives its result, a frame. The tables of
     db-benchmark are in memory before; those of TPC-H are read each time."""
     if suite == "tpch":
         return tpc_h(data, name)
+    if suite == "wide":
+        x = pd.DataFrame({f"c{at}": [row % 7 for row in range(100)] for at in range(4000)})
+        return lambda: WIDE[name](x)
     if suite.startswith("groupby"):
         x = pd.read_feather(data / f"{suite}.arrow")
         return lambda: GROUPBY[name](x)

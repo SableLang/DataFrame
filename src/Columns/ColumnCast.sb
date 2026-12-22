@@ -73,6 +73,13 @@ fn valueText(_ column: Column, at index: Int) -> String {
         return "null"
     }
 
+    // A Duration may be longer than Sable's.
+    if case .Duration(let unit) = column.type, let count = try! castColumn(column.sliced(index..<index + 1), to: .I64, orNull: true).value(at: 0, as: Int.self) {
+        if count.checkedMul(unit.nanoseconds) == none {
+            return "\(count)\(unit.symbol)"
+        }
+    }
+
     let text = try! castColumn(column.sliced(index..<index + 1), to: .String, orNull: true)
     return text.value(at: 0, as: String.self) ?? (column.isNull(at: index) ? "null" : "a value")
 }

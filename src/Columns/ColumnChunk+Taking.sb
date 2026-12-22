@@ -12,8 +12,8 @@ extension ColumnChunk {
         }
 
         if type.physical == .Struct {
-            let parts = children.map { $0.taking(rows) }
-            return ColumnChunk(type: type, count: rows.count, validity: validity, data: data, bits: bits, offsets: [], children: parts)
+            let taken = parts.map { $0.taking(rows) }
+            return ColumnChunk(type: type, count: rows.count, validity: validity, data: data, bits: bits, offsets: [], children: taken)
         }
 
         if type.physical == .List {
@@ -28,7 +28,7 @@ extension ColumnChunk {
                 ends.append(I64(elements.count))
             }
 
-            return ColumnChunk(type: type, count: rows.count, validity: validity, data: data, bits: bits, offsets: ends, children: [children[0].taking(elements)])
+            return ColumnChunk(type: type, count: rows.count, validity: validity, data: data, bits: bits, offsets: ends, children: [parts[0].taking(elements)])
         }
 
         if type.physical == .Binary {
@@ -69,7 +69,7 @@ extension ColumnChunk {
             default => pick(0 as I128)
         }
 
-        return ColumnChunk(type: type, count: rows.count, validity: validity, data: taken, bits: bits, offsets: [], children: children)
+        return ColumnChunk(type: type, count: rows.count, validity: validity, data: taken, bits: bits, offsets: [], children: self.parts)
     }
 }
 

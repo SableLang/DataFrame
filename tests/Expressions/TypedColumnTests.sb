@@ -1,0 +1,124 @@
+module TypedColumnTests
+
+import DataFrame
+import Sable.Math
+import Sable.Serialize
+import Sable.Testing
+import Sable.Time
+
+@derive(Serializable)
+enum Side {
+    Buy,
+    Sell,
+}
+
+@derive(Serializable)
+enum Only {
+    One,
+}
+
+@derive(Serializable)
+struct Place {
+    var town: String
+    var floor: I16
+}
+
+/// Two fields have each other's names in their columns.
+@derive(Serializable)
+struct Order {
+    @serialize(rename: "price")
+    var cost: F64
+
+    @serialize(rename: "cost")
+    var price: Decimal
+
+    var isOpen: Bool
+    var side: Side
+    var day: Date
+    var at: UtcDateTime
+    var local: LocalDateTime
+    var took: Duration
+    var raw: U8[]
+    var count: Int?
+    var small: U8
+    var part: F32
+
+    @serialize(flatten)
+    var place: Place
+
+    var only: Only
+
+    @serialize(skip)
+    var note: String = ""
+
+    var double: F64 => cost * 2
+    var same: Int? => count
+}
+
+@derive(Serializable)
+@serialize(renameAll: .SnakeCase)
+struct Visit {
+    var firstName: String
+    var pageCount: Int
+}
+
+fn text(_ body: () throws(FrameError) -> Expr) -> String {
+    do {
+        return "\(try body())"
+    } catch {
+        return error.description()
+    }
+}
+
+@test
+fn aKeyPathNamesTheColumnOfItsField() {
+    let found = [
+        text { () throws(FrameError) in try col(\Order.isOpen).toExpr() },
+        text { () throws(FrameError) in try col(\Order.side).toExpr() },
+        text { () throws(FrameError) in try col(\Order.day).toExpr() },
+        text { () throws(FrameError) in try col(\Order.at).toExpr() },
+        text { () throws(FrameError) in try col(\Order.local).toExpr() },
+        text { () throws(FrameError) in try col(\Order.took).toExpr() },
+        text { () throws(FrameError) in try col(\Order.raw).toExpr() },
+        text { () throws(FrameError) in try col(\Order.count).toExpr() },
+        text { () throws(FrameError) in try col(\Order.small).toExpr() },
+        text { () throws(FrameError) in try col(\Order.part).toExpr() },
+    ]
+    let names = ["isOpen", "side", "day", "at", "local", "took", "raw", "count", "small", "part"]
+    expect(found == names.map { "\(col($0))" }, "\(found)")
+}
+
+@test
+fn aRenamedFieldIsItsColumn() {
+    expect(text { () throws(FrameError) in try col(\Order.cost).toExpr() } == "col(\"price\")")
+    expect(text { () throws(FrameError) in try col(\Order.price).toExpr() } == "col(\"cost\")")
+    expect(text { () throws(FrameError) in try col(\Visit.firstName).toExpr() } == "col(\"first_name\")")
+    expect(text { () throws(FrameError) in try col(\Visit.pageCount).toExpr() } == "col(\"page_count\")")
+    expect(text { () throws(FrameError) in try col(\Order.place.town).toExpr() } == "col(\"town\")")
+    expect(text { () throws(FrameError) in try col(\Order.place.floor).toExpr() } == "col(\"floor\")")
+}
+
+@test
+fn whatIsNoColumnIsAnErrorThatNamesIt() {
+    let reason = "makes no column: it is not written, or worked out from other fields, or has the one value"
+    expect(text { () throws(FrameError) in try col(\Order.note).toExpr() } == "field 'note' \(reason)")
+    expect(text { () throws(FrameError) in try col(\Order.double).toExpr() } == "field 'double' \(reason)")
+    expect(text { () throws(FrameError) in try col(\Order.only).toExpr() } == "field 'only' \(reason)")
+    // This has the very values of a column.
+    expect(text { () throws(FrameError) in try col(\Order.same).toExpr() } == "col(\"count\")")
+}
+
+@test
+fn operatorsGiveTheExpressionsOfTheirNames() throws {
+    let (count, cost) = (try col(\Order.count), try col(\Order.cost))
+    let (n, x) = (col("count"), col("price"))
+    let made = [
+        count == 3, count != 3, count < 3, count <= 3, count > 3, count >= 3, 3 == count, 3 < count, count + 1, count - 1, count * 2, count / 2, count % 2, 1 - count,
+        cost == cost, cost < cost, cost * count, cost - count, cost + n, n >= cost,
+    ]
+    let expected = [
+        n == 3, n != 3, n < 3, n <= 3, n > 3, n >= 3, 3 == n, 3 < n, n + 1, n - 1, n * 2, n / 2, n % 2, 1 - n,
+        x == x, x < x, x * n, x - n, x + n, n >= x,
+    ]
+    expect(made.map { "\($0)" } == expected.map { "\($0)" })
+}

@@ -1,0 +1,61 @@
+module DataFrame
+
+/// About how many rows a step of a query gives, before it has run: only good for the
+/// choice between ways to the same result.
+struct RowEstimate {
+    let rows: F64
+
+    /// How many there would be without any filter: about as many as the keys of a join
+    /// have values.
+    let whole: F64
+
+    /// None where a file does not say how many rows it has.
+    static fn of(_ node: PlanNode) -> RowEstimate? {
+        var inputs: RowEstimate[] = []
+        for input in node.inputs {
+            guard let one = RowEstimate.of(input) else {
+                return none
+            }
+
+            inputs.append(one)
+        }
+
+        match node.operation {
+            case .Scan(let step) => {
+                guard let rows = step.source.expectedRows else {
+                    return none
+                }
+
+                return RowEstimate { rows: step.condition == none ? rows : rows * shareKept, whole: rows }
+            }
+            case .Filter(_)       => return RowEstimate { rows: inputs[0].rows * shareKept, whole: inputs[0].whole }
+            case .Aggregate(_, _) => return RowEstimate { rows: inputs[0].rows * shareKept, whole: inputs[0].whole }
+            case .Join(let step) => {
+                let (left, right) = (inputs[0], inputs[1])
+                let whole = most(left.whole, right.whole)
+                let matched = left.rows * right.rows / most(least(left.whole, right.whole), 1)
+                let rows = match step.kind {
+                    case .Semi | .Anti => least(left.rows, most(matched, left.rows * shareKept))
+                    case .Inner        => matched
+                    case .Left         => most(matched, left.rows)
+                    case .Right        => most(matched, right.rows)
+                    case .Full         => left.rows + right.rows
+                }
+
+                return RowEstimate { rows: least(rows, most(whole, left.rows + right.rows)), whole: whole }
+            }
+            case .CrossJoin(_)      => return RowEstimate { rows: inputs[0].rows * inputs[1].rows, whole: inputs[0].whole * inputs[1].whole }
+            case .Concatenate(_, _) => return RowEstimate { rows: inputs.reduce(0) { $0 + $1.rows }, whole: inputs.reduce(0) { $0 + $1.whole } }
+            case .Slice(_)          => return RowEstimate { rows: inputs[0].rows * shareKept, whole: inputs[0].whole }
+            case .Opaque(_)         => return none
+            default                 => return inputs[0]
+        }
+    }
+}
+
+private fn most(_ a: F64, _ b: F64) -> F64 => a > b ? a : b
+
+private fn least(_ a: F64, _ b: F64) -> F64 => a < b ? a : b
+
+/// What a filter may leave, or groups there may be, of all rows.
+private let shareKept: F64 = 0.2

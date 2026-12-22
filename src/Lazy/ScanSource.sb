@@ -10,8 +10,15 @@ protocol ScanSource {
     /// Whether its rows are in memory, so that reading them again costs nothing.
     var isAtHand: Bool { get }
 
+    /// How many rows it says it has; none where only reading them tells.
+    var expectedRows: F64? { get }
+
     /// Whether the other has the same rows, for sure.
     fn isSame(as other: any ScanSource) -> Bool
+
+    /// Whether what it reads has none of the rows where the condition does not hold, so
+    /// that nobody has to look at them, or have the columns for it.
+    fn filters(by condition: Expr) -> Bool
 
     /// What reads the columns of the names, in their order. The rows are divided as
     /// the options say, and are the same for any. Rows where the condition does not

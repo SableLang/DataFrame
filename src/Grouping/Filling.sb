@@ -1,0 +1,28 @@
+module DataFrame
+
+import Sable.Concurrency
+
+/// So many numbers, of which each thread stores those of some ranges, every one of
+/// them.
+fn filled(_ count: Int, degree: Int, _ fill: @Sendable (Range<Int>, RawPtr<Int>) -> Void) -> Int[] {
+    var made = Int[](repeating: 0, count: count)
+    unsafe {
+        made.withMutablePointer { place in
+            ranges(of: count, degree: degree).parallel.withDegree(degree).withGrain(1).forEach { fill($0, place) }
+        }
+    }
+
+    return made
+}
+
+/// Rows divided for threads to take some each; all of them together where there are few,
+/// or one thread.
+fn ranges(of count: Int, degree: Int) -> Range<Int>[] {
+    if degree == 1 || count <= rangeSize {
+        return [0..<count]
+    }
+
+    return (0..<((count + rangeSize - 1) / rangeSize)).map { ($0 * rangeSize)..<smaller(($0 + 1) * rangeSize, count) }
+}
+
+private let rangeSize: Int = 1 << 16

@@ -556,3 +556,16 @@ fn queriesMakeTheSameFrame() {
         }
     }
 }
+
+@test
+fn equalPartsAreFoundAmongMany() throws {
+    let names = (0..<300).map { "c\($0)" }
+    let frame = try DataFrame(names.map { Series($0, [1, 2]) })
+    var each = names.map { (col($0) + 1).renamed("\($0)b") }
+    each.append((col("c7") + 1).renamed("again"))
+    each.append((col("c7") + 2).renamed("other"))
+    let query = frame.lazy().withColumns(each)
+    let text = try query.explain()
+    expect(text.contains("once: col(\"c7\") + 1") && !text.contains("col(\"c8\") + 1,  once"))
+    expect(try query.collect().toCsv() == query.collect(optimized: false).toCsv())
+}

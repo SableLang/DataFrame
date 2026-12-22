@@ -29,7 +29,7 @@ extension Expr {
     /// ```
     public fn contains(_ pattern: any Pattern) -> Expr {
         return self.text("contains(\(patternText(pattern)))", pattern) { pattern in
-            .Test({ $0.contains(pattern!) })
+            .searching(pattern!, .Anywhere) { $0.contains(pattern!) }
         }
     }
 
@@ -41,7 +41,7 @@ extension Expr {
     /// ```
     public fn hasPrefix(_ pattern: any Pattern) -> Expr {
         return self.text("hasPrefix(\(patternText(pattern)))", pattern) { pattern in
-            .Test({ $0.hasPrefix(pattern!) })
+            .searching(pattern!, .Start) { $0.hasPrefix(pattern!) }
         }
     }
 
@@ -53,7 +53,7 @@ extension Expr {
     /// ```
     public fn hasSuffix(_ pattern: any Pattern) -> Expr {
         return self.text("hasSuffix(\(patternText(pattern)))", pattern) { pattern in
-            .Test({ $0.hasSuffix(pattern!) })
+            .searching(pattern!, .End) { $0.hasSuffix(pattern!) }
         }
     }
 

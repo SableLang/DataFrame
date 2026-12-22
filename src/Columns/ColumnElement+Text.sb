@@ -27,8 +27,9 @@ extension String: ColumnElement {
 
     public static fn load(from chunk: ColumnChunk, at index: Int) -> String {
         if chunk.type == .Categorical {
+            // The text is the same whether another category has it too.
             let code = Int(I32.load(from: chunk, at: index))
-            return .load(from: chunk.children[0], at: code)
+            return .load(from: chunk.parts[0], at: code)
         }
 
         // A chunk's text was checked to be UTF-8 when it was made.
