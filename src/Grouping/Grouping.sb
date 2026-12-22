@@ -6,7 +6,7 @@ import Sable.Concurrency
 /// rows.
 struct Grouping {
     // The group of each row, or one for them all, with a step of 0.
-    let ids: Int[]
+    let ids: Int[:]
     let step: Int
 
     /// How many groups there are.
@@ -20,6 +20,21 @@ struct Grouping {
 
     fn group(of row: Int) -> Int => ids[row * step]
 
+    /// The group of each row by other numbers, of which there is one for each group.
+    fn renumbered(_ numbers: Int[:]) -> Int[] {
+        let ids = ids
+        var made = Int[](repeating: 0, count: ids.count)
+        unsafe {
+            made.withMutablePointer { place in
+                for row in 0..<ids.count {
+                    place.store(numbers[ids[row]], at: row)
+                }
+            }
+        }
+
+        return made
+    }
+
     /// The rows grouped by their values in every chunk, which has one for each:
     /// null is a value, every NaN is the same, and 0 is -0.
     static fn by(_ chunks: ColumnChunk[:], degree: Int = 1) -> Grouping {
@@ -28,86 +43,102 @@ struct Grouping {
         }
 
         // The values of a row as one number, as if each were a digit of it.
-        var (keys, limit) = numbered(chunks[0], degree)
-        for chunk in chunks[1...] {
-            let (next, size) = numbered(chunk, degree)
-            if limit > (1 << 62) / larger(size, 1) {
+        var keys = Int[](repeating: 0, count: chunks[0].count)
+        var limit = 1
+        for chunk in chunks {
+            var digits = numbered(chunk, degree)
+            if limit > (1 << 62) / larger(digits.limit, 1) {
                 // Too large: both are below the row count after.
                 let before = distinct(keys, below: limit, degree: degree)
-                (keys, limit) = (before.ids, before.count)
-                if limit > (1 << 62) / larger(size, 1) {
-                    let own = distinct(next, below: size, degree: degree)
-                    for row in 0..<keys.count {
-                        keys[row] = keys[row] * own.count + own.ids[row]
-                    }
-
-                    limit *= own.count
-                    continue
+                (keys, limit) = (before.ids.toArray(), before.count)
+                if limit > (1 << 62) / larger(digits.limit, 1) {
+                    var own = Int[](repeating: 0, count: keys.count)
+                    digits.add(to: &own, degree)
+                    digits = Digits(distinct(own, below: digits.limit, degree: degree))
                 }
             }
 
-            let upper = keys
-            keys = filled(upper.count, degree: degree) { rows, place in
-                for row in rows {
-                    unsafe {
-                        place.store(upper[row] * size + next[row], at: row)
-                    }
-                }
-            }
-
-            limit *= size
+            digits.add(to: &keys, degree)
+            limit *= digits.limit
         }
 
         return distinct(keys, below: limit, degree: degree)
     }
 }
 
-/// A number for each row below the limit, the same for equal values.
-private fn numbered(_ chunk: ColumnChunk, _ degree: Int) -> (Int[], limit: Int) {
-    if let direct = digits(chunk, degree) {
-        return direct
-    }
+/// A number for each row, the same for equal values.
+private struct Digits {
+    /// They are all below it.
+    let limit: Int
 
-    let groups = byValue(chunk, degree: degree)
-    return (groups.ids, limit: groups.count)
-}
+    // Adds those of some rows to the numbers that there are, times the limit.
+    private let fill: @Sendable (Range<Int>, RawPtr<Int>) -> Void
 
-/// The same, worked out from each value alone; none where it cannot be.
-private fn digits(_ chunk: ColumnChunk, _ degree: Int) -> (Int[], limit: Int)? {
-    fn made(_ limit: Int, _ key: @Sendable (Int) -> Int) -> (Int[], limit: Int) {
-        let keys = filled(chunk.count, degree: degree) { rows, place in
-            guard let validity = chunk.validity else {
+    init(_ chunk: ColumnChunk, below limit: Int, _ key: @escaping @Sendable (Int) -> Int) {
+        guard let validity = chunk.validity else {
+            self.limit = limit
+            fill = { rows, place in
                 for row in rows {
                     unsafe {
-                        place.store(key(row), at: row)
+                        place.store(place.load(at: row) * limit + key(row), at: row)
                     }
                 }
-
-                return
             }
 
+            return
+        }
+
+        self.limit = limit + 1
+        fill = { rows, place in
             for row in rows {
                 unsafe {
-                    place.store(validity[row] ? key(row) : limit, at: row)
+                    place.store(place.load(at: row) * (limit + 1) + (validity[row] ? key(row) : limit), at: row)
                 }
             }
         }
-
-        return (keys, limit: chunk.validity == none ? limit : limit + 1)
     }
 
-    fn integers<T: FixedWidthElement & FixedWidthInteger & Sendable>(_ type: T.Type) -> (Int[], limit: Int)? {
+    init(_ groups: Grouping) {
+        let (ids, count) = (groups.ids, groups.count)
+        limit = count
+        fill = { rows, place in
+            for row in rows {
+                unsafe {
+                    place.store(place.load(at: row) * count + ids[row], at: row)
+                }
+            }
+        }
+    }
+
+    /// Makes each number the one of a digit more, which is this one's.
+    fn add(to keys: inout Int[], _ degree: Int) {
+        let count = keys.count
+        unsafe {
+            keys.withMutablePointer { place in
+                ranges(of: count, degree: degree).parallel.withDegree(degree).withGrain(1).forEach { fill($0, place) }
+            }
+        }
+    }
+}
+
+private fn numbered(_ chunk: ColumnChunk, _ degree: Int) -> Digits {
+    return digits(chunk, degree) ?? Digits(byValue(chunk, degree: degree))
+}
+
+/// The same, worked out from each value alone; none where it cannot be.
+private fn digits(_ chunk: ColumnChunk, _ degree: Int) -> Digits? {
+    fn integers<T: FixedWidthElement & FixedWidthInteger & Sendable>(_ type: T.Type) -> Digits? {
         let values = chunk.values(as: T.self)
         guard let (least, count) = span(values, chunk, degree: degree) else {
             return none
         }
 
-        return made(count) { Int.truncating(values[$0]) &- Int.truncating(least) }
+        return Digits(chunk, below: count) { Int.truncating(values[$0]) &- Int.truncating(least) }
     }
 
     if chunk.type == .Categorical {
         let codes = chunk.values(as: I32.self)
-        return made(chunk.children[0].count) { Int(codes[$0]) }
+        return Digits(chunk, below: chunk.children[0].count) { Int(codes[$0]) }
     }
 
     return match chunk.type.physical {
@@ -137,19 +168,22 @@ fn distinct(_ keys: Int[:], below limit: Int, degree: Int = 1) -> Grouping {
     }
 
     var known = I32[](repeating: -1, count: limit)
-    var ids: Int[] = []
+    var ids = Int[](repeating: 0, count: keys.count)
     var firsts: Int[] = []
-    ids.reserveCapacity(keys.count)
-    for row in 0..<keys.count {
-        let key = keys[row]
-        var id = Int(known[key])
-        if id < 0 {
-            id = firsts.count
-            known[key] = I32(id)
-            firsts.append(row)
-        }
+    unsafe {
+        ids.withMutablePointer { place in
+            for row in 0..<keys.count {
+                let key = keys[row]
+                var id = Int(known[key])
+                if id < 0 {
+                    id = firsts.count
+                    known[key] = I32(id)
+                    firsts.append(row)
+                }
 
-        ids.append(id)
+                place.store(id, at: row)
+            }
+        }
     }
 
     return Grouping { ids: ids, step: 1, count: firsts.count, firsts: firsts }
@@ -268,8 +302,22 @@ fn byValue(_ chunk: ColumnChunk, degree: Int = 1) -> Grouping {
         return grouped { values[$0] }
     }
 
-    if let (keys, limit) = digits(chunk, degree) {
-        return distinct(keys, below: limit, degree: degree)
+    if let digits = digits(chunk, degree) {
+        var keys = Int[](repeating: 0, count: chunk.count)
+        digits.add(to: &keys, degree)
+        return distinct(keys, below: digits.limit, degree: degree)
+    }
+
+    if let keys = shortTexts(chunk) {
+        return distinct(keys, degree: degree)
+    }
+
+    if chunk.type.physical == .Binary && chunk.count < 1 << 31 {
+        // Right unless two that differ have one hash, which a look at each tells.
+        let groups = distinct(chunk.hashes(degree), degree: degree)
+        if chunk.isEqual(to: groups.renumbered(groups.firsts), degree) {
+            return groups
+        }
     }
 
     return match chunk.type.physical {
@@ -303,6 +351,43 @@ fn byValue(_ chunk: ColumnChunk, degree: Int = 1) -> Grouping {
         }
     }
 }
+
+/// Texts and bytes that are all short as a number each: the bytes, and above them how many
+/// there are. A null has one that no text does.
+private fn shortTexts(_ chunk: ColumnChunk) -> Int[]? {
+    if chunk.type.physical != .Binary || chunk.count >= 1 << 31 {
+        return none
+    }
+
+    let (offsets, data, validity) = (chunk.offsets, chunk.data, chunk.validity)
+    if (0..<chunk.count).contains(where: { offsets[$0 + 1] - offsets[$0] > I64(shortText) }) {
+        return none
+    }
+
+    var keys = Int[](repeating: -1, count: chunk.count)
+    unsafe {
+        keys.withMutablePointer { place in
+            for row in 0..<chunk.count {
+                if let validity, !validity[row] {
+                    continue
+                }
+
+                let (start, end) = (Int(offsets[row]), Int(offsets[row + 1]))
+                var key = end - start
+                for at in start..<end {
+                    key = (key << 8) | Int(data[at])
+                }
+
+                place.store(key, at: row)
+            }
+        }
+    }
+
+    return keys
+}
+
+/// The most bytes that a number has beside how many they are.
+private let shortText: Int = 7
 
 /// How many rows are worth the place that each thread needs for a number.
 private let rowsPerPlace: Int = 2

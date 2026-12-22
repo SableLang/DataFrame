@@ -6,11 +6,23 @@ struct GroupedMorsel {
 
     /// The groups' keys, and the group of each row; none where each row is kept as a
     /// group of its own, as hardly any are alike.
-    let keys: ColumnChunk[]
+    private(set) var keys: ColumnChunk[]
     let groups: Grouping?
     let parts: AggregatePart[]
 
+    /// How many rows are in each group; empty where each row is one.
+    let counts: I64[]
+
     var groupCount: Int => groups?.count ?? rowCount
+
+    /// Without the keys, once they are among those of all.
+    var withoutKeys: GroupedMorsel {
+        get {
+            var made = self
+            made.keys = []
+            return made
+        }
+    }
 
     var byteCount: Int {
         get {

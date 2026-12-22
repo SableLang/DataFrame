@@ -131,4 +131,4 @@ struct Pipeline {
 }
 
 /// A few, so that one that takes longer does not keep the others waiting.
-private let morselsPerThread: Int = 4
+private let morselsPerThread: Int = 8

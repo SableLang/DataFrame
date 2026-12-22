@@ -17,6 +17,12 @@ struct NumberTable {
     private let places: I32[]
     private let numbers: Int[]
 
+    // A bit for each hash of some of its upper bits, set where a number has it: most
+    // numbers that are not there are told by it, in far less than the places take. Empty
+    // where it would be no smaller than a cache.
+    private let filter: U64[]
+    private let filterShift: Int
+
     /// How many ids there are.
     var count: Int => numbers.count
 
@@ -72,13 +78,15 @@ struct NumberTable {
             }
         }
 
-        return (NumberTable { bits: bits, starts: starts, shifts: shifts, places: places, numbers: numbers }, ids)
+        let (filter, filterShift) = hashFilter(numbers)
+        return (NumberTable { bits: bits, starts: starts, shifts: shifts, places: places, numbers: numbers, filter: filter, filterShift: filterShift }, ids)
     }
 
     /// The id of each number where the bit is set, -1 for one that has none.
     fn ids(of keys: Int[], where isThere: Bitmap?) -> Int[] {
         // Not the properties: threads would count that they hold them.
         let (bits, starts, shifts, places, numbers) = (bits, starts, shifts, places, numbers)
+        let (filter, filterShift) = (filter, U64(filterShift))
         let upper = 64 - bits
         var ids = Int[](repeating: -1, count: keys.count)
         for row in 0..<keys.count {
@@ -88,6 +96,13 @@ struct NumberTable {
 
             let key = keys[row]
             let hash = scattered(key)
+            if !filter.isEmpty {
+                let bit = hash >> filterShift
+                if ((filter[Int.truncating(bit >> 6)] >> (bit & 63)) & 1) == 0 {
+                    continue
+                }
+            }
+
             let part = bits == 0 ? 0 : .truncating(hash >> upper)
             let (start, shift) = (starts[part], shifts[part])
             let last = (1 << (64 - shift)) - 1
@@ -154,6 +169,33 @@ private struct NumberPart {
         }
     }
 }
+
+/// The bits of the numbers' hashes, some for each number, and how far a hash is shifted to
+/// be the place of its own.
+private fn hashFilter(_ numbers: Int[]) -> (U64[], Int) {
+    if numbers.isEmpty || numbers.count > mostFiltered {
+        return ([], 63)
+    }
+
+    var bits = 6
+    while 1 << bits < bitsPerNumber * numbers.count {
+        bits += 1
+    }
+
+    let shift = 64 - bits
+    var filter = U64[](repeating: 0, count: 1 << (bits - 6))
+    for number in numbers {
+        let bit = scattered(number) >> U64(shift)
+        filter[Int.truncating(bit >> 6)] |= 1 << (bit & 63)
+    }
+
+    return (filter, shift)
+}
+
+private let bitsPerNumber: Int = 8
+
+/// More have more bits than a thread's cache.
+private let mostFiltered: Int = 1 << 20
 
 /// The rows of each part, ascending: those of some rows, then those of the next.
 private fn numberParts(_ keys: Int[], _ isThere: Bitmap?, _ bits: Int, _ degree: Int) -> I32[][][] {

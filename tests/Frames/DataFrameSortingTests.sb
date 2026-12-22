@@ -141,3 +141,12 @@ fn anySortIsStableAndInOrder() {
         }
     }
 }
+
+@test
+fn textsAreSortedByEveryByte() throws {
+    // Alike in their first eight bytes, or only longer by zero bytes.
+    let texts = ["abcdefgh\0", "abcdefghz", "abc\0", "", "abcdefgh", "abc", "\0", "abcdefgha", "é", "abc"]
+    expect(try order(Column(texts)) { $0.ascending() } == [3, 6, 5, 9, 2, 4, 0, 7, 1, 8])
+    // Equal ones keep their order both ways.
+    expect(try order(Column(texts)) { $0.descending() } == [8, 1, 7, 0, 4, 2, 5, 9, 6, 3])
+}

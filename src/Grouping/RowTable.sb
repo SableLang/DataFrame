@@ -24,7 +24,7 @@ struct RowTable {
     /// The first row with the same number as this, which may be itself.
     mutating fn first(_ keys: Int[:], _ row: Int) -> Int {
         let key = keys[row]
-        var at = Int.truncating((scattered(key) << partBits) >> shift)
+        var at = Int.truncating((scattered(key) << mostPartBits) >> shift)
         while rows[at] >= 0 {
             let known = Int(rows[at])
             if keys[known] == key {
@@ -48,7 +48,7 @@ struct RowTable {
         var more = I32[](repeating: -1, count: rows.count * 4)
         for row in rows {
             if row >= 0 {
-                var at = Int.truncating((scattered(keys[Int(row)]) << partBits) >> shift)
+                var at = Int.truncating((scattered(keys[Int(row)]) << mostPartBits) >> shift)
                 while more[at] >= 0 {
                     at = (at + 1) & (more.count - 1)
                 }
@@ -87,12 +87,12 @@ fn distinct(_ keys: Int[:], degree: Int) -> Grouping {
     var ids = Int[](repeating: 0, count: count)
     unsafe {
         ids.withMutablePointer { place in
-            (0..<(1 << partBits)).toArray().parallel.withDegree(degree).withGrain(1).forEach { own in
-                var table = RowTable()
-                for rows in parts {
-                    for row in rows[own] {
-                        place.store(table.first(keys, Int(row)), at: Int(row))
-                    }
+            (0..<(1 << partBits(count))).toArray().parallel.withDegree(degree).withGrain(1).forEach { part in
+                let (own, rows) = numbers(of: part, parts)
+                // To grow costs more than room for what may all be different.
+                var table = RowTable(room: own.count)
+                for at in 0..<rows.count {
+                    place.store(Int(rows[table.first(own, at)]), at: Int(rows[at]))
                 }
             }
         }
@@ -100,8 +100,8 @@ fn distinct(_ keys: Int[:], degree: Int) -> Grouping {
 
     // Each first row gets its number, below 0 to tell it from the others' first rows,
     // and then every other row its first one's.
-    let (firstRows, ranges) = (ids, ranges(of: count, degree: degree))
-    let own = ranges.parallel.withDegree(degree).withGrain(1).map { $0.filter { firstRows[$0] == $0 } }
+    let ranges = ranges(of: count, degree: degree)
+    let own = firstRows(ids, ranges, degree)
     var starts: Int[] = []
     for rows in own {
         starts.append(firsts.count)
@@ -137,6 +137,11 @@ fn distinct(_ keys: Int[:], degree: Int) -> Grouping {
     return Grouping { ids: ids, step: 1, count: firsts.count, firsts: firsts }
 }
 
+/// The rows of each range that are the first with their number, by the first of each row.
+private fn firstRows(_ firsts: Int[:], _ ranges: Range<Int>[], _ degree: Int) -> Int[][] {
+    return ranges.parallel.withDegree(degree).withGrain(1).map { $0.filter { firsts[$0] == $0 } }
+}
+
 /// Whether two of the numbers are the same, worked out on so many threads.
 fn hasRepeats(_ keys: Int[:], degree: Int) -> Bool {
     let count = keys.count
@@ -145,35 +150,86 @@ fn hasRepeats(_ keys: Int[:], degree: Int) -> Bool {
     }
 
     let parts = divided(keys, degree: degree)
-    return (0..<(1 << partBits)).toArray().parallel.withDegree(degree).withGrain(1).contains(where: { own in
-        var table = RowTable(room: (count >> partBits) + (count >> (partBits + 3)))
-        for rows in parts {
-            for row in rows[own] {
-                if table.first(keys, Int(row)) != Int(row) {
-                    return true
+    return (0..<(1 << partBits(count))).toArray().parallel.withDegree(degree).withGrain(1).contains(where: { part in
+        let (own, _) = numbers(of: part, parts)
+        var table = RowTable(room: own.count)
+        return (0..<own.count).contains(where: { table.first(own, $0) != $0 })
+    })
+}
+
+/// The numbers of some rows, those of each part together.
+private struct DividedNumbers {
+    let numbers: Int[]
+    let rows: I32[]
+
+    /// Where each part's begin, and the last one's end.
+    let starts: Int[]
+}
+
+/// The part's numbers, and the rows that have them, ascending. They lie together, so that
+/// to look one up reads no more than a cache holds.
+private fn numbers(of part: Int, _ parts: DividedNumbers[]) -> (Int[], I32[]) {
+    let count = parts.reduce(0) { $0 + $1.starts[part + 1] - $1.starts[part] }
+    var own: Int[] = []
+    var rows: I32[] = []
+    own.reserveCapacity(count)
+    rows.reserveCapacity(count)
+    for one in parts {
+        own.append(contentsOf: one.numbers[one.starts[part]..<one.starts[part + 1]])
+        rows.append(contentsOf: one.rows[one.starts[part]..<one.starts[part + 1]])
+    }
+
+    return (own, rows)
+}
+
+/// The numbers divided among parts, equal ones in the same: those of some rows, then
+/// those of the next.
+private fn divided(_ keys: Int[:], degree: Int) -> DividedNumbers[] {
+    let bits = partBits(keys.count)
+    return ranges(of: keys.count, degree: degree).parallel.withDegree(degree).withGrain(1).map { range in
+        let shift = U64(64 - bits)
+        var starts = Int[](repeating: 0, count: (1 << bits) + 1)
+        for row in range {
+            starts[Int.truncating(scattered(keys[row]) >> shift) + 1] += 1
+        }
+
+        for part in 0..<(1 << bits) {
+            starts[part + 1] += starts[part]
+        }
+
+        var next = starts
+        var numbers = Int[](repeating: 0, count: range.count)
+        var rows = I32[](repeating: 0, count: range.count)
+        unsafe {
+            next.withMutablePointer { free in
+                numbers.withMutablePointer { number in
+                    rows.withMutablePointer { place in
+                        for row in range {
+                            let key = keys[row]
+                            let part = Int.truncating(scattered(key) >> shift)
+                            let to = free.load(at: part)
+                            free.store(to + 1, at: part)
+                            number.store(key, at: to)
+                            place.store(I32(row), at: to)
+                        }
+                    }
                 }
             }
         }
 
-        return false
-    })
+        return DividedNumbers { numbers: numbers, rows: rows, starts: starts }
+    }
 }
 
-/// The rows whose numbers are in each part, ascending: those of some rows, then those
-/// of the next.
-private fn divided(_ keys: Int[:], degree: Int) -> I32[][][] {
-    return ranges(of: keys.count, degree: degree).parallel.withDegree(degree).withGrain(1).map { own in
-        var rows = I32[][](repeating: [], count: 1 << partBits)
-        for part in 0..<rows.count {
-            rows[part].reserveCapacity((own.count >> partBits) * 9 / 8)
-        }
-
-        for row in own {
-            rows[Int.truncating(scattered(keys[row]) >> partShift)].append(I32(row))
-        }
-
-        return rows
+/// The parts of so many numbers are 2 to the power of this, each small enough for a
+/// thread's cache.
+private fn partBits(_ count: Int) -> Int {
+    var bits = leastPartBits
+    while bits < mostPartBits && count >> bits > numbersPerPart {
+        bits += 1
     }
+
+    return bits
 }
 
 /// Spreads numbers near each other, over the upper bits most of all.
@@ -183,8 +239,9 @@ fn scattered(_ key: Int) -> U64 {
 }
 
 private let leastBits: Int = 10
-private let partBits: Int = 5
-private let partShift: Int = 64 - partBits
+private let leastPartBits: Int = 5
+private let mostPartBits: Int = 10
+private let numbersPerPart: Int = 1 << 13
 
 /// Fewer are grouped sooner by one thread.
 private let fewKeys: Int = 1 << 17

@@ -303,7 +303,7 @@ private fn categoryRanks(_ chunk: ColumnChunk) -> ColumnChunk {
 
 /// The ranks of the rows of some partitions, by their places: as whole numbers, or else
 /// as means.
-private fn rankedPart(_ chunk: ColumnChunk, _ partitions: RowPartitions, _ own: Range<Int>, _ ids: Int[], _ method: RankMethod, _ isDescending: Bool) -> (I64[], F64[]) {
+private fn rankedPart(_ chunk: ColumnChunk, _ partitions: RowPartitions, _ own: Range<Int>, _ ids: Int[:], _ method: RankMethod, _ isDescending: Bool) -> (I64[], F64[]) {
     // The partitions' values side by side, and which of the partitions each is in.
     let (from, to) = (partitions.starts[own.lowerBound], partitions.starts[own.upperBound])
     let rows = (from..<to).map { partitions.row(at: $0) }

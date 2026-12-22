@@ -13,36 +13,32 @@ struct FloatSums {
     }
 
     mutating fn add(_ chunk: ColumnChunk, _ groups: Grouping) {
-        let values = chunk.values(as: F64.self)
-        let (ids, step, validity) = (groups.ids, groups.step, chunk.validity)
-        for row in 0..<values.count {
-            if let validity, !validity[row] {
-                continue
-            }
-
-            self.add(values[row], to: ids[row * step])
-        }
-    }
-
-    /// Adds the values of the rows in the share, each to its group there.
-    mutating fn add(_ chunk: ColumnChunk, _ share: GroupShare) {
         let (values, validity) = (chunk.values(as: F64.self), chunk.validity)
-        let (places, ids) = (share.places, share.ids)
-        for at in 0..<ids.count {
-            let row = places[at]
-            if let validity, !validity[row] {
-                continue
+        let (ids, step, count) = (groups.ids, groups.step, sums.count)
+        // Not by the arrays, which would be asked for each value whether they are shared.
+        var (sums, lost) = (self.sums, self.lost)
+        (self.sums, self.lost) = ([], [])
+        unsafe {
+            sums.withMutablePointer { sum in
+                lost.withMutablePointer { loss in
+                    for row in 0..<values.count {
+                        if let validity, !validity[row] {
+                            continue
+                        }
+
+                        let (value, group) = (values[row], ids[row * step])
+                        precondition(group >= 0 && group < count, "a group past those there are")
+                        let before = sum.load(at: group)
+                        let next = before + value
+                        let own = before.abs() >= value.abs() ? (before - next) + value : (value - next) + before
+                        loss.store(loss.load(at: group) + own, at: group)
+                        sum.store(next, at: group)
+                    }
+                }
             }
-
-            self.add(values[row], to: ids[at])
         }
-    }
 
-    private mutating fn add(_ value: F64, to group: Int) {
-        let sum = sums[group]
-        let next = sum + value
-        lost[group] += sum.abs() >= value.abs() ? (sum - next) + value : (value - next) + sum
-        sums[group] = next
+        (self.sums, self.lost) = (sums, lost)
     }
 
     mutating fn grow(to count: Int) {

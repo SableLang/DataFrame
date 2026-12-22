@@ -1,0 +1,81 @@
+module DataFrame
+
+/// A morsel's groups, or its rows, divided among parts by the group of each among all.
+struct GroupShares {
+    // Those of each part, one part after another: where they are in the morsel, and
+    // the number of their group in the part.
+    private let places: I32[]
+    private let ids: Int[]
+    private let starts: Int[]
+
+    /// Where each is among those of the parts; empty where there is one part.
+    private let ends: I32[]
+
+    /// There are 2 to the power of `bits` parts.
+    init(_ groups: Int[:], bits: Int) {
+        if bits == 0 {
+            places = (0..<groups.count).map { I32($0) }
+            ids = groups.toArray()
+            starts = [0, groups.count]
+            ends = []
+            return
+        }
+
+        let last = (1 << bits) - 1
+        var starts = Int[](repeating: 0, count: last + 2)
+        for group in groups {
+            starts[(group & last) + 1] += 1
+        }
+
+        for part in 0...last {
+            starts[part + 1] += starts[part]
+        }
+
+        var next = starts
+        var places = I32[](repeating: 0, count: groups.count)
+        var ids = Int[](repeating: 0, count: groups.count)
+        var ends = I32[](repeating: 0, count: groups.count)
+        unsafe {
+            places.withMutablePointer { place in
+                ids.withMutablePointer { id in
+                    ends.withMutablePointer { end in
+                        next.withMutablePointer { free in
+                            for at in 0..<groups.count {
+                                let group = groups[at]
+                                let to = free.load(at: group & last)
+                                free.store(to + 1, at: group & last)
+                                place.store(I32(at), at: to)
+                                id.store(group >> bits, at: to)
+                                end.store(I32(to), at: at)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        self.places = places
+        self.ids = ids
+        self.starts = starts
+        self.ends = ends
+    }
+
+    /// Those of the part.
+    subscript(part: Int) -> GroupShare {
+        get {
+            let own = starts[part]..<starts[part + 1]
+            return GroupShare { places: places[own], ids: ids[own] }
+        }
+    }
+
+    /// The values with those of each part together, so that whoever adds up a part's goes
+    /// through no others.
+    fn divided(_ chunk: ColumnChunk) -> ColumnChunk => ends.isEmpty ? chunk : chunk.moved(to: ends, from: places)
+
+    /// Of values that are divided so, those of the part, and the groups of them, of which
+    /// the part has so many.
+    fn values(_ chunk: ColumnChunk, of part: Int, count: Int) -> (ColumnChunk, Grouping) {
+        let own = starts[part]..<starts[part + 1]
+        return (own.count == chunk.count ? chunk : chunk.sliced(own), Grouping { ids: ids[own], step: 1, count: count, firsts: [] })
+    }
+}

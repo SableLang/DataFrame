@@ -16,7 +16,7 @@ struct ParquetValues {
 
     // Where each value is, in the dictionary or in what is stored, -1 for a null. Empty
     // while what is stored is all of them.
-    private var places: Int[] = []
+    private var places: I32[] = []
     private var dictionary: ColumnChunk? = none
 
     init(_ column: ParquetColumn) {
@@ -45,7 +45,8 @@ struct ParquetValues {
             return
         }
 
-        if isCoded != (self.dictionary != none) {
+        // Places in what is stored are in 32 bits.
+        if isCoded != (self.dictionary != none) || storedCount > (1 << 31) - 1 - count {
             try self.close()
         }
 
@@ -56,7 +57,17 @@ struct ParquetValues {
 
             self.dictionary = dictionary
             let codes = count == 0 ? [] : try dictionaryCodes(bytes, dictionary.count, skipped, count)
-            self.place(chosen.map { $0.map { codes[$0] } } ?? codes, levels)
+            if let chosen {
+                var own = I32[](repeating: 0, count: chosen.count)
+                for at in 0..<chosen.count {
+                    own[at] = codes[chosen[at]]
+                }
+
+                self.place(own, levels)
+            } else {
+                self.place(codes, levels)
+            }
+
             return
         }
 
@@ -74,7 +85,7 @@ struct ParquetValues {
         }
 
         if places.isEmpty {
-            places = (0..<start).toArray()
+            places = (0..<start).map { I32($0) }
         }
 
         self.place(from: start, storedCount - start, levels)
@@ -117,11 +128,10 @@ struct ParquetValues {
     /// Adds the places in a dictionary, and -1 for each null.
     private mutating fn place(_ codes: I32[], _ levels: I32[]?) {
         guard let levels, levels.count != codes.count else {
-            let own = codes.map { Int($0) }
             if places.isEmpty {
-                places = own
+                places = codes
             } else {
-                places.append(contentsOf: own)
+                places.append(contentsOf: codes)
             }
 
             return
@@ -131,7 +141,7 @@ struct ParquetValues {
         var at = 0
         for level in levels {
             if level == full {
-                places.append(Int(codes[at]))
+                places.append(codes[at])
                 at += 1
             } else {
                 places.append(-1)
@@ -144,7 +154,7 @@ struct ParquetValues {
     private mutating fn place(from start: Int, _ count: Int, _ levels: I32[]?) {
         guard let levels, levels.count != count else {
             for at in start..<(start + count) {
-                places.append(at)
+                places.append(I32(at))
             }
 
             return
@@ -154,7 +164,7 @@ struct ParquetValues {
         var next = start
         for level in levels {
             let isThere = level == full
-            places.append(isThere ? next : -1)
+            places.append(isThere ? I32(next) : -1)
             next += isThere ? 1 : 0
         }
     }
@@ -162,7 +172,7 @@ struct ParquetValues {
     /// Makes a chunk of what there is.
     private mutating fn close() throws(ParquetFailure) {
         if let dictionary {
-            chunks.append(picked(dictionary, places))
+            chunks.append(coded(dictionary, places))
         } else if storedCount > 0 || !places.isEmpty {
             let values = try parquetChunk(column, data.takeBytes(), ends, bits.finish(), storedCount)
             chunks.append(places.isEmpty ? values : spread(values, places))
@@ -183,10 +193,31 @@ struct ParquetValues {
             throw fewValues
         }
 
-        unsafe {
-            bytes.withPointer { start in
-                for at in chosen {
-                    data.write(from: start + (skipped + at) * width, byteCount: width)
+        // A write for each has more to do than to copy it.
+        match width {
+            case 4 => {
+                var own = U32[](repeating: 0, count: chosen.count)
+                for at in 0..<chosen.count {
+                    own[at] = bytes.readU32(at: (skipped + chosen[at]) * 4, endian: .Little)
+                }
+
+                data.write(bytes: own.bytes)
+            }
+            case 8 => {
+                var own = U64[](repeating: 0, count: chosen.count)
+                for at in 0..<chosen.count {
+                    own[at] = bytes.readU64(at: (skipped + chosen[at]) * 8, endian: .Little)
+                }
+
+                data.write(bytes: own.bytes)
+            }
+            default => {
+                unsafe {
+                    bytes.withPointer { start in
+                        for at in chosen {
+                            data.write(from: start + (skipped + at) * width, byteCount: width)
+                        }
+                    }
                 }
             }
         }
@@ -345,9 +376,9 @@ struct ParquetValues {
 private let fewValues: ParquetFailure = ParquetFailure { reason: "a page has fewer values than it says" }
 
 /// All of the values in their order, and a null for each -1.
-private fn spread(_ values: ColumnChunk, _ places: Int[]) -> ColumnChunk {
+private fn spread(_ values: ColumnChunk, _ places: I32[]) -> ColumnChunk {
     if values.type.physical != .Binary {
-        return picked(values, places)
+        return coded(values, places)
     }
 
     // The bytes stay as they are: a null has none.
@@ -356,7 +387,7 @@ private fn spread(_ values: ColumnChunk, _ places: Int[]) -> ColumnChunk {
     ends.reserveCapacity(places.count + 1)
     var last: I64 = 0
     for place in places {
-        last = place < 0 ? last : offsets[place + 1]
+        last = place < 0 ? last : offsets[Int(place) + 1]
         ends.append(last)
     }
 
@@ -368,6 +399,46 @@ private fn spread(_ values: ColumnChunk, _ places: Int[]) -> ColumnChunk {
         bits: values.bits,
         offsets: ends,
         children: []
+    )
+}
+
+/// The values at the places, a null for each -1.
+private fn coded(_ values: ColumnChunk, _ places: I32[]) -> ColumnChunk {
+    guard values.type != .Bool, let width = values.type.physical.byteWidth, values.validity == none, values.count > 0 else {
+        return picked(values, places.map { Int($0) })
+    }
+
+    fn pick<T: PlainData>(_ zero: T) -> U8[:] {
+        let stored = values.data.reinterpreted(as: T.self)
+        var made = T[](repeating: zero, count: places.count)
+        unsafe {
+            made.withMutablePointer { place in
+                for at in 0..<places.count {
+                    place.store(stored[larger(Int(places[at]), 0)], at: at)
+                }
+            }
+        }
+
+        return made.bytes
+    }
+
+    let data = match width {
+        case 1  => pick(0 as U8)
+        case 2  => pick(0 as U16)
+        case 4  => pick(0 as U32)
+        case 8  => pick(0 as U64)
+        default => pick(0 as I128)
+    }
+
+    let hasNull = places.contains(where: { $0 < 0 })
+    return ColumnChunk(
+        type: values.type,
+        count: places.count,
+        validity: hasNull ? packed(places.count) { places[$0] >= 0 } : none,
+        data: data,
+        bits: values.bits,
+        offsets: [],
+        children: values.parts
     )
 }
 

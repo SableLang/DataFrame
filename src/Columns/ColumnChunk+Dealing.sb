@@ -1,0 +1,53 @@
+module DataFrame
+
+import Sable.Concurrency
+
+extension ColumnChunk {
+    /// The first value of each chunk, then the second of each, and so on, so many in all.
+    /// There are 2 to the power of `bits` chunks, those before with one more at most.
+    static fn dealt(_ chunks: ColumnChunk[], count: Int, bits: Int, degree: Int) -> ColumnChunk {
+        precondition(chunks.count == 1 << bits && chunks.reduce(0) { $0 + $1.count } == count, "the chunks have other values")
+        let first = chunks[0]
+        if bits == 0 {
+            return first
+        }
+
+        let isPlain = first.type != .Bool && first.type != .Categorical && chunks.allSatisfy { $0.validity == none }
+        guard isPlain, let width = first.type.physical.byteWidth else {
+            var starts = [0]
+            for chunk in chunks {
+                starts.append(starts[starts.count - 1] + chunk.count)
+            }
+
+            return Column(first.type, ofChecked: chunks).whole.taking((0..<count).map { starts[$0 & (chunks.count - 1)] + ($0 >> bits) })
+        }
+
+        fn dealt<T: PlainData & Sendable>(_ zero: T) -> U8[:] {
+            var made = T[](repeating: zero, count: count)
+            unsafe {
+                made.withMutablePointer { place in
+                    (0..<chunks.count).toArray().parallel.withDegree(degree).withGrain(1).forEach { part in
+                        let values = chunks[part].data.reinterpreted(as: T.self)
+                        let own = chunks[part].count
+                        precondition(own == 0 || ((own - 1) << bits) + part < count, "a chunk has more than its share")
+                        for at in 0..<own {
+                            place.store(values[at], at: (at << bits) + part)
+                        }
+                    }
+                }
+            }
+
+            return made.bytes
+        }
+
+        let data = match width {
+            case 1  => dealt(0 as U8)
+            case 2  => dealt(0 as U16)
+            case 4  => dealt(0 as U32)
+            case 8  => dealt(0 as U64)
+            default => dealt(0 as I128)
+        }
+
+        return ColumnChunk(type: first.type, count: count, validity: none, data: data, bits: first.bits, offsets: [], children: [])
+    }
+}

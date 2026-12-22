@@ -30,7 +30,7 @@ fn aggregated(_ aggregation: Aggregation, _ chunk: ColumnChunk, _ groups: Groupi
     }
 }
 
-fn rowCounts(_ rowCount: Int, _ groups: Grouping) -> ColumnChunk {
+fn rowCounts(_ rowCount: Int, _ groups: Grouping) -> I64[] {
     var counts = I64[](repeating: 0, count: groups.count)
     if groups.step == 0 {
         counts[0] = I64(rowCount)
@@ -40,7 +40,7 @@ fn rowCounts(_ rowCount: Int, _ groups: Grouping) -> ColumnChunk {
         }
     }
 
-    return numbers(.I64, counts, none)
+    return counts
 }
 
 fn validCounts(_ chunk: ColumnChunk, _ groups: Grouping) -> I64[] {

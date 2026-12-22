@@ -57,12 +57,22 @@ extension ParquetColumnPages {
                 continue
             }
 
-            for index in 0..<codes.count {
-                let code = Int(codes[index])
-                if held[code < 0 ? held.count - 1 : code] {
-                    made.append(start + own.lowerBound + index)
+            // Each is stored, and gone past only where it holds: a branch would be guessed
+            // wrong as often as not.
+            let count = made.count
+            var found = count
+            made.append(repeating: 0, count: codes.count)
+            unsafe {
+                made.withMutablePointer { place in
+                    for index in 0..<codes.count {
+                        let code = Int(codes[index])
+                        place.store(start + own.lowerBound + index, at: found)
+                        found += held[code < 0 ? held.count - 1 : code] ? 1 : 0
+                    }
                 }
             }
+
+            made.removeLast(count + codes.count - found)
         }
 
         return made
