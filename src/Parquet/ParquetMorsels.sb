@@ -1,5 +1,7 @@
 module DataFrame
 
+import Sable.Concurrency
+
 /// The rows of a Parquet file, one row group after another, each in ranges of rows.
 struct ParquetMorsels: MorselReader {
     private let reading: ParquetReading
@@ -34,13 +36,7 @@ struct ParquetMorsels: MorselReader {
                     break
                 }
 
-                let (index, own) = groups[next]
-                next += 1
-                let group = reading.open(own, index, degree: options.degree)
-                let ranges = group.failure == none ? group.ranges(size, most: most) : [0..<group.rowCount]
-                for range in ranges.reversed() {
-                    waiting.append(ParquetMorsel { reading: reading, group: group, rows: range })
-                }
+                self.open(count - morsels.count)
             }
 
             morsels.append(waiting.removeLast())
@@ -52,6 +48,25 @@ struct ParquetMorsels: MorselReader {
 
         isBegun = true
         return morsels
+    }
+
+    /// Opens as many of the next row groups as there may be need of for so many morsels,
+    /// each on a thread; one alone, on a thread for each column.
+    private mutating fn open(_ count: Int) {
+        let rows = larger(groups[next].1.rowCount, 1)
+        let own = groups[next..<smaller(next + larger(count / larger(rows / size, 1), 1), groups.count)].toArray()
+        let (reading, size, most) = (reading, size, most)
+        let degree = own.count > 1 ? 1 : options.degree
+        next += own.count
+        let opened = own.parallel.withDegree(options.degree).withGrain(1).map { index, group in
+            let made = reading.open(group, index, degree: degree)
+            let ranges = made.failure == none ? made.ranges(size, most: most) : [0..<made.rowCount]
+            return ranges.map { ParquetMorsel { reading: reading, group: made, rows: $0 } }
+        }
+
+        for morsels in opened.reversed() {
+            waiting.append(contentsOf: morsels.reversed())
+        }
     }
 }
 

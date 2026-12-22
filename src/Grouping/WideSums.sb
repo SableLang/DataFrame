@@ -24,7 +24,7 @@ struct WideSums {
     /// Adds those of another's groups that are in the share.
     mutating fn add(_ other: WideSums, _ share: GroupShare) {
         for at in 0..<share.ids.count {
-            let (place, group) = (share.places[at], share.ids[at])
+            let (place, group) = (Int(share.places[at]), share.ids[at])
             self.add(other.sums[place], to: group)
             passes[group] += other.passes[place]
         }

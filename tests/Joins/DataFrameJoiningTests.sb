@@ -330,3 +330,22 @@ fn manyKeysAreFoundWhereverTheyAre() throws {
     let lost = try left.joined(with: right.withColumns([col("k") + 1]), on: [col("k")], kind: .Anti)
     expect(lost.rowCount == count)
 }
+
+@test
+fn fewOfManyKeysAreFound() throws {
+    // Most of the left's keys are not on the right, whatever their bits.
+    let far = (0..<1000).map { ($0 * 1_000_003 &* 7_919_000_000_001) ^ ($0 << 50) }
+    let right = try DataFrame([Series("k", far), Series("b", (0..<1000).map { $0 })])
+    let keys = (0..<100_000).map { $0 % 97 == 0 ? far[$0 % 1000] : far[$0 % 1000] &+ 1 &+ $0 }
+    let left = try DataFrame([Series("k", keys)])
+    var known: Dictionary<Int, Bool> = [:]
+    for key in far {
+        known[key] = true
+    }
+
+    let found = try left.joined(with: right, on: [col("k")])
+    expect(found.columns[0].toArray(of: Int.self).map { $0! } == keys.filter { known[$0] != none })
+    expect(found.rowCount >= 1000)
+    let lost = try left.joined(with: right, on: [col("k")], kind: .Anti)
+    expect(lost.columns[0].toArray(of: Int.self).map { $0! } == keys.filter { known[$0] == none })
+}

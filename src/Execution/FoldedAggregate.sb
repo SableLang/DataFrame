@@ -28,13 +28,12 @@ struct FoldedAggregate {
             case .Counts(var counts) => {
                 counts.append(contentsOf: I64[](repeating: 0, count: count - counts.count))
                 for morsel in morsels {
-                    let share = morsel.groups[part]
-                    match morsel.morsel.parts[place] {
-                        case .Counts(let own)  => addCounts(&counts, own, share)
-                        case .Rows(let values) => addValid(&counts, values, share)
-                        default                => { }
+                    if case .Counts(let own) = morsel.parts[place] {
+                        addCounts(&counts, own, morsel.groups[part])
                     }
                 }
+
+                eachRows(morsels, place, part, count) { chunk, rows, morsel in addValid(&counts, chunk, rows, morsel, part) }
 
                 made.state = .Counts(counts)
             }
@@ -42,18 +41,16 @@ struct FoldedAggregate {
                 sums.grow(to: count)
                 counts.append(contentsOf: I64[](repeating: 0, count: count - counts.count))
                 for morsel in morsels {
-                    let share = morsel.groups[part]
-                    match morsel.morsel.parts[place] {
-                        case .Integers(let own, let ownCounts) => {
-                            sums.add(own, share)
-                            addCounts(&counts, ownCounts, share)
-                        }
-                        case .Rows(let values) => {
-                            sums.add(values.taking(share.places), share.grouping(count: count))
-                            addValid(&counts, values, share)
-                        }
-                        default => { }
+                    if case .Integers(let own, let ownCounts) = morsel.parts[place] {
+                        let share = morsel.groups[part]
+                        sums.add(own, share)
+                        addCounts(&counts, ownCounts, share)
                     }
+                }
+
+                eachRows(morsels, place, part, count) { chunk, rows, morsel in
+                    sums.add(chunk, rows)
+                    addValid(&counts, chunk, rows, morsel, part)
                 }
 
                 made.state = .Integers(sums, counts)
@@ -61,30 +58,21 @@ struct FoldedAggregate {
             case .Floats(var sums, var counts) => {
                 sums.grow(to: count)
                 counts.append(contentsOf: I64[](repeating: 0, count: count - counts.count))
-                for morsel in morsels {
-                    guard case .Rows(let chunk) = morsel.morsel.parts[place] else {
-                        continue
-                    }
-
-                    if morsel.rows.isEmpty {
-                        sums.add(chunk, .whole)
-                        addValid(&counts, chunk, .whole)
-                    } else {
-                        sums.add(chunk, morsel.rows[part])
-                        addValid(&counts, chunk, morsel.rows[part])
-                    }
+                eachRows(morsels, place, part, count) { chunk, rows, morsel in
+                    sums.add(chunk, rows)
+                    addValid(&counts, chunk, rows, morsel, part)
                 }
 
                 made.state = .Floats(sums, counts)
             }
             case .Spreads(var statistics) => {
                 statistics.append(contentsOf: RunningStatistics[](repeating: RunningStatistics(), count: count - statistics.count))
-                eachRows(morsels, place, part, count) { addValues(&statistics, $0, $1) }
+                eachRows(morsels, place, part, count) { chunk, rows, _ in addValues(&statistics, chunk, rows) }
                 made.state = .Spreads(statistics)
             }
             case .Pairs(var statistics) => {
                 statistics.append(contentsOf: PairStatistics[](repeating: PairStatistics(), count: count - statistics.count))
-                eachRows(morsels, place, part, count) { addPairs(&statistics, $0, $1) }
+                eachRows(morsels, place, part, count) { chunk, rows, _ in addPairs(&statistics, chunk, rows) }
                 made.state = .Pairs(statistics)
             }
             case .Picked(let before) => {
@@ -92,9 +80,9 @@ struct FoldedAggregate {
                 var chunks = before == none ? [] : [before!]
                 var ids = (0..<(before?.count ?? 0)).map { $0 }
                 for morsel in morsels {
-                    if case .Picked(let own) = morsel.morsel.parts[place] {
+                    if case .Picked(let own) = morsel.parts[place] {
                         let share = morsel.groups[part]
-                        chunks.append(share.places.count == own.count ? own : own.taking(share.places))
+                        chunks.append(share.places.count == own.count ? own : own.taking(share.places.map { Int($0) }))
                         ids.append(contentsOf: share.ids)
                     }
                 }
@@ -103,7 +91,7 @@ struct FoldedAggregate {
                 made.state = .Picked(pickedValues(step.aggregation!, all, Grouping { ids: ids, step: 1, count: count, firsts: [] }))
             }
             case .Rows(var chunks, var ids, let compacted) => {
-                eachRows(morsels, place, part, count) { chunk, rows in
+                eachRows(morsels, place, part, count) { chunk, rows, _ in
                     chunks.append(chunk)
                     if rows.step == 0 {
                         ids.append(contentsOf: Int[](repeating: 0, count: chunk.count))
@@ -211,37 +199,34 @@ private union AggregateState {
 
 private fn addCounts(_ counts: inout I64[], _ other: I64[], _ share: GroupShare) {
     for at in 0..<share.ids.count {
-        counts[share.ids[at]] += other.isEmpty ? 1 : other[share.places[at]]
+        counts[share.ids[at]] += other.isEmpty ? 1 : other[Int(share.places[at])]
     }
 }
 
-private fn addValid(_ counts: inout I64[], _ values: ColumnChunk, _ share: GroupShare) {
-    guard let validity = values.validity else {
-        for id in share.ids {
-            counts[id] += 1
-        }
-
-        return
-    }
-
-    for at in 0..<share.ids.count {
-        counts[share.ids[at]] += validity[share.places[at]] ? 1 : 0
+/// How many of the part's values of the morsel each group has: all of its rows, if none
+/// is null.
+private fn addValid(_ counts: inout I64[], _ values: ColumnChunk, _ rows: Grouping, _ morsel: PlacedMorsel, _ part: Int) {
+    if values.validity == none {
+        addCounts(&counts, morsel.counts, morsel.groups[part])
+    } else {
+        addValid(&counts, values, rows)
     }
 }
 
-/// The part's rows of each morsel, with the group of each among the part's.
-private fn eachRows(_ morsels: PlacedMorsel[], _ place: Int, _ part: Int, _ count: Int, _ body: (ColumnChunk, Grouping) -> Void) {
+/// The part's values of each morsel that has one for each row, with their groups.
+private fn eachRows(_ morsels: PlacedMorsel[], _ place: Int, _ part: Int, _ count: Int, _ body: (ColumnChunk, Grouping, PlacedMorsel) -> Void) {
     for morsel in morsels {
-        guard case .Rows(let chunk) = morsel.morsel.parts[place] else {
+        guard case .Rows(let divided) = morsel.parts[place] else {
             continue
         }
 
-        if morsel.rows.isEmpty {
-            body(chunk, .whole)
-        } else {
-            let share = morsel.rows[part]
-            body(share.places.count == chunk.count ? chunk : chunk.taking(share.places), share.grouping(count: count))
+        guard let rows = morsel.rows else {
+            body(divided, .whole, morsel)
+            continue
         }
+
+        let (chunk, groups) = rows.values(divided, of: part, count: count)
+        body(chunk, groups, morsel)
     }
 }
 

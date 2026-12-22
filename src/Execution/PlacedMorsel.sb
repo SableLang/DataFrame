@@ -2,22 +2,48 @@ module DataFrame
 
 /// A morsel whose groups have been found among those of all.
 struct PlacedMorsel {
-    let morsel: GroupedMorsel
+    let rowCount: Int
 
-    /// Its groups, and its rows, by the part; the rows are none where nothing goes by
-    /// them, or all are in one group.
-    let groups: GroupShare[]
-    let rows: GroupShare[]
+    /// How many rows each of its groups has; empty where that is one.
+    let counts: I64[]
+
+    /// Its groups by the part.
+    let groups: GroupShares
+
+    /// Its rows by the part; none where nothing goes by them, or all are in one group.
+    let rows: GroupShares?
+
+    /// What each aggregate came to in it; a value of each row is where `rows` has it.
+    let parts: AggregatePart[]
 
     /// Given the group of each of the morsel's own among all.
-    init(_ morsel: GroupedMorsel, _ numbers: Int[:], bits: Int, needsRows: Bool) {
-        self.morsel = morsel
-        groups = GroupShare.all(numbers, bits: bits)
-        guard let own = morsel.groups else {
-            rows = groups
+    init(_ morsel: GroupedMorsel, _ numbers: Int[:], bits: Int) {
+        rowCount = morsel.rowCount
+        counts = morsel.counts
+        let groups = GroupShares(numbers, bits: bits)
+        self.groups = groups
+        let hasRows = morsel.parts.contains(where: { part in
+            if case .Rows(_) = part {
+                return true
+            }
+
+            return false
+        })
+
+        if !hasRows || morsel.groups?.step == 0 {
+            rows = none
+            parts = morsel.parts
             return
         }
 
-        rows = needsRows && own.step != 0 ? GroupShare.all(own.ids.map { numbers[$0] }, bits: bits) : []
+        let shares = morsel.groups.map { GroupShares($0.renumbered(numbers), bits: bits) } ?? groups
+        rows = shares
+        parts = morsel.parts.map { part in
+            if case .Rows(let chunk) = part {
+                return .Rows(shares.divided(chunk))
+            }
+
+            return part
+        }
     }
 }

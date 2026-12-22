@@ -62,9 +62,43 @@ fn sortedRows(_ rows: Int[:], by chunk: ColumnChunk, isDescending: Bool) -> Int[
         case .F32    => floats(F32.self)
         case .F64    => floats(F64.self)
         case .Bool   => sortedRows(rows, isDescending, { chunk.bits[$0] }) { !$0 && $1 }
-        case .Binary => sortedRows(rows, isDescending, { U8[:].load(from: chunk, at: $0) }) { precedes($0, $1) }
+        case .Binary => sortedTexts(rows, by: chunk, isDescending: isDescending)
         default      => preconditionFailure("\(chunk.type) has no order")
     }
+}
+
+/// By the texts' or bytes' first eight, as one number, and by the rest only where those are
+/// the same.
+private fn sortedTexts(_ rows: Int[:], by chunk: ColumnChunk, isDescending: Bool) -> Int[] {
+    let (offsets, data) = (chunk.offsets, chunk.data)
+    var keyed: KeyedRow<U64>[] = []
+    keyed.reserveCapacity(rows.count)
+    for row in rows {
+        let (start, end) = (Int(offsets[row]), Int(offsets[row + 1]))
+        var key: U64 = 0
+        if start + 8 <= end {
+            key = data.readU64(at: start, endian: .Big)
+        } else {
+            for at in 0..<8 {
+                key = (key << 8) | (start + at < end ? U64(data[start + at]) : 0)
+            }
+        }
+
+        keyed.append(KeyedRow { key: key, row: row })
+    }
+
+    // A text with zero bytes at its end has the number of the one without them.
+    fn isBefore(_ a: KeyedRow<U64>, _ b: KeyedRow<U64>) -> Bool {
+        return a.key != b.key ? a.key < b.key : precedes(U8[:].load(from: chunk, at: a.row), U8[:].load(from: chunk, at: b.row))
+    }
+
+    if isDescending {
+        keyed.sort(by: (a, b) => isBefore(b, a))
+    } else {
+        keyed.sort(by: (a, b) => isBefore(a, b))
+    }
+
+    return keyed.map { $0.row }
 }
 
 fn sortedRows<K>(_ rows: Int[:], _ isDescending: Bool, _ key: (Int) -> K, _ before: (K, K) -> Bool) -> Int[] {

@@ -257,3 +257,65 @@ fn manyGroupsAreThoseOfEachRow() throws {
         expect((0..<made.rowCount).allSatisfy { "\(first[$0]!) \(second[$0]:?)" == expected[$0].0 })
     }
 }
+
+@test
+fn textsAreGroupedWhateverTheirLength() throws {
+    // Short enough to be a number, longer, and those that differ only by zero bytes.
+    let short = ["", "\0", none, "a", "a\0", "", "\0a", none, "a", "abcdefg"]
+    let long = ["", "abcdefgh", none, "abcdefgh\0", "abcdefghé", "abcdefgh", "ébcdefgh", none, "abcdefgh\0\0", ""]
+    for texts in [short, long] {
+        let frame = try DataFrame([Series("k", texts), Series("bytes", texts.map { $0.map { $0.utf8.toArray()[0...] } } as U8[:]?[])])
+        let expected = counted(texts.map { "\($0:?)" })
+        for name in ["k", "bytes"] {
+            let made = try frame.grouped(by: [col(name)]).aggregated([Expr.rowCount.renamed("n")])
+            expect(made.columns[1].toArray(of: Int.self) == expected.map { $0.1 }, name)
+        }
+    }
+}
+
+@test
+fn everyColumnOfManyGroupsIsOfItsRows() throws {
+    // Many groups on several threads, whose keys and aggregates are put together from
+    // parts: of numbers, texts, Bools and nulls.
+    let count = 200_000
+    let k = (0..<count).map { ($0 * 7919) % 50_021 }
+    let frame = try DataFrame([
+        Series("k", k),
+        Series("text", k.map { $0 % 7 == 0 ? none : "a longer text \($0)" } as String?[]),
+        Series("flag", k.map { $0 % 5 == 0 ? none : $0 % 2 == 0 } as Bool?[]),
+        Series("v", (0..<count).map { $0 % 3 == 0 ? none : $0 } as Int?[]),
+        Series("w", (0..<count).map { $0 % 1000 }),
+    ])
+    let v = col("v")
+    let w = col("w")
+    for degree in [1, 4] {
+        var options = QueryOptions()
+        options.degree = degree
+        let made = try frame.lazy().grouped(by: [col("text"), col("k"), col("flag")]).aggregated([
+            Expr.rowCount.renamed("n"), v.count().renamed("vs"), v.sum().renamed("v"), w.count().renamed("ws"), w.sum().renamed("w"), w.mean().renamed("mean"),
+        ]).collect(options)
+        var sums = Int[](repeating: 0, count: 50_021)
+        var others = Int[](repeating: 0, count: 50_021)
+        var valid = Int[](repeating: 0, count: 50_021)
+        var rows = Int[](repeating: 0, count: 50_021)
+        for row in 0..<count {
+            rows[k[row]] += 1
+            others[k[row]] += row % 1000
+            if row % 3 != 0 {
+                valid[k[row]] += 1
+                sums[k[row]] += row
+            }
+        }
+
+        let keys = made.columns[1].toArray(of: Int.self).map { $0! }
+        expect(keys == (0..<50_021).map { k[$0] })
+        expect(made.columns[0].toArray(of: String.self) == keys.map { $0 % 7 == 0 ? none : "a longer text \($0)" })
+        expect(made.columns[2].toArray(of: Bool.self) == keys.map { $0 % 5 == 0 ? none : $0 % 2 == 0 })
+        expect(made.columns[3].toArray(of: Int.self) == keys.map { rows[$0] })
+        expect(made.columns[4].toArray(of: Int.self) == keys.map { valid[$0] })
+        expect(made.columns[5].toArray(of: Int.self) == keys.map { sums[$0] })
+        expect(made.columns[6].toArray(of: Int.self) == keys.map { rows[$0] })
+        expect(made.columns[7].toArray(of: Int.self) == keys.map { others[$0] })
+        expect(made.columns[8].toArray(of: F64.self) == keys.map { F64(others[$0]) / F64(rows[$0]) })
+    }
+}

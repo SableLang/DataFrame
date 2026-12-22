@@ -54,8 +54,12 @@ extension ColumnChunk {
         fn pick<T: PlainData>(_ zero: T) -> U8[:] {
             let values = data.reinterpreted(as: T.self)
             var made = T[](repeating: zero, count: rows.count)
-            for at in 0..<rows.count {
-                made[at] = values[rows[at]]
+            unsafe {
+                made.withMutablePointer { place in
+                    for at in 0..<rows.count {
+                        place.store(values[rows[at]], at: at)
+                    }
+                }
             }
 
             return made.bytes
@@ -73,9 +77,57 @@ extension ColumnChunk {
     }
 }
 
+extension ColumnChunk {
+    /// Its values in another order: each goes to the place given for it, which has the one
+    /// that `rows` says.
+    fn moved(to places: I32[:], from rows: I32[:]) -> ColumnChunk {
+        precondition(places.count == count && rows.count == count, "a place for each value")
+        if type.physical == .Struct && validity == none {
+            let moved = parts.map { $0.moved(to: places, from: rows) }
+            return ColumnChunk(type: type, count: count, validity: none, data: data, bits: bits, offsets: [], children: moved)
+        }
+
+        guard type != .Bool, let width = type.physical.byteWidth else {
+            return self.taking(rows.map { Int($0) })
+        }
+
+        // Read in their order, unlike `taking`: what is read may be larger than a cache.
+        fn move<T: PlainData>(_ zero: T) -> U8[:] {
+            let (values, count) = (data.reinterpreted(as: T.self), count)
+            var made = T[](repeating: zero, count: count)
+            unsafe {
+                made.withMutablePointer { place in
+                    for at in 0..<count {
+                        let to = Int(places[at])
+                        precondition(to >= 0 && to < count, "a place past the values")
+                        place.store(values[at], at: to)
+                    }
+                }
+            }
+
+            return made.bytes
+        }
+
+        let moved = match width {
+            case 1  => move(0 as U8)
+            case 2  => move(0 as U16)
+            case 4  => move(0 as U32)
+            case 8  => move(0 as U64)
+            default => move(0 as I128)
+        }
+
+        let validity = self.validity == none ? none : packed(count) { !self.isNull(at: Int(rows[$0])) }
+        return ColumnChunk(type: type, count: count, validity: validity, data: moved, bits: bits, offsets: [], children: self.parts)
+    }
+}
+
 extension Column {
     /// The values at the rows, which only ascend.
     fn taking(ascending rows: Int[:]) -> Column {
+        if chunks.count == 1 {
+            return Column(type, ofChecked: [rows.count == count ? chunks[0] : chunks[0].taking(rows)])
+        }
+
         var parts: ColumnChunk[] = []
         var at = 0
         for (index, chunk) in chunks.enumerated() {

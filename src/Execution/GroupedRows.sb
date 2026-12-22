@@ -51,7 +51,7 @@ struct GroupedRows {
     }
 
     private mutating fn addWaiting() throws(FrameError) {
-        let morsels = waiting
+        var morsels = waiting
         let plan = plan
         if aggregates.isEmpty {
             // Of a few groups most parts would have none: then a thread adds up each
@@ -68,16 +68,8 @@ struct GroupedRows {
         if plan.keys.isEmpty {
             numbers = morsels.map { _ in [0] }
         } else if !morsels.isEmpty {
-            let before = keys
-            let chunks = (0..<plan.keys.count).toArray().parallel.withDegree(degree).withGrain(1).map { at in
-                var parts = before.isEmpty ? [] : [before[at]]
-                for morsel in morsels {
-                    parts.append(morsel.keys[at])
-                }
-
-                return Column(parts[0].type, ofChecked: parts).whole
-            }
-
+            let chunks = self.keys(with: morsels)
+            morsels = morsels.map { $0.withoutKeys }
             // Those there are come first, so they keep their numbers.
             let all = Grouping.by(chunks, degree: degree)
             var row = count
@@ -87,16 +79,17 @@ struct GroupedRows {
             }
 
             if keys.isEmpty || all.count > count {
-                keys = chunks.parallel.withDegree(degree).withGrain(1).map { $0.taking(all.firsts) }
+                // Where no two are alike they are all of them.
+                keys = all.count == chunks[0].count ? chunks : chunks.parallel.withDegree(degree).withGrain(1).map { $0.taking(all.firsts) }
             }
 
             count = all.count
         }
 
-        let (before, bits, count, found) = (aggregates, bits, count, numbers)
-        let needsRows = plan.steps.contains(where: { $0.needsRows })
-        let placed = (0..<morsels.count).toArray().parallel.withDegree(degree).withGrain(1).map { PlacedMorsel(morsels[$0], found[$0], bits: bits, needsRows: needsRows) }
-        let kept = placed.filter { $0.morsel.rowCount > 0 }
+        let (before, own, bits, count, found) = (aggregates, morsels, bits, count, numbers)
+        aggregates = []
+        let placed = (0..<own.count).toArray().parallel.withDegree(degree).withGrain(1).map { PlacedMorsel(own[$0], found[$0], bits: bits) }
+        let kept = placed.filter { $0.rowCount > 0 }
         aggregates = (0..<before.count).toArray().parallel.withDegree(degree).withGrain(1).map { at in
             let part = at / plan.steps.count
             return before[at].adding(kept, at: at % plan.steps.count, part: part, count: groupCount(count, part, bits))
@@ -105,17 +98,29 @@ struct GroupedRows {
         try self.hold(aggregates.reduce(keys.reduce(0) { $0 + $1.byteCount }) { $0 + $1.byteCount })
     }
 
+    /// The keys that there are and then the morsels', each column's in one chunk.
+    private fn keys(with morsels: GroupedMorsel[]) -> ColumnChunk[] {
+        let before = keys
+        return (0..<plan.keys.count).toArray().parallel.withDegree(degree).withGrain(1).map { at in
+            var parts = before.isEmpty ? [] : [before[at]]
+            for morsel in morsels {
+                parts.append(morsel.keys[at])
+            }
+
+            return Column(parts[0].type, ofChecked: parts).whole
+        }
+    }
+
     private mutating fn hold(_ bytes: Int) throws(FrameError) {
         budget.release(held)
         held = bytes
         try budget.hold(bytes)
     }
 
-    /// A row of each group: its keys, then the results.
-    mutating fn finish() throws(FrameError) -> DataFrame {
-        try self.addWaiting()
+    /// What each aggregate of each part comes to.
+    private fn results() -> MorselOutcome<ColumnChunk>[] {
         let (done, count, plan, bits) = (aggregates, count, plan, bits)
-        let made = (0..<done.count).toArray().parallel.withDegree(degree).withGrain(1).map { at in
+        return (0..<done.count).toArray().parallel.withDegree(degree).withGrain(1).map { at in
             let part = at / plan.steps.count
             var outcome = MorselOutcome<ColumnChunk>()
             do {
@@ -126,7 +131,15 @@ struct GroupedRows {
 
             return outcome
         }
+    }
 
+    /// A row of each group: its keys, then the results.
+    mutating fn finish() throws(FrameError) -> DataFrame {
+        try self.addWaiting()
+        let (count, plan, bits) = (count, plan, bits)
+        let made = self.results()
+        // Each is there twice for as long as it is put in the groups' order.
+        aggregates = []
         for step in 0..<plan.steps.count {
             // Of the first group that has one, whichever part it is in.
             var first: (row: Int, error: FrameError)? = none
@@ -141,11 +154,10 @@ struct GroupedRows {
             }
         }
 
-        let places = bits == 0 ? [] : placesOfGroups(count, bits)
-        let columns = (0..<plan.steps.count).toArray().parallel.withDegree(degree).withGrain(1).map { step in
+        var columns: Series[] = []
+        for step in 0..<plan.steps.count {
             let chunks = (0..<(1 << bits)).map { made[$0 * plan.steps.count + step].value! }
-            let whole = Column(chunks[0].type, ofChecked: chunks).whole
-            return Series("\(step)", Column(bits == 0 ? whole : whole.taking(places)))
+            columns.append(Series("\(step)", Column(.dealt(chunks, count: count, bits: bits, degree: degree))))
         }
 
         var all: Series[] = []
@@ -160,16 +172,6 @@ struct GroupedRows {
 
 /// How many of so many groups are in a part.
 private fn groupCount(_ count: Int, _ part: Int, _ bits: Int) -> Int => (count + (1 << bits) - 1 - part) >> bits
-
-/// Where each group's result is, with those of the first part before the second's.
-private fn placesOfGroups(_ count: Int, _ bits: Int) -> Int[] {
-    var starts = [0]
-    for part in 0..<(1 << bits) {
-        starts.append(starts[part] + groupCount(count, part, bits))
-    }
-
-    return (0..<count).map { starts[$0 & ((1 << bits) - 1)] + ($0 >> bits) }
-}
 
 private let shareBits: Int = 5
 

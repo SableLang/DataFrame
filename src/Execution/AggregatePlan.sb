@@ -52,14 +52,15 @@ struct AggregatePlan {
         let values = keys.isEmpty ? [] : try frame.evaluated(keys, rowCount: frame.rowCount).columns.map { $0.column.whole }
         let groups = keys.isEmpty ? .whole : isWorthGrouping(values, frame.rowCount) ? Grouping.by(values) : none
         let evaluator = ExprEvaluator(frame, sharing: shared)
+        let counts = groups.map { rowCounts(frame.rowCount, $0) } ?? []
         var parts: AggregatePart[] = []
         for step in steps {
-            parts.append(try step.part(evaluator, groups))
+            parts.append(try step.part(evaluator, groups, counts))
         }
 
         return GroupedMorsel { rowCount: frame.rowCount, keys: groups.map { own in
             values.map { $0.taking(own.firsts) }
-        } ?? values, groups: groups, parts: parts }
+        } ?? values, groups: groups, parts: parts, counts: counts }
     }
 
     /// The results, given the steps' columns, for so many groups.

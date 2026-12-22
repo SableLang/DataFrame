@@ -1,0 +1,92 @@
+module DataFrame
+
+import Sable.Concurrency
+
+// Texts and bytes by a number of each.
+
+extension ColumnChunk {
+    /// A number for each text or run of bytes, the same for equal ones and hardly ever for
+    /// others; one more for nulls.
+    fn hashes(_ degree: Int) -> Int[] {
+        let (offsets, data, validity) = (offsets, data, validity)
+        return filled(count, degree: degree) { rows, place in
+            for row in rows {
+                var hash: U64 = 0xCBF2_9CE4_8422_2325
+                if validity == none || validity![row] {
+                    let end = Int(offsets[row + 1])
+                    var at = Int(offsets[row])
+                    hash ^= U64(end - at)
+                    while at + 8 <= end {
+                        hash = mixed(hash, data.readU64(at: at, endian: .Little))
+                        at += 8
+                    }
+
+                    var rest: U64 = 0
+                    while at < end {
+                        rest = (rest << 8) | U64(data[at])
+                        at += 1
+                    }
+
+                    hash = mixed(hash, rest)
+                }
+
+                unsafe {
+                    place.store(.truncating(hash), at: row)
+                }
+            }
+        }
+    }
+
+    /// Whether each row has the same text or bytes as the one given for it, or both are
+    /// null.
+    fn isEqual(to rows: Int[:], _ degree: Int) -> Bool {
+        precondition(rows.count == count, "a row for each")
+        let (offsets, data, validity) = (offsets, data, validity)
+        return !ranges(of: count, degree: degree).parallel.withDegree(degree).withGrain(1).contains(where: { own in
+            for row in own {
+                let other = rows[row]
+                if other == row {
+                    continue
+                }
+
+                if let validity, !validity[row] || !validity[other] {
+                    if validity[row] != validity[other] {
+                        return true
+                    }
+
+                    continue
+                }
+
+                let (start, end) = (Int(offsets[row]), Int(offsets[row + 1]))
+                let from = Int(offsets[other])
+                if Int(offsets[other + 1]) - from != end - start {
+                    return true
+                }
+
+                var at = 0
+                while start + at + 8 <= end {
+                    if data.readU64(at: start + at, endian: .Little) != data.readU64(at: from + at, endian: .Little) {
+                        return true
+                    }
+
+                    at += 8
+                }
+
+                while start + at < end {
+                    if data[start + at] != data[from + at] {
+                        return true
+                    }
+
+                    at += 1
+                }
+            }
+
+            return false
+        })
+    }
+}
+
+private fn mixed(_ hash: U64, _ word: U64) -> U64 {
+    let product = (hash ^ word) &* 0x9E37_79B9_7F4A_7C15
+    return product ^ (product >> 32)
+}

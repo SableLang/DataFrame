@@ -105,7 +105,12 @@ struct ParquetColumnPages {
                 }
 
                 if next - first < smaller(rows.upperBound - page.row, page.rowCount) - from {
-                    chosen = kept[first..<next].map { $0 - start - from }
+                    var own = Int[](repeating: 0, count: next - first)
+                    for at in 0..<own.count {
+                        own[at] = kept[first + at] - start - from
+                    }
+
+                    chosen = own
                 }
             }
 

@@ -32,23 +32,6 @@ extension ColumnChunk {
         return texts.count == count ? none : (self.taking(texts.firsts), texts.ids.map { I32($0) })
     }
 
-    /// A number for each text, the same for equal ones.
-    private fn hashes(_ degree: Int) -> Int[] {
-        let offsets = offsets
-        return unsafe {
-            data.withPointer { bytes in
-                (0..<count).parallel.withDegree(degree).withGrain(1 << 14).map { at in
-                    var hash: U64 = 0xCBF2_9CE4_8422_2325
-                    for place in Int(offsets[at])..<Int(offsets[at + 1]) {
-                        hash = (hash ^ U64(bytes.load(at: place))) &* 0x100_0000_01B3
-                    }
-
-                    return .truncating(hash)
-                }
-            }
-        }
-    }
-
     /// Whether a String chunk without nulls has the texts of another in the same
     /// order, in buffers alike.
     fn hasTexts(of other: ColumnChunk) -> Bool {
