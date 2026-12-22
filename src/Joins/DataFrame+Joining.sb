@@ -9,7 +9,8 @@ extension DataFrame {
     /// Keys are expressions over each side, `rightOn` those of the right where
     /// they differ. They are compared as `==` does it, so their types may
     /// differ; but every NaN is the same, and a null equals nothing, as in SQL
-    /// and Polars, unless `matchesNulls`, which is how pandas has it.
+    /// and Polars, unless `matchesNulls`, which is how pandas has it. For `.Full`
+    /// a key that the type of both sides' column does not hold is an error.
     ///
     /// The result has the left's columns, then the right's, where one whose
     /// name the left has gets the suffix. A pair of keys that are both columns
@@ -56,10 +57,10 @@ extension DataFrame {
         }
 
         // The rows of both, then those of the right that none has matched.
-        let values = try pairs.values(of: self, isLeft: true)
-        let ids = table.index.ids(of: values)
+        let values = try pairs.values(of: self, isLeft: true, mustFit: true)
+        let ids = table.ids(of: values)
         var (leftRows, rightRows) = table.rows.matched(ids, keepsUnmatched: true)
-        for row in RowsById(ids, count: table.index.count).present(table.index.own, false) {
+        for row in RowsById(ids, count: table.index.count).present(table.ids, false) {
             leftRows.append(-1)
             rightRows.append(row)
         }
@@ -68,7 +69,7 @@ extension DataFrame {
         var merged: Dictionary<Int, Column> = [:]
         for (at, pair) in pairs.columns.enumerated() {
             if let pair {
-                merged[pair.0] = Column(Column(pairs.types[at], ofChecked: [values[at], table.values[at]]).whole.taking(either))
+                merged[pair.0] = Column(Column(pairs.types[at], ofChecked: [values[at].chunk, table.values[at]]).whole.taking(either))
             }
         }
 

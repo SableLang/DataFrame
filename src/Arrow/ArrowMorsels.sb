@@ -41,7 +41,9 @@ struct ArrowMorsels: MorselReader {
             }
 
             let (start, end) = (morsel.rows.lowerBound, morsel.rows.upperBound)
-            let isLast = end - start <= size || morsel.failure != none
+            // Without a column there is nothing to divide, and no buffer that says whether
+            // there are as many rows as the file has it.
+            let isLast = end - start <= size || morsel.failure != none || reading.nodes.isEmpty
             current = none
             if !isLast {
                 morsel.rows = start..<(start + size)

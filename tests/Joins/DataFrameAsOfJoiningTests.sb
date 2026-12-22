@@ -158,3 +158,57 @@ fn rowsAreThoseOfASearch() {
         expect(try! found(Column(a), Column(b)) == before && found(Column(a), Column(b), .Forward) == after)
     }
 }
+
+/// Moments as text, as a Datetime of the unit.
+fn moments(_ texts: String?[], _ unit: TimeUnit) throws(FrameError) -> Column {
+    return try DataFrame([Series("a", texts)]).select([col("a").cast(to: .Datetime(unit: unit, zone: none))]).columns[0].column
+}
+
+@test
+fn keysMayBeFurtherApartThanTheirTypeHolds() throws {
+    let left = try moments(["1700-01-01T00:00:00", "2020-01-01T00:00:00"], .Nanosecond)
+    let right = try moments(["2019-01-01T00:00:00", "2200-01-01T00:00:00"], .Nanosecond)
+    expect(try found(left, right, .Nearest) == [0, 0])
+    expect(try found(left, right, .Forward, within: Duration.days(400)) == [none, none])
+    expect(try found(left, right, .Backward, within: Duration.days(400)) == [none, 0])
+    expect(try found(left, right, .Nearest, within: Duration.days(400)) == [none, 0])
+
+    expect(try found(left, right, .Forward) == [0, 1] && found(left, right, .Backward) == [none, 0])
+
+    let ends = Column([Int.min, 0, Int.max])
+    expect(try found(ends, Column([Int.max, 5]), .Backward) == [none, none, 0] && found(ends, Column([Int.max, 5]), .Forward) == [1, 1, 0])
+    expect(try found(ends, Column([Int.max, 5]), .Backward, within: 5) == [none, none, 0])
+    expect(try found(ends, Column([Int.max, 5]), .Nearest, within: 5) == [none, 1, 0])
+    expect(try found(ends, Column([Int.max, 5]), .Nearest) == [1, 1, 0])
+    expect(try found(ends, Column([Int.max, 5]), .Forward, within: 5) == [none, 1, 0])
+    let (high, low): (U64[], U64[]) = ([.max, 0], [1, U64.max - 1])
+    expect(try found(Column(high), Column(low), .Nearest) == [1, 0])
+    expect(try found(Column(high), Column(low), within: 1) == [1, none])
+    expect(try found(Column(high), Column(low), .Backward) == [1, none] && found(Column(high), Column(low), .Forward) == [none, 0])
+    expect(try found(Column(high), Column(low), .Nearest, within: 1) == [1, 0] && found(Column(high), Column(low), .Forward, within: 1) == [none, 0])
+
+    let nines = (0..<38).map { _ in "9" }.joined(separator: "")
+    let decimals = try DataFrame([Series("a", [nines, "-" + nines, "0"])]).select([col("a").cast(to: .Decimal(precision: 38, scale: 0))]).columns[0].column
+    expect(try found(decimals, decimals.sliced(0..<2), .Nearest) == [0, 1, 1])
+    expect(try found(decimals, decimals.sliced(1..<2), within: 5) == [none, 0, none])
+}
+
+@test
+fn aKeyPastTheOthersTypeIsBeforeOrAfterAll() throws {
+    let far = try moments(["9999-12-31T00:00:00", "0001-01-01T00:00:00", "2020-01-01T00:00:00", "2262-04-12T00:00:00"], .Second)
+    let near = try moments(["2020-01-01T00:00:00", "2262-04-11T00:00:00"], .Nanosecond)
+    expect(try found(far, near) == [1, none, 0, 1])
+    expect(try found(far, near, .Forward) == [none, 0, 0, none])
+    expect(try found(far, near, .Nearest) == [1, 0, 0, 1])
+    // They are a day apart, though one is past what nanoseconds hold.
+    expect(try found(far, near, within: Duration.days(2)) == [none, none, 0, 1])
+    expect(try found(near, far) == [2, 2] && found(near, far, .Forward) == [2, 3])
+    expect(try found(near, far, .Nearest) == [2, 3])
+}
+
+@test
+fn daysAreAsFarApartAsTheirFirstMoments() throws {
+    let days = try Column([Date.of(year: 2020, month: 1, day: 1)!, Date.of(year: 2020, month: 1, day: 9)!])
+    expect(try found(days, days.sliced(0..<1), within: Duration.days(8)) == [0, 0])
+    expect(try found(days, days.sliced(0..<1), within: Duration.days(7)) == [0, none])
+}

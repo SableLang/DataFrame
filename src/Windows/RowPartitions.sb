@@ -38,6 +38,22 @@ struct RowPartitions {
 
     var rowCount: Int => starts[starts.count - 1]
 
+    /// The partitions, some side by side together where they have few rows.
+    var divided: Range<Int>[] {
+        get {
+            var made: Range<Int>[] = []
+            var first = 0
+            for end in 1..<starts.count {
+                if starts[end] - starts[first] >= fewPlaces || end == starts.count - 1 {
+                    made.append(first..<end)
+                    first = end
+                }
+            }
+
+            return made
+        }
+    }
+
     /// The row at a place.
     fn row(at place: Int) -> Int => rows == none ? place : rows![place]
 
@@ -67,3 +83,6 @@ struct RowPartitions {
         return made
     }
 }
+
+/// Fewer are not worth a thread's while.
+private let fewPlaces: Int = 1 << 15

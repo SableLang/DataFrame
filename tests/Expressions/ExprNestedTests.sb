@@ -32,6 +32,7 @@ let s: Expr = col("s")
 
 @test
 fn fieldsAndElementsAreReached() throws {
+    expect(try frame().select([s.field("x"), s.field("y")]).schema.names == ["x", "y"])
     expect(try texts(s.field("x")) == ["1", "-", "-", "1"] && texts(s.field("y")) == ["a", "-", "b", "a"])
     expect(try texts(l.element(at: 0)) == ["1", "-", "-", "1"] && texts(l.element(at: 2)) == ["-", "-", "-", "-"])
     expect(try texts(l.element(at: -2)) == ["2", "-", "-", "2"] && texts(l.element(at: -4)) == ["-", "-", "-", "-"])
@@ -137,4 +138,14 @@ fn whatHasNoOrderIsRefused() {
     expect(error { _ = try frame().select([s.elementCount()]) }.contains("elementCount()"))
     expect(error { _ = try frame().select([l.split(by: ",")]) }.contains("split(by: \",\")"))
     expect("\(structOf([col("id"), l + 1]))" == "structOf([col(\"id\"), col(\"l\") + 1])")
+}
+
+@test
+fn anElementMayBeAskedForAnywhere() throws {
+    let frame = try DataFrame([Series("a", [Column([1, 2]), Column([3])])])
+    for index in [.max, Int.max - 1, 2, -3, Int.min + 1, .min] {
+        expect(try frame.select([col("a").element(at: index)]).columns[0].toArray(of: Int.self) == [none, none], "\(index)")
+    }
+
+    expect(try frame.select([col("a").element(at: -2)]).columns[0].toArray(of: Int.self) == [1, none])
 }

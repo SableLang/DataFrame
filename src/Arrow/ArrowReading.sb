@@ -45,6 +45,6 @@ struct ArrowReading {
             chunks.append(try values.read(try self.open(part), 0..<part.rowCount, own))
         }
 
-        return ArrowDictionary(Column(values.type, ofChecked: chunks).whole, degree: degree)
+        return ArrowDictionary(Column(values.type, ofChecked: chunks).whole)
     }
 }

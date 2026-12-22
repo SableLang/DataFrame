@@ -3,7 +3,7 @@ module DataFrame
 /// What an aggregate comes to for the groups of one morsel: as much of it as can be
 /// worked out without what is before.
 union AggregatePart {
-    /// How many rows, or values, each group has.
+    /// How many rows, or values, each group has; none for a row each.
     Counts(I64[])
 
     /// The exact sums, and how many values they are of.
@@ -12,7 +12,8 @@ union AggregatePart {
     /// A value of each group's.
     Picked(ColumnChunk)
 
-    /// The values of all rows: the result goes by their order, or needs them all.
+    /// The values of all rows: the result goes by their order, or needs them all, or
+    /// no two rows are known to be in one group.
     Rows(ColumnChunk)
 
     var byteCount: Int {

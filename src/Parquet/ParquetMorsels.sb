@@ -16,7 +16,7 @@ struct ParquetMorsels: MorselReader {
     let morselBytes: Int
 
     init(_ reading: ParquetReading, _ groups: (Int, ParquetRowGroup)[], _ options: QueryOptions) {
-        let rowBytes = bytesPerRow(reading.nodes, groups)
+        let rowBytes = bytesPerRow(reading.all, groups)
         self.reading = reading
         self.groups = groups.filter { $0.1.rowCount > 0 }
         self.options = options
@@ -61,8 +61,13 @@ private struct ParquetMorsel: Morsel {
     let rows: Range<Int>
 
     fn read(limit: Int?) throws(FrameError) -> DataFrame {
-        if group.rowCount == 0 {
+        if group.rowCount == 0 || limit == 0 {
             return DataFrame(schema: reading.schema)
+        }
+
+        if reading.filter != none {
+            let frame = try reading.read(group, rows)
+            return frame.taking(ascending: (0..<smaller(limit ?? frame.rowCount, frame.rowCount)).toArray())
         }
 
         return try reading.read(group, rows.lowerBound..<(rows.lowerBound + smaller(limit ?? rows.count, rows.count)))

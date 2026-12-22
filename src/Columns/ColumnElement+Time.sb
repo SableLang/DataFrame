@@ -76,8 +76,15 @@ extension Duration: ColumnElement {
         }
     }
 
+    /// Traps for one of more than about 292 years, as a `Duration` has an Int of
+    /// nanoseconds. Such a column is read as its counts, by a cast to `.I64`.
     public static fn load(from chunk: ColumnChunk, at index: Int) -> Duration {
-        return .nanoseconds(Int.load(from: chunk, at: index) * unit(of: chunk.type).nanoseconds)
+        let (count, unit) = (Int.load(from: chunk, at: index), unit(of: chunk.type))
+        guard let nanoseconds = count.checkedMul(unit.nanoseconds) else {
+            preconditionFailure("\(count)\(unit.symbol) is longer than a Duration: cast the column to I64 for its counts")
+        }
+
+        return .nanoseconds(nanoseconds)
     }
 
     public fn store(in builder: inout ColumnBuilder) throws(ColumnError) {

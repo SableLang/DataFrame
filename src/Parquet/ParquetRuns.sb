@@ -69,6 +69,25 @@ fn unpack<T: FixedWidthInteger>(_ bytes: U8[:], width: Int, from: Int, count: In
     let mask = width == 64 ? U64.max : (1 << U64(width)) - 1
     var bit = from * width
     let end = bit + count * width
+    if width <= 56 {
+        // Those that are in a word that can be read, all at once.
+        let last = (bytes.count - 8) * 8
+        let quick = last < bit ? 0 : smaller(count, (last - bit) / width + 1)
+        let (start, first) = (made.count, bit)
+        made.append(repeating: T.zero, count: quick)
+        unsafe {
+            made.withMutablePointer { place in
+                for at in 0..<quick {
+                    let own = first + at * width
+                    let word = bytes.readU64(at: own >> 3, endian: .Little) >> U64(own & 7)
+                    place.store(T.truncating(word & mask), at: start + at)
+                }
+            }
+        }
+
+        bit += quick * width
+    }
+
     // Whole words, while there is one to read.
     while bit < end && (bit >> 3) + 9 <= bytes.count {
         let shift = U64(bit & 7)

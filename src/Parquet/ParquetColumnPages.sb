@@ -4,8 +4,8 @@ module DataFrame
 /// several threads can read rows of it.
 struct ParquetColumnPages {
     let column: ParquetColumn
-    private let codec: Int
-    private var dictionary: ColumnChunk? = none
+    let codec: Int
+    private(set) var dictionary: ColumnChunk? = none
     private(set) var pages: ParquetPage[] = []
 
     init(_ file: U8[:], _ part: ParquetColumnPart, _ column: ParquetColumn, rowCount: Int) throws(ParquetFailure) {
@@ -79,14 +79,34 @@ struct ParquetColumnPages {
         return (levels.count(where: { $0 == 0 }), levels[0] == 0)
     }
 
-    /// The rows of those places in the group.
-    fn read(_ file: U8[:], _ rows: Range<Int>, keepsLevels: Bool) throws(ParquetFailure) -> ParquetColumnRows {
+    /// The rows of those places in the group; with 'kept' only these of them, counted
+    /// from the first, for a column in no List.
+    fn read(_ file: U8[:], _ rows: Range<Int>, keepsLevels: Bool, keeping kept: Int[]? = none) throws(ParquetFailure) -> ParquetColumnRows {
         var values = ParquetValues(column)
         var (definitions, repetitions): (I32[], I32[]) = ([], [])
+        var next = 0
         for at in self.first(rows.lowerBound)..<pages.count {
             let page = pages[at]
             if (page.isRowStart ? page.row : page.row - 1) >= rows.upperBound {
                 break
+            }
+
+            var chosen: Int[]? = none
+            if let kept {
+                let start = page.row - rows.lowerBound
+                let from = larger(-start, 0)
+                let first = next
+                while next < kept.count && kept[next] < start + page.rowCount {
+                    next += 1
+                }
+
+                if next == first {
+                    continue
+                }
+
+                if next - first < smaller(rows.upperBound - page.row, page.rowCount) - from {
+                    chosen = kept[first..<next].map { $0 - start - from }
+                }
             }
 
             let (repetition, definition, bytes) = try page.parts(file, codec, column)
@@ -106,7 +126,7 @@ struct ParquetColumnPages {
             // Mostly nothing is null, which one run says.
             let isWhole = column.definition == 0 || isOneRun(definition, of: column.definition, count: own.upperBound)
             if isWhole {
-                try values.add(bytes, page.header.encoding, dictionary, skipping: own.lowerBound, count: own.count, levels: none)
+                try values.add(bytes, page.header.encoding, dictionary, skipping: own.lowerBound, count: own.count, levels: none, choosing: chosen)
                 if keepsLevels {
                     definitions.append(repeating: I32(column.definition), count: own.count)
                 }
@@ -125,7 +145,8 @@ struct ParquetColumnPages {
                 dictionary,
                 skipping: skipped,
                 count: count,
-                levels: least == 0 ? levels[own].toArray() : levels[own].filter { $0 >= least }
+                levels: least == 0 ? levels[own].toArray() : levels[own].filter { $0 >= least },
+                choosing: chosen
             )
             if keepsLevels {
                 definitions.append(contentsOf: levels[own])
@@ -140,7 +161,7 @@ struct ParquetColumnPages {
     }
 
     /// The first page that has values of the row or of one after it.
-    private fn first(_ row: Int) -> Int {
+    fn first(_ row: Int) -> Int {
         var (low, high) = (0, pages.count)
         while low < high {
             let middle = (low + high) / 2
@@ -156,7 +177,7 @@ struct ParquetColumnPages {
 }
 
 /// So many levels, none past the greatest.
-private fn levels(_ bytes: U8[:], _ most: Int, _ count: Int) throws(ParquetFailure) -> I32[] {
+fn levels(_ bytes: U8[:], _ most: Int, _ count: Int) throws(ParquetFailure) -> I32[] {
     let levels = try runs(bytes, width: bitWidth(of: most), skipping: 0, count: count)
     if levels.contains(where: { $0 > I32(most) }) {
         throw ParquetFailure { reason: "a page has a level past \(most)" }

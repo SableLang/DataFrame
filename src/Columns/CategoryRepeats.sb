@@ -1,0 +1,24 @@
+module DataFrame
+
+import Sable.Concurrency
+
+/// Whether categories from elsewhere have a text twice, looked for once something asks
+/// which values are the same: most columns that are read are only passed on.
+struct CategoryRepeats {
+    private let found: Mutex<(ColumnChunk, I32[])??> = Mutex(none)
+
+    /// The texts each once, and where each of the categories is among them; none where
+    /// there is none twice.
+    fn distinct(_ categories: ColumnChunk) -> (ColumnChunk, I32[])? {
+        // One thread looks, and others that ask wait for it.
+        return found.withLock { found in
+            if let known = found {
+                return known
+            }
+
+            let made = categories.withoutRepeats()
+            found = made
+            return made
+        }
+    }
+}

@@ -1,9 +1,14 @@
 module DataFrame
 
+import Sable.Math
+
 /// Finds the right's rows whose keys are nearest the left's.
 struct AsOfSearch {
     /// The keys: the left's rows, then the right's.
     let values: ColumnChunk
+
+    /// Those that the type does not hold, which are nulls in `values`.
+    let past: Dictionary<Int, BigInt>
 
     /// What else rows must be equal in to match, as `JoinKeys.ids` has it.
     let ids: Int[]
@@ -20,13 +25,13 @@ struct AsOfSearch {
         let sides = [0..<leftCount, leftCount..<ids.count]
         for side in isBackward ? [sides[1], sides[0]] : sides {
             for row in side {
-                if ids[row] >= 0 && !isMissing(values, at: row) {
+                if ids[row] >= 0 && past[row] == none && !isMissing(values, at: row) {
                     rows.append(row)
                 }
             }
         }
 
-        let sorted = sortedRows(rows, by: values, isDescending: false)
+        let sorted = self.withPast(sortedRows(rows, by: values, isDescending: false))
         var met = Int[](repeating: -1, count: idCount)
         var found = Int[](repeating: -1, count: leftCount)
         for at in 0..<sorted.count {
@@ -42,15 +47,33 @@ struct AsOfSearch {
             return found
         }
 
-        let frame = try DataFrame([self.keys("left", (0..<leftCount).map { $0 }), self.rightKeys("right", found)])
-        let distance = isBackward ? col("left") - col("right") : col("right") - col("left")
-        let isNear = try frame.select([(distance <= within).renamed("isNear")]).columns[0]
+        let distances = try self.distances(found, isBackward: isBackward)
+        let isNear = try DataFrame([Series("distance", distances)]).select([(col("distance") <= within).renamed("isNear")]).columns[0]
         return (0..<leftCount).map { isNear.value(at: $0, as: Bool.self) == true ? found[$0] : -1 }
     }
 
     /// The nearer of the two right rows for each left one, the first where
     /// they are as near.
     fn nearer(_ before: Int[], _ after: Int[]) throws(FrameError) -> Int[] {
+        if !isFloat(values.type) {
+            let counts = wholeNumbers(values)
+            return (0..<leftCount).map { row in
+                let (first, second) = (before[row], after[row])
+                if first < 0 || second < 0 {
+                    return first < 0 ? second : first
+                }
+
+                let (own, low, high) = (row, first + leftCount, second + leftCount)
+                if past.isEmpty || past[own] == none && past[low] == none && past[high] == none {
+                    // Two of an I128 are less than a U128 apart.
+                    return U128.truncating(counts[high] &- counts[own]) < U128.truncating(counts[own] &- counts[low]) ? second : first
+                }
+
+                let key = self.whole(own, counts)
+                return self.whole(high, counts) - key < key - self.whole(low, counts) ? second : first
+            }
+        }
+
         let left = col("left")
         let frame = try DataFrame([
             self.keys("left", (0..<leftCount).map { $0 }),
@@ -60,6 +83,76 @@ struct AsOfSearch {
         let isAfter = when(col("before").isNull, then: col("after").isNotNull, otherwise: col("after") - left < left - col("before"))
         let takesAfter = try frame.select([isAfter]).columns[0]
         return (0..<leftCount).map { takesAfter.value(at: $0, as: Bool.self) == true ? after[$0] : before[$0] }
+    }
+
+    /// The rows that are sorted, with those whose keys are past the type before and after
+    /// them.
+    private fn withPast(_ sorted: Int[]) -> Int[] {
+        if past.isEmpty {
+            return sorted
+        }
+
+        // In the order of the rows, so that equal ones keep it.
+        let rows = (0..<ids.count).filter { past[$0] != none && ids[$0] >= 0 }
+        let low = sortedRows(rows.filter { past[$0]! < BigInt(0) }, false, { past[$0]! }) { $0 < $1 }
+        let high = sortedRows(rows.filter { past[$0]! >= BigInt(0) }, false, { past[$0]! }) { $0 < $1 }
+        var all = low
+        all.append(contentsOf: sorted)
+        all.append(contentsOf: high)
+        return all
+    }
+
+    /// The key as an integer, of any size.
+    private fn whole(_ row: Int, _ counts: I128[]) -> BigInt => past[row] ?? BigInt(counts[row])
+
+    /// How far each left row's key is from that of its right one, as subtracting them has
+    /// it; null where there is none, and where it is past what the type holds, which is
+    /// further than whatever may be asked for.
+    private fn distances(_ found: Int[], isBackward: Bool) throws(FrameError) -> Column {
+        let frame = try DataFrame([self.keys("left", (0..<leftCount).map { $0 }), self.rightKeys("right", found)])
+        let distance = isBackward ? col("left") - col("right") : col("right") - col("left")
+        if isFloat(values.type) {
+            return try frame.select([distance]).columns[0].column
+        }
+
+        let type = try distance.field(in: frame.schema).type
+        let counts = wholeNumbers(values)
+        // Days are as far apart as their first moments.
+        let each: I128 = values.type == .Date ? 86_400_000 : 1
+        fn made(_ row: Int) -> I128? {
+            if found[row] < 0 {
+                return none
+            }
+
+            let other = found[row] + leftCount
+            if past[row] != none || past[other] != none {
+                return I128.exactly((self.whole(row, counts) - self.whole(other, counts)).magnitude)
+            }
+
+            return (isBackward ? counts[row].checkedSub(counts[other]) : counts[other].checkedSub(counts[row]))?.checkedMul(each)
+        }
+
+        fn column<T: FixedWidthElement & FixedWidthInteger>(_ zero: T, _ limit: I128) -> Column {
+            let values: T?[] = (0..<leftCount).map { row in
+                guard let value = made(row), value < limit else {
+                    return none
+                }
+
+                return T.exactly(value)
+            }
+
+            return Column(numbers(type, values.map { $0 ?? zero }, packed(leftCount) { values[$0] != none }))
+        }
+
+        return match type.physical {
+            case .U8   => column(0 as U8, .max)
+            case .U16  => column(0 as U16, .max)
+            case .U32  => column(0 as U32, .max)
+            case .I64  => column(0 as I64, .max)
+            case .U64  => column(0 as U64, .max)
+            case .I128 => column(0 as I128, (10 as I128).pow(38))
+            default    => preconditionFailure("a distance is no \(type)")
+        }
     }
 
     fn rightKeys(_ name: String, _ rows: Int[]) -> Series {

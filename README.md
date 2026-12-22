@@ -96,8 +96,10 @@ A field makes a column, an optional one with nulls; `types` asks for another
 type than the field's own, here a `Decimal` of less precision than the 38
 digits a `Decimal` field makes by itself. A frame that does not
 match the type gives an error that names the column, before any row is read.
-Frames themselves have no row type: #7 says why, and #34 is to check single
-columns at compile time.
+Frames themselves have no row type: #7 says why. A key path of the row type names
+a single column that the compiler checks: `try col(\Trade.price) > 5` does not
+compile where the struct has no `price`, or one that is no number. A field that is
+written under another name is found under that.
 
 ## Expressions
 
@@ -156,7 +158,8 @@ assert(above.rowCount == 2)
 ```
 
 The aggregates are `sum`, `mean`, `min`, `max`, `count`, `uniqueCount`, `first`,
-`last`, `quantile`, `variance` and `standardDeviation`, and `Expr.rowCount`.
+`last`, `quantile`, `greatest`, `least`, `variance` and `standardDeviation`, and
+`Expr.rowCount`.
 Outside of a group they are over the whole frame. They leave nulls out, but
 `first`, `last` and `uniqueCount` do not, as in Polars; a null key is a group
 of its own. Groups are in the order their first rows were in.

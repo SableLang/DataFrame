@@ -25,6 +25,7 @@ struct AggregatePlan {
 
         let binder = ExprBinder(schema, isGrouped: keys != none)
         var steps: AggregateStep[] = []
+        var places: Dictionary<Int, Int[]> = [:]
         var results: (String, BoundExpr)[] = []
         for expression in expressions {
             let bound = try binder.bind(expression.node)
@@ -32,7 +33,7 @@ struct AggregatePlan {
                 return none
             }
 
-            guard let made = ofSteps(bound, &steps) else {
+            guard let made = ofSteps(bound, &steps, &places) else {
                 return none
             }
 
@@ -49,14 +50,16 @@ struct AggregatePlan {
     /// What the rows of a morsel come to.
     fn morsel(_ frame: DataFrame) throws(FrameError) -> GroupedMorsel {
         let values = keys.isEmpty ? [] : try frame.evaluated(keys, rowCount: frame.rowCount).columns.map { $0.column.whole }
-        let groups = keys.isEmpty ? .whole : Grouping.by(values)
+        let groups = keys.isEmpty ? .whole : isWorthGrouping(values, frame.rowCount) ? Grouping.by(values) : none
         let evaluator = ExprEvaluator(frame, sharing: shared)
         var parts: AggregatePart[] = []
         for step in steps {
             parts.append(try step.part(evaluator, groups))
         }
 
-        return GroupedMorsel { rowCount: frame.rowCount, keys: values.map { $0.taking(groups.firsts) }, groups: groups, parts: parts }
+        return GroupedMorsel { rowCount: frame.rowCount, keys: groups.map { own in
+            values.map { $0.taking(own.firsts) }
+        } ?? values, groups: groups, parts: parts }
     }
 
     /// The results, given the steps' columns, for so many groups.
@@ -85,13 +88,26 @@ struct AggregatePlan {
     }
 }
 
+/// Whether the rows have fewer groups by far, going by the first few: to find the groups
+/// of those that are left, among the ones of all rows, takes as long for each.
+private fn isWorthGrouping(_ keys: ColumnChunk[], _ rowCount: Int) -> Bool {
+    if rowCount < 4 * sampleSize {
+        return true
+    }
+
+    return Grouping.by(keys.map { $0.sliced(0..<sampleSize) }).count < sampleSize - sampleSize / 20
+}
+
+private let sampleSize: Int = 1 << 12
+
 /// The expression with a column in the place of each aggregate, which is added to
-/// the steps unless it is there; none where that cannot be.
-private fn ofSteps(_ bound: BoundExpr, _ steps: inout AggregateStep[]) -> BoundExpr? {
+/// the steps unless it is there; none where that cannot be. 'places' has where those of
+/// one operand are, by its sameness.
+private fn ofSteps(_ bound: BoundExpr, _ steps: inout AggregateStep[], _ places: inout Dictionary<Int, Int[]>) -> BoundExpr? {
     fn all(_ parts: BoundExpr[]) -> BoundExpr[]? {
         var made: BoundExpr[] = []
         for part in parts {
-            guard let one = ofSteps(part, &steps) else {
+            guard let one = ofSteps(part, &steps, &places) else {
                 return none
             }
 
@@ -102,8 +118,10 @@ private fn ofSteps(_ bound: BoundExpr, _ steps: inout AggregateStep[]) -> BoundE
     }
 
     fn of(_ step: AggregateStep) -> BoundExpr {
-        let at = steps.firstIndex(where: { $0.isSame(as: step) }) ?? steps.count
+        let sameness = step.operand?.sameness ?? 0
+        let at = places[sameness]?.first(where: { steps[$0].isSame(as: step) }) ?? steps.count
         if at == steps.count {
+            places[sameness, default: []].append(at)
             steps.append(step)
         }
 

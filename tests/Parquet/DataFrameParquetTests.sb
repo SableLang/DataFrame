@@ -566,3 +566,53 @@ fn aDamagedArrowSchemaIsNoError() throws {
         expect(try DataFrame.parseParquet(bytes: damaged).rowCount == 4)
     }
 }
+
+/// The columns of a condition are read first, and of the others only the rows that it
+/// leaves: from a dictionary or not, with nulls and in Lists, whatever the ranges.
+@test
+fn onlyTheRowsOfAConditionAreRead() throws {
+    let temporary = try Temp.directory()
+    defer {
+        _ = try? temporary.remove()
+    }
+
+    let count = 9000
+    let words = ["ash", "beech", "cedar", "", "élan"]
+    let nested = try Column((0..<count).map { $0 % 6 == 5 ? none : Column((0..<($0 % 4)).map { $0 }) as Column? })
+    let frame = try DataFrame([
+        Series("id", (0..<count).map { $0 }),
+        Series("few", (0..<count).map { ($0 * 7919) % 13 }),
+        Series("some", (0..<count).map { $0 % 11 == 0 ? none : ($0 * 31) % 17 }),
+        Series("word", (0..<count).map { $0 % 9 == 0 ? none : words[($0 / 3) % 5] }),
+        Series("text", (0..<count).map { "\(($0 * 7919) % 9001) of all" }),
+        Series("part", (0..<count).map { $0 % 5 == 0 ? none : F64.converting(($0 * 7919) % 9001) / 8 }),
+        Series("flag", (0..<count).map { $0 % 3 == 0 }),
+        Series("list", nested),
+    ])
+    let (few, more, word, text, part) = (col("few"), col("some"), col("word"), col("text"), col("part"))
+    let conditions = [
+        few == 4, few == 99, few >= 0, more.isNull, more != 3, word == "cedar", word.hasPrefix("b") | word.isNull, word.contains("é"),
+        text.hasSuffix("7 of all"), part > 1000, col("flag") & few < 3, few == 4 & more > 5 & text.contains("12"), few < more, word == "ash" & part.isNull & few < more,
+        col("id") >= 4000 & col("id") < 4003, col("id") == 8999,
+    ]
+    for (at, compression) in [ParquetCompression.Zstd, .None].enumerated() {
+        var written = ParquetWriteOptions()
+        written.compression = compression
+        written.rowGroupSize = at == 0 ? 4001 : 1 << 20
+        let path = temporary.path.appending("rows\(at).parquet")
+        try frame.writeParquet(to: path, written)
+        let file = try LazyFrame.scanParquet(path)
+        for condition in conditions {
+            for names in [["id", "list", "word"], ["part"], ["few", "some", "word", "text", "part", "flag"]] {
+                var options = QueryOptions()
+                options.morselSize = names.count == 1 ? 700 : 1 << 16
+                let own = names.map { col($0) }
+                let expected = try frame.filter(condition).select(own).toJsonLines()
+                expect(try file.filter(condition).select(own).collect(options).toJsonLines() == expected, "\(condition), \(names)")
+            }
+        }
+
+        let first = try file.filter(few == 4).head(5).collect()
+        expect(try first.toJsonLines() == frame.filter(few == 4).head(5).toJsonLines())
+    }
+}

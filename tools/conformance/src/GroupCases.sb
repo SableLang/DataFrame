@@ -20,6 +20,8 @@ fn groupCases(_ cases: Cases) {
         ("covariance", [y.covariance(with: i).renamed("sample"), y.covariance(with: i, .Population).renamed("population")]),
         ("correlation", [y.correlation(with: i)]),
         ("expression", [(i * 2 + 1).sum().renamed("inner"), (i.sum() + i.max()).renamed("outer"), when(i > 0, then: y, otherwise: 0).sum().renamed("when")]),
+        ("greatest", [i.greatest(3), y.greatest(2), text.greatest(1), day.greatest(2), x.greatest(3)]),
+        ("least", [i.least(3), y.least(2), text.least(1), day.least(2), x.least(3)]),
         ("list", [i.list()]),
     ]
     for (name, expressions) in aggregates {

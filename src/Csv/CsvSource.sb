@@ -35,6 +35,10 @@ final class CsvSource: ScanSource {
 
     var isAtHand: Bool => false
 
+    var expectedRows: F64? => none
+
+    fn filters(by _condition: Expr) -> Bool => false
+
     fn isSame(as other: any ScanSource) -> Bool => (other as? CsvSource) === self
 
     fn reader(_ names: String[], where condition: Expr?, _ options: QueryOptions) throws(FrameError) -> any MorselReader {

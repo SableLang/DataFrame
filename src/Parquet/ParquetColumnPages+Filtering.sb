@@ -1,0 +1,92 @@
+module DataFrame
+
+// What a condition says of a column's values, by those of its dictionary.
+
+extension ParquetColumnPages {
+    /// Whether the condition holds for each entry of the dictionary, and then for a
+    /// null; none where not every value is in one, or it is hardly smaller.
+    fn held(_ condition: Expr, _ name: String, rowCount: Int) throws(FrameError) -> Bool[]? {
+        guard let dictionary, column.repetition == 0, dictionary.count < rowCount / 4, pages.allSatisfy({ $0.header.encoding == 2 || $0.header.encoding == 8 }) else {
+            return none
+        }
+
+        var places = (0..<dictionary.count).toArray()
+        places.append(-1)
+        let frame = try DataFrame([Series(name, Column(picked(dictionary, places)))])
+        var held = Bool[](repeating: false, count: places.count)
+        for row in try frame.rows(where: condition) {
+            held[row] = true
+        }
+
+        return held
+    }
+
+    /// Which of the rows have a value for which it holds, counted from the first of
+    /// them: of those kept, or of all.
+    fn rows(_ file: U8[:], in rows: Range<Int>, keeping kept: Int[]?, where held: Bool[]) throws(ParquetFailure) -> Int[] {
+        var made: Int[] = []
+        var next = 0
+        for at in self.first(rows.lowerBound)..<pages.count {
+            let page = pages[at]
+            if page.row >= rows.upperBound {
+                break
+            }
+
+            let own = larger(rows.lowerBound - page.row, 0)..<smaller(rows.upperBound - page.row, page.rowCount)
+            let start = page.row - rows.lowerBound
+            let first = next
+            if let kept {
+                while next < kept.count && kept[next] < start + own.upperBound {
+                    next += 1
+                }
+
+                if next == first {
+                    continue
+                }
+            }
+
+            let codes = try self.codes(file, page, own)
+            if let kept {
+                for index in first..<next {
+                    let code = Int(codes[kept[index] - start - own.lowerBound])
+                    if held[code < 0 ? held.count - 1 : code] {
+                        made.append(kept[index])
+                    }
+                }
+
+                continue
+            }
+
+            for index in 0..<codes.count {
+                let code = Int(codes[index])
+                if held[code < 0 ? held.count - 1 : code] {
+                    made.append(start + own.lowerBound + index)
+                }
+            }
+        }
+
+        return made
+    }
+
+    /// The places in the dictionary of a page's values, -1 for a null.
+    private fn codes(_ file: U8[:], _ page: ParquetPage, _ own: Range<Int>) throws(ParquetFailure) -> I32[] {
+        let (_, definition, bytes) = try page.parts(file, codec, column)
+        if column.definition == 0 || isOneRun(definition, of: column.definition, count: own.upperBound) {
+            return try dictionaryCodes(bytes, dictionary!.count, own.lowerBound, own.count)
+        }
+
+        let levels = try levels(definition, column.definition, own.upperBound)
+        let full = I32(column.definition)
+        let skipped = levels[..<own.lowerBound].count(where: { $0 == full })
+        let codes = try dictionaryCodes(bytes, dictionary!.count, skipped, levels[own].count(where: { $0 == full }))
+        var next = 0
+        return levels[own].map { level in
+            if level != full {
+                return -1 as I32
+            }
+
+            next += 1
+            return codes[next - 1]
+        }
+    }
+}

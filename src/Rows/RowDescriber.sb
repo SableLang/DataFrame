@@ -43,12 +43,12 @@ final class RowDescriber: Describer {
         return describer.fields
     }
 
-    private fn say(_ kind: FieldKind) {
+    private fn say(_ kind: FieldKind, cases: String[] = []) {
         if depth > 0 {
             element = element == none ? kind : .Unsupported(reason: "")
         } else if let described = name {
             // An optional has no default of its own to tell from its none.
-            fields.append(RowField { name: described, kind: kind, hasDefault: !isRequired && !isOptional })
+            fields.append(RowField { name: described, kind: kind, hasDefault: !isRequired && !isOptional, cases: cases })
             name = none
         } else if problem == none {
             problem = isFlattening ? "a flattened field does not say which columns it is" : "it is no struct, or does not say what its fields are"
@@ -150,7 +150,7 @@ final class RowDescriber: Describer {
     fn endStruct() { }
 
     fn describeEnum(_ name: String, cases: String[]) {
-        self.say(.Case)
+        self.say(.Case, cases: cases)
     }
 
     fn beginUnion(_ name: String, generic: Bool, tag: String?, content: String?, untagged: Bool) -> Bool {

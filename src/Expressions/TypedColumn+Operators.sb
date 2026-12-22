@@ -1,0 +1,107 @@
+module DataFrame
+
+// The operators of columns whose values' type is known: with a value of that type, and
+// with one another. With an `Expr` they are those of `Expr`.
+
+extension TypedColumn where Value: ExprOperand {
+    /// Whether they are equal, as of two of `Expr`.
+    public operator == (lhs: TypedColumn<Value>, rhs: Value) -> Expr => lhs.toExpr() == rhs
+
+    /// As of a column and a value.
+    public operator == (lhs: Value, rhs: TypedColumn<Value>) -> Expr => lhs == rhs.toExpr()
+
+    /// Whether they differ, as of two of `Expr`.
+    public operator != (lhs: TypedColumn<Value>, rhs: Value) -> Expr => lhs.toExpr() != rhs
+
+    /// As of a column and a value.
+    public operator != (lhs: Value, rhs: TypedColumn<Value>) -> Expr => lhs != rhs.toExpr()
+
+    /// Whether the first is less, as of two of `Expr`.
+    public operator < (lhs: TypedColumn<Value>, rhs: Value) -> Expr => lhs.toExpr() < rhs
+
+    /// As of a column and a value.
+    public operator < (lhs: Value, rhs: TypedColumn<Value>) -> Expr => lhs < rhs.toExpr()
+
+    /// Whether the first is less or equal, as of two of `Expr`.
+    public operator <= (lhs: TypedColumn<Value>, rhs: Value) -> Expr => lhs.toExpr() <= rhs
+
+    /// As of a column and a value.
+    public operator <= (lhs: Value, rhs: TypedColumn<Value>) -> Expr => lhs <= rhs.toExpr()
+
+    /// Whether the first is greater, as of two of `Expr`.
+    public operator > (lhs: TypedColumn<Value>, rhs: Value) -> Expr => lhs.toExpr() > rhs
+
+    /// As of a column and a value.
+    public operator > (lhs: Value, rhs: TypedColumn<Value>) -> Expr => lhs > rhs.toExpr()
+
+    /// Whether the first is greater or equal, as of two of `Expr`.
+    public operator >= (lhs: TypedColumn<Value>, rhs: Value) -> Expr => lhs.toExpr() >= rhs
+
+    /// As of a column and a value.
+    public operator >= (lhs: Value, rhs: TypedColumn<Value>) -> Expr => lhs >= rhs.toExpr()
+
+    /// The sum, as of two of `Expr`.
+    public operator + (lhs: TypedColumn<Value>, rhs: Value) -> Expr => lhs.toExpr() + rhs
+
+    /// As of a column and a value.
+    public operator + (lhs: Value, rhs: TypedColumn<Value>) -> Expr => lhs + rhs.toExpr()
+
+    /// The difference, as of two of `Expr`.
+    public operator - (lhs: TypedColumn<Value>, rhs: Value) -> Expr => lhs.toExpr() - rhs
+
+    /// As of a column and a value.
+    public operator - (lhs: Value, rhs: TypedColumn<Value>) -> Expr => lhs - rhs.toExpr()
+
+    /// The product, as of two of `Expr`.
+    public operator * (lhs: TypedColumn<Value>, rhs: Value) -> Expr => lhs.toExpr() * rhs
+
+    /// As of a column and a value.
+    public operator * (lhs: Value, rhs: TypedColumn<Value>) -> Expr => lhs * rhs.toExpr()
+
+    /// The quotient, as of two of `Expr`.
+    public operator / (lhs: TypedColumn<Value>, rhs: Value) -> Expr => lhs.toExpr() / rhs
+
+    /// As of a column and a value.
+    public operator / (lhs: Value, rhs: TypedColumn<Value>) -> Expr => lhs / rhs.toExpr()
+
+    /// The remainder, as of two of `Expr`.
+    public operator % (lhs: TypedColumn<Value>, rhs: Value) -> Expr => lhs.toExpr() % rhs
+
+    /// As of a column and a value.
+    public operator % (lhs: Value, rhs: TypedColumn<Value>) -> Expr => lhs % rhs.toExpr()
+}
+
+extension TypedColumn {
+    /// As of a column and a value.
+    public operator == (lhs: TypedColumn<Value>, rhs: TypedColumn<Value>) -> Expr => lhs.toExpr() == rhs.toExpr()
+
+    /// As of a column and a value.
+    public operator != (lhs: TypedColumn<Value>, rhs: TypedColumn<Value>) -> Expr => lhs.toExpr() != rhs.toExpr()
+
+    /// As of a column and a value.
+    public operator < (lhs: TypedColumn<Value>, rhs: TypedColumn<Value>) -> Expr => lhs.toExpr() < rhs.toExpr()
+
+    /// As of a column and a value.
+    public operator <= (lhs: TypedColumn<Value>, rhs: TypedColumn<Value>) -> Expr => lhs.toExpr() <= rhs.toExpr()
+
+    /// As of a column and a value.
+    public operator > (lhs: TypedColumn<Value>, rhs: TypedColumn<Value>) -> Expr => lhs.toExpr() > rhs.toExpr()
+
+    /// As of a column and a value.
+    public operator >= (lhs: TypedColumn<Value>, rhs: TypedColumn<Value>) -> Expr => lhs.toExpr() >= rhs.toExpr()
+
+    /// As of a column and a value; the other may be of another type.
+    public operator + <Other>(lhs: TypedColumn<Value>, rhs: TypedColumn<Other>) -> Expr => lhs.toExpr() + rhs.toExpr()
+
+    /// As of a column and a value; the other may be of another type.
+    public operator - <Other>(lhs: TypedColumn<Value>, rhs: TypedColumn<Other>) -> Expr => lhs.toExpr() - rhs.toExpr()
+
+    /// As of a column and a value; the other may be of another type.
+    public operator * <Other>(lhs: TypedColumn<Value>, rhs: TypedColumn<Other>) -> Expr => lhs.toExpr() * rhs.toExpr()
+
+    /// As of a column and a value; the other may be of another type.
+    public operator / <Other>(lhs: TypedColumn<Value>, rhs: TypedColumn<Other>) -> Expr => lhs.toExpr() / rhs.toExpr()
+
+    /// As of a column and a value; the other may be of another type.
+    public operator % <Other>(lhs: TypedColumn<Value>, rhs: TypedColumn<Other>) -> Expr => lhs.toExpr() % rhs.toExpr()
+}

@@ -201,7 +201,8 @@ extension ArrowNode {
         }
 
         var places: Int[] = []
-        for at in 0..<starts.count {
+        // The start of a list without values may be anything.
+        for at in 0..<starts.count where offsets[at + 1] > offsets[at] {
             let start = Int(starts[at] - least)
             places.append(contentsOf: start..<(start + Int(offsets[at + 1] - offsets[at])))
         }

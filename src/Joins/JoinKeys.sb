@@ -1,5 +1,7 @@
 module DataFrame
 
+import Sable.Math
+
 /// The keys of both sides of a join, each pair brought to one type, so that equal
 /// ones are stored alike.
 struct JoinKeys {
@@ -42,37 +44,110 @@ struct JoinKeys {
         self.columns = columns
     }
 
-    /// The values of each key for the rows of one side.
-    fn values(of frame: DataFrame, isLeft: Bool) throws(FrameError) -> ColumnChunk[] {
-        var chunks: ColumnChunk[] = []
+    /// The values of each key for the rows of one side; a value that the type does not
+    /// hold is an error if it `mustFit`.
+    fn values(of frame: DataFrame, isLeft: Bool, mustFit: Bool = false) throws(FrameError) -> JoinKeyValues[] {
+        var made: JoinKeyValues[] = []
         for (at, bound) in (isLeft ? left : right).enumerated() {
-            chunks.append(try valuesOfKey(bound, as: types[at], frame).whole)
+            made.append(try valuesOfKey(bound, as: types[at], frame, mustFit: mustFit))
         }
 
-        return chunks
+        return made
     }
 
     /// Those of the left's rows, then those of the right's.
-    fn values(of left: DataFrame, _ right: DataFrame) throws(FrameError) -> ColumnChunk[] {
+    fn values(of left: DataFrame, _ right: DataFrame) throws(FrameError) -> JoinKeyValues[] {
         let (first, second) = (try self.values(of: left, isLeft: true), try self.values(of: right, isLeft: false))
-        return (0..<types.count).map { Column(types[$0], ofChecked: [first[$0], second[$0]]).whole }
+        return (0..<types.count).map { at in
+            let chunk = Column(types[at], ofChecked: [first[at].chunk, second[at].chunk]).whole
+            var past = first[at].past
+            for (row, value) in second[at].past {
+                past[row + left.rowCount] = value
+            }
+
+            return JoinKeyValues { chunk: chunk, past: past }
+        }
     }
 }
 
 /// The expression's value, of the type, for each row of the frame.
-private fn valuesOfKey(_ bound: BoundExpr, as type: DataType, _ frame: DataFrame) throws(FrameError) -> Column {
+private fn valuesOfKey(_ bound: BoundExpr, as type: DataType, _ frame: DataFrame, mustFit: Bool) throws(FrameError) -> JoinKeyValues {
     var own = type
     if case .Datetime(let unit, _) = type, case .Datetime(_, let zone) = bound.type {
         own = .Datetime(unit: unit, zone: zone)
     }
 
-    var column = try ExprEvaluator(frame).evaluate(cast(bound, own))
+    // A part of a List or a Struct that does not fit cannot be told from a null there.
+    let evaluator = ExprEvaluator(frame)
+    var past: Dictionary<Int, BigInt> = [:]
+    var column: Column
+    if mustFit || bound.type == own || isNested(type) || !canBePast(bound.type, own) {
+        column = try evaluator.evaluate(cast(bound, own))
+    } else {
+        let found = try evaluator.evaluate(bound)
+        column = try! castColumn(found, to: own, orNull: true)
+        if column.nullCount > found.nullCount {
+            past = valuesPast(bound.isConstant ? found.repeated(frame.rowCount) : found, own)
+        }
+    }
+
     if own != type {
         // A moment is the same in any zone.
         column = relabelled(column, type)
     }
 
-    return bound.isConstant ? column.repeated(frame.rowCount) : column
+    return JoinKeyValues { chunk: (bound.isConstant ? column.repeated(frame.rowCount) : column).whole, past: past }
+}
+
+/// Whether a value may be past the type that its column is compared as.
+private fn canBePast(_ type: DataType, _ compared: DataType) -> Bool {
+    return match compared {
+        case .Decimal(_, _) | .Datetime(_, _) | .Duration(_) => !isText(type) && type != .Bool
+        default                                              => false
+    }
+}
+
+/// The values that the type does not hold, by their rows, in its unit or at its scale.
+private fn valuesPast(_ column: Column, _ type: DataType) -> Dictionary<Int, BigInt> {
+    let source = column.whole
+    let made = try! castColumn(Column(source), to: type, orNull: true).whole
+    let ten = BigInt(10)
+    let each = match (source.type, type) {
+        case (.Decimal(_, let own), .Decimal(_, let scale))  => ten.pow(scale - own)
+        case (_, .Decimal(_, let scale))                     => ten.pow(scale)
+        case (.Date, .Datetime(let unit, _))                 => BigInt(86400 * unit.perSecond)
+        case (.Datetime(let own, _), .Datetime(let unit, _)) => BigInt(unit.perSecond / own.perSecond)
+        case (.Duration(let own), .Duration(let unit))       => BigInt(unit.perSecond / own.perSecond)
+        default                                              => preconditionFailure("no \(source.type) is past \(type)")
+    }
+
+    let counts = wholeNumbers(source)
+    var past: Dictionary<Int, BigInt> = [:]
+    for row in 0..<source.count {
+        if made.isNull(at: row) && !source.isNull(at: row) {
+            past[row] = BigInt(counts[row]) * each
+        }
+    }
+
+    return past
+}
+
+/// The integers that a chunk of them, of Decimals or of times is stored as.
+fn wholeNumbers(_ chunk: ColumnChunk) -> I128[] {
+    fn wide<T: FixedWidthElement & FixedWidthInteger>(_ type: T.Type) -> I128[] => chunk.values(as: T.self).map { I128.truncating($0) }
+
+    return match chunk.type.physical {
+        case .I8   => wide(I8.self)
+        case .I16  => wide(I16.self)
+        case .I32  => wide(I32.self)
+        case .I64  => wide(I64.self)
+        case .I128 => wide(I128.self)
+        case .U8   => wide(U8.self)
+        case .U16  => wide(U16.self)
+        case .U32  => wide(U32.self)
+        case .U64  => wide(U64.self)
+        default    => preconditionFailure("\(chunk.type) is no integer")
+    }
 }
 
 /// The one type that keys of two types are compared as, by what `==` makes of

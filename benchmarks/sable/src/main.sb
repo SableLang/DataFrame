@@ -10,7 +10,7 @@ import Sable.Time
 fn main() {
     let arguments = Environment.arguments()
     let (data, suite, name) = (arguments[0], arguments[1], arguments[2])
-    let query = try! suite == "tpch" ? tpcH(name, Tables("\(data)/tpch/scale-1.0")) : dbBenchmark(suite, name, data)
+    let query = try! suite == "tpch" ? tpcH(name, Tables("\(data)/tpch/scale-1.0")) : suite == "wide" ? wide(name) : dbBenchmark(suite, name, data)
 
     var last: DataFrame? = none
     for _ in 0..<(try! Int.parse(arguments[3])) {

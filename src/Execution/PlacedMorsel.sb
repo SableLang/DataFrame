@@ -1,0 +1,23 @@
+module DataFrame
+
+/// A morsel whose groups have been found among those of all.
+struct PlacedMorsel {
+    let morsel: GroupedMorsel
+
+    /// Its groups, and its rows, by the part; the rows are none where nothing goes by
+    /// them, or all are in one group.
+    let groups: GroupShare[]
+    let rows: GroupShare[]
+
+    /// Given the group of each of the morsel's own among all.
+    init(_ morsel: GroupedMorsel, _ numbers: Int[:], bits: Int, needsRows: Bool) {
+        self.morsel = morsel
+        groups = GroupShare.all(numbers, bits: bits)
+        guard let own = morsel.groups else {
+            rows = groups
+            return
+        }
+
+        rows = needsRows && own.step != 0 ? GroupShare.all(own.ids.map { numbers[$0] }, bits: bits) : []
+    }
+}

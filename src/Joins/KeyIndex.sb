@@ -7,22 +7,22 @@ struct KeyIndex {
 
     // For each key after the first: the numbers so far with that key's, as one
     // number, and what number they make together.
-    private let pairs: Dictionary<Int, Int>[]
+    private let pairs: NumberTable[]
     private let matchesNulls: Bool
 
-    /// How many numbers there are.
+    /// How many numbers there are, or more.
     let count: Int
 
     /// Of the rows it was made of: -1 for one that matches nothing, as a null does
     /// not unless told to.
     let own: Int[]
 
-    init(_ chunks: ColumnChunk[:], matchesNulls: Bool) {
+    init(_ chunks: ColumnChunk[:], matchesNulls: Bool, degree: Int = 1) {
         var columns: (any ValueIndex)[] = []
-        var pairs: Dictionary<Int, Int>[] = []
+        var pairs: NumberTable[] = []
         var (ids, count) = ([] as Int[], 0)
         for (at, chunk) in chunks.enumerated() {
-            let (index, found) = valueIndex(of: chunk)
+            let (index, found) = valueIndex(of: chunk, degree: degree)
             let next = withNulls(found, chunk, index.count, matchesNulls)
             columns.append(index)
             if at == 0 {
@@ -30,13 +30,10 @@ struct KeyIndex {
                 continue
             }
 
-            var known: Dictionary<Int, Int> = [:]
-            for row in 0..<ids.count {
-                ids[row] = ids[row] < 0 || next[row] < 0 ? -1 : known.orInsert(ids[row] * (index.count + 1) + next[row], known.count)
-            }
-
-            count = known.count
-            pairs.append(known)
+            let (keys, isThere) = paired(ids, next, index.count + 1, degree)
+            let (table, own) = NumberTable.of(keys, where: isThere, degree: degree)
+            (ids, count) = (own, table.count)
+            pairs.append(table)
         }
 
         self.columns = columns
@@ -53,14 +50,27 @@ struct KeyIndex {
         for at in 1..<larger(columns.count, 1) {
             let size = columns[at].count
             let next = withNulls(columns[at].ids(of: chunks[at]), chunks[at], size, matchesNulls)
-            let known = pairs[at - 1]
-            for row in 0..<ids.count {
-                ids[row] = ids[row] < 0 || next[row] < 0 ? -1 : known[ids[row] * (size + 1) + next[row]] ?? -1
-            }
+            let (keys, isThere) = paired(ids, next, size + 1, 1)
+            ids = pairs[at - 1].ids(of: keys, where: isThere)
         }
 
         return ids
     }
+}
+
+/// One number for each two, the second of which is below the size, and where neither
+/// is -1; none where that is everywhere.
+private fn paired(_ first: Int[], _ second: Int[], _ size: Int, _ degree: Int) -> (Int[], Bitmap?) {
+    let keys = filled(first.count, degree: degree) { rows, place in
+        for row in rows {
+            let isThere = first[row] >= 0 && second[row] >= 0
+            unsafe {
+                place.store(isThere ? first[row] * size + second[row] : -1, at: row)
+            }
+        }
+    }
+
+    return (keys, keys.contains(where: { $0 < 0 }) ? packed(keys.count) { keys[$0] >= 0 } : none)
 }
 
 /// The ids, with one past the last of the values' for nulls if they match.

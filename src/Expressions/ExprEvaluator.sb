@@ -14,16 +14,20 @@ struct ExprEvaluator {
     /// What is worked out once for all that use it.
     let shared: SharedValues?
 
-    init(_ frame: DataFrame, _ groups: Grouping = Grouping.whole, sharing shared: BoundExpr[] = []) {
-        self.init(frame.columns, rowCount: frame.rowCount, groups, isPartitioned: false, shared.isEmpty ? none : SharedValues(shared))
+    /// How many threads may work on one expression; 0 for as many as there are.
+    let degree: Int
+
+    init(_ frame: DataFrame, _ groups: Grouping = Grouping.whole, sharing shared: BoundExpr[] = [], degree: Int = 1) {
+        self.init(frame.columns, rowCount: frame.rowCount, groups, isPartitioned: false, shared.isEmpty ? none : SharedValues(shared), degree: degree)
     }
 
-    init(_ columns: Series[], rowCount: Int, _ groups: Grouping, isPartitioned: Bool, _ shared: SharedValues? = none) {
+    init(_ columns: Series[], rowCount: Int, _ groups: Grouping, isPartitioned: Bool, _ shared: SharedValues? = none, degree: Int = 1) {
         self.columns = columns
         self.rowCount = rowCount
         self.groups = groups
         self.isPartitioned = isPartitioned
         self.shared = shared
+        self.degree = degree
     }
 
     /// The expression's values, as many as its shape says.
@@ -80,7 +84,7 @@ struct ExprEvaluator {
                 }
             }
             case .Windowed(let function, let operand) => {
-                return Column(windowed(function, try self.rows(of: operand).whole, RowPartitions(groups, rowCount)))
+                return Column(windowed(function, try self.rows(of: operand).whole, RowPartitions(groups, rowCount), degree: degree))
             }
             case .Over(let operand, let keys, let order, let sorting) => {
                 return try self.over(operand, keys, order, sorting)
@@ -217,7 +221,7 @@ struct ExprEvaluator {
     }
 
     fn partitioned(_ columns: Series[], _ keys: ColumnChunk[:]) -> ExprEvaluator {
-        return ExprEvaluator(columns, rowCount: rowCount, keys.isEmpty ? .whole : .by(keys), isPartitioned: true)
+        return ExprEvaluator(columns, rowCount: rowCount, keys.isEmpty ? .whole : .by(keys, degree: degree), isPartitioned: true, degree: degree)
     }
 
     fn failure(_ failure: RowFailure, _ bound: BoundExpr) -> FrameError {

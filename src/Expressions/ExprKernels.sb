@@ -30,7 +30,7 @@ fn relabelled(_ chunk: ColumnChunk, _ type: DataType) -> ColumnChunk {
         data: chunk.data,
         bits: chunk.bits,
         offsets: chunk.offsets,
-        children: chunk.children
+        children: chunk.parts
     )
 }
 
@@ -198,6 +198,11 @@ fn comparedBytes(_ operation: BinaryOperation, _ group: ChunkGroup) -> ColumnChu
     let (left, starts) = (group.chunks[0].data, group.chunks[0].offsets)
     let (right, others) = (group.chunks[1].data, group.chunks[1].offsets)
     let (first, second) = (group.steps[0], group.steps[1])
+    if second == 0 && (operation == .Equal || operation == .NotEqual) {
+        let bits = equalBytes(left, starts, right[Int(others[0])..<Int(others[1])], group.count, first, isEqual: operation == .Equal)
+        return bools(bits, group.validity())
+    }
+
     fn isEqual(_ row: Int) -> Bool {
         let (a, b) = (Int(starts[row * first]), Int(others[row * second]))
         let count = Int(starts[row * first + 1]) - a
@@ -228,6 +233,31 @@ fn comparedBytes(_ operation: BinaryOperation, _ group: ChunkGroup) -> ColumnChu
 
     let bits = compared(operation, group.count, { isEqual($0) }) { isLess($0, $1) }
     return bools(bits, group.validity())
+}
+
+/// Which texts are the one, or are not: with no call for each.
+private fn equalBytes(_ data: U8[:], _ offsets: I64[:], _ wanted: U8[:], _ count: Int, _ step: Int, isEqual: Bool) -> Bitmap {
+    let (size, other) = (wanted.count, isEqual ? 0 as U8 : 1)
+    var made = U8[](repeating: 0, count: (count + 7) / 8)
+    unsafe {
+        data.withPointer { bytes in
+            wanted.withPointer { wanted in
+                for row in 0..<count {
+                    let start = Int(offsets[row * step])
+                    var isSame = Int(offsets[row * step + 1]) - start == size
+                    var at = 0
+                    while isSame && at < size {
+                        isSame = bytes.load(at: start + at) == wanted.load(at: at)
+                        at += 1
+                    }
+
+                    made[row >> 3] |= ((isSame ? 1 : 0) ^ other) << U8(row & 7)
+                }
+            }
+        }
+    }
+
+    return Bitmap(bytes: made, count: count)
 }
 
 fn precedes(_ a: U8[:], _ b: U8[:]) -> Bool {

@@ -1,0 +1,7 @@
+module DataFrame
+
+/// A part of what a scan asks of the rows, and the columns that it is about.
+struct ParquetFilterPart {
+    var condition: Expr
+    let names: String[]
+}

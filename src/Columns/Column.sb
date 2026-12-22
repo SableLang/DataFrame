@@ -200,8 +200,8 @@ public struct Column {
         }
 
         if type == .Categorical {
-            let categories = chunks[0].children[0]
-            if chunks[1...].allSatisfy({ $0.children[0].hasTexts(of: categories) }) {
+            let categories = chunks[0].parts[0]
+            if chunks[1...].allSatisfy({ $0.parts[0].hasTexts(of: categories) }) {
                 return Column(joined(chunks, categories))
             }
         }

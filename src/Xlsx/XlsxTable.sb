@@ -147,7 +147,7 @@ struct XlsxTable {
         }
 
         do {
-            return try castChunk(CastSource { chunk: self.read(piece, cells, starts[at], own), row: 0, type: wanted, orNull: options.invalidAsNull })
+            return try castChunk(CastSource { chunk: try self.read(piece, cells, starts[at], own), row: 0, type: wanted, orNull: options.invalidAsNull })
         } catch {
             let before = (0..<at).reduce(0) { $0 + pieces[$1].rows.count - starts[$1] }
             let cell = cellName(piece.rows[starts[at] + error.row], column)
@@ -156,15 +156,13 @@ struct XlsxTable {
     }
 
     /// The cells from a row on, as a type that holds them.
-    private fn read(_ piece: XlsxPiece, _ cells: XlsxColumn, _ start: Int, _ type: DataType) -> ColumnChunk {
+    private fn read(_ piece: XlsxPiece, _ cells: XlsxColumn, _ start: Int, _ type: DataType) throws(RowFailure) -> ColumnChunk {
         let count = piece.rows.count - start
         let first = cells.first(from: start)
-        // Which cell each row has.
+        // Which cell each row has: the last where a file has one twice.
         var places = Int[](repeating: -1, count: count)
-        var nullCount = count
         for cell in first..<cells.rows.count where cells.kinds[cell] != .Null {
             places[Int(cells.rows[cell]) - start] = cell
-            nullCount -= 1
         }
 
         if type == .String {
@@ -183,22 +181,30 @@ struct XlsxTable {
             return builder.finish()
         }
 
-        let validity = nullCount == 0 ? none : packed(count) { places[$0] >= 0 }
+        let validity = places.allSatisfy({ $0 >= 0 }) ? none : packed(count) { places[$0] >= 0 }
         fn made<T: FixedWidthElement>(_ zero: T, _ value: (F64) -> T) -> ColumnChunk {
             return numbers(type, places.map { $0 < 0 ? zero : value(cells.values[$0]) }, validity)
+        }
+
+        // Any number may be asked for as a time, also one that is past them all.
+        fn times(_ value: (F64) -> I64?) throws(RowFailure) -> ColumnChunk {
+            let found = numbers(.F64, places.map { $0 < 0 ? 0 as F64 : cells.values[$0] }, validity)
+            let source = CastSource { chunk: found, row: 0, type: type, orNull: options.invalidAsNull }
+            return try source.mapped(0 as I64) { places[$0] < 0 ? 0 : value(cells.values[places[$0]]) }
         }
 
         return match type {
             case .Bool           => bools(packed(count) { places[$0] >= 0 && cells.values[places[$0]] != 0 }, validity)
             case .I64            => made(0 as I64) { I64(Int($0)) }
             case .F64            => made(0 as F64) { $0 }
-            case .Date           => made(0 as I32) { I32(floorQuotient(Int(moment($0, isFrom1904)), perDay).0) }
-            case .Datetime(_, _) => made(0 as I64) { moment($0, isFrom1904) }
-            default              => made(0 as I64) { milliseconds($0) }
+            case .Date           => made(0 as I32) { I32(floorQuotient(Int(moment($0, isFrom1904)!), perDay).0) }
+            case .Datetime(_, _) => try times { moment($0, isFrom1904) }
+            default              => try times { milliseconds($0) }
         }
     }
 
-    /// What a cell has, as text: for a name, and among texts.
+    /// What a cell has, as text: for a name, and among texts. A cell is only said to be a
+    /// time where its number is one: see `XlsxPiece`.
     private fn text(_ piece: XlsxPiece, _ cells: XlsxColumn, _ at: Int) -> String {
         let value = cells.values[at]
         fn time(_ type: DataType, _ count: I64) -> String => valueText(Column(numbers(type, [count], none)), at: 0)
@@ -209,9 +215,9 @@ struct XlsxTable {
             case .Shared                    => .load(from: strings, at: Int(value))
             case .Own                       => .load(from: piece.texts, at: Int(value))
             case .Bool                      => value == 0 ? "false" : "true"
-            case .Date where isExact(value) => Date.fromDaysSinceEpoch(Int(floorQuotient(moment(value, isFrom1904), I64(perDay)).0)).toString()
-            case .Date | .Datetime          => time(.Datetime(unit: .Millisecond, zone: none), moment(value, isFrom1904))
-            case .Duration                  => time(.Duration(unit: .Millisecond), milliseconds(value))
+            case .Date where isExact(value) => Date.fromDaysSinceEpoch(Int(floorQuotient(moment(value, isFrom1904)!, I64(perDay)).0)).toString()
+            case .Date | .Datetime          => time(.Datetime(unit: .Millisecond, zone: none), moment(value, isFrom1904)!)
+            case .Duration                  => time(.Duration(unit: .Millisecond), milliseconds(value)!)
         }
     }
 }

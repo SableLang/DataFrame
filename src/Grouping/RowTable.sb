@@ -24,7 +24,7 @@ struct RowTable {
     /// The first row with the same number as this, which may be itself.
     mutating fn first(_ keys: Int[:], _ row: Int) -> Int {
         let key = keys[row]
-        var at = Int.truncating((mixed(key) << partBits) >> shift)
+        var at = Int.truncating((scattered(key) << partBits) >> shift)
         while rows[at] >= 0 {
             let known = Int(rows[at])
             if keys[known] == key {
@@ -48,7 +48,7 @@ struct RowTable {
         var more = I32[](repeating: -1, count: rows.count * 4)
         for row in rows {
             if row >= 0 {
-                var at = Int.truncating((mixed(keys[Int(row)]) << partBits) >> shift)
+                var at = Int.truncating((scattered(keys[Int(row)]) << partBits) >> shift)
                 while more[at] >= 0 {
                     at = (at + 1) & (more.count - 1)
                 }
@@ -98,13 +98,39 @@ fn distinct(_ keys: Int[:], degree: Int) -> Grouping {
         }
     }
 
-    // The first of a group is before its others, so it has its number by then.
-    for row in 0..<count {
-        if ids[row] == row {
-            ids[row] = firsts.count
-            firsts.append(row)
-        } else {
-            ids[row] = ids[ids[row]]
+    // Each first row gets its number, below 0 to tell it from the others' first rows,
+    // and then every other row its first one's.
+    let (firstRows, ranges) = (ids, ranges(of: count, degree: degree))
+    let own = ranges.parallel.withDegree(degree).withGrain(1).map { $0.filter { firstRows[$0] == $0 } }
+    var starts: Int[] = []
+    for rows in own {
+        starts.append(firsts.count)
+        firsts.append(contentsOf: rows)
+    }
+
+    let places = starts
+    unsafe {
+        ids.withMutablePointer { place in
+            (0..<own.count).toArray().parallel.withDegree(degree).withGrain(1).forEach { at in
+                for (index, row) in own[at].enumerated() {
+                    place.store(-1 - places[at] - index, at: row)
+                }
+            }
+
+            ranges.parallel.withDegree(degree).withGrain(1).forEach { rows in
+                for row in rows {
+                    let first = place.load(at: row)
+                    if first >= 0 {
+                        place.store(-1 - place.load(at: first), at: row)
+                    }
+                }
+            }
+
+            own.parallel.withDegree(degree).withGrain(1).forEach { rows in
+                for row in rows {
+                    place.store(-1 - place.load(at: row), at: row)
+                }
+            }
         }
     }
 
@@ -136,16 +162,14 @@ fn hasRepeats(_ keys: Int[:], degree: Int) -> Bool {
 /// The rows whose numbers are in each part, ascending: those of some rows, then those
 /// of the next.
 private fn divided(_ keys: Int[:], degree: Int) -> I32[][][] {
-    let count = keys.count
-    let ranges = (0..<((count + rangeSize - 1) / rangeSize)).toArray()
-    return ranges.parallel.withDegree(degree).withGrain(1).map { at in
+    return ranges(of: keys.count, degree: degree).parallel.withDegree(degree).withGrain(1).map { own in
         var rows = I32[][](repeating: [], count: 1 << partBits)
         for part in 0..<rows.count {
-            rows[part].reserveCapacity((rangeSize >> partBits) * 9 / 8)
+            rows[part].reserveCapacity((own.count >> partBits) * 9 / 8)
         }
 
-        for row in (at * rangeSize)..<smaller((at + 1) * rangeSize, count) {
-            rows[Int.truncating(mixed(keys[row]) >> partShift)].append(I32(row))
+        for row in own {
+            rows[Int.truncating(scattered(keys[row]) >> partShift)].append(I32(row))
         }
 
         return rows
@@ -153,7 +177,7 @@ private fn divided(_ keys: Int[:], degree: Int) -> I32[][][] {
 }
 
 /// Spreads numbers near each other, over the upper bits most of all.
-private fn mixed(_ key: Int) -> U64 {
+fn scattered(_ key: Int) -> U64 {
     let bits = U64.truncating(key)
     return (bits ^ (bits >> 32)) &* 0x9E37_79B9_7F4A_7C15
 }
@@ -164,4 +188,3 @@ private let partShift: Int = 64 - partBits
 
 /// Fewer are grouped sooner by one thread.
 private let fewKeys: Int = 1 << 17
-private let rangeSize: Int = 1 << 17

@@ -278,3 +278,55 @@ fn integersNearEachOtherAreFound() throws {
     expect(try low.joined(with: high, on: [col("k")]).columns[1].toArray(of: Int.self) == [2, 1])
     expect(try low.joined(with: high, on: [col("k")], kind: .Anti).rowCount == 2)
 }
+
+@test
+fn aKeyThatDoesNotFitMatchesNothing() throws {
+    fn times(_ texts: String?[], _ unit: TimeUnit, _ name: String) throws(FrameError) -> DataFrame {
+        let frame = try DataFrame([Series("k", texts), Series(name, (0..<texts.count).map { $0 })])
+        return try frame.withColumns([col("k").cast(to: .Datetime(unit: unit, zone: none))])
+    }
+
+    let coarse = try times(["9999-12-31T23:59:59", "2020-01-01T00:00:00", none], .Second, "l")
+    let fine = try times(["2020-01-01T00:00:00", none], .Nanosecond, "r")
+    for (kind, l, r) in [
+        (JoinKind.Inner, [1] as Int?[], [0] as Int?[]), (.Left, [0, 1, 2], [none, 0, none]), (.Right, [1, none], [0, 1]),
+    ] {
+        let made = try coarse.joined(with: fine, on: [col("k")], kind: kind)
+        expect(ints(made, "l") == l && ints(made, "r") == r, "\(kind)")
+        let lazily = try coarse.lazy().joined(with: fine.lazy(), on: [col("k")], kind: kind).collect()
+        expect(ints(lazily, "l") == l && ints(lazily, "r") == r, "\(kind)")
+    }
+
+    expect(ints(try coarse.joined(with: fine, on: [col("k")], kind: .Semi), "l") == [1])
+    expect(ints(try coarse.joined(with: fine, on: [col("k")], kind: .Anti), "l") == [0, 2])
+    // The one that does not fit is no null.
+    expect(ints(try coarse.joined(with: fine, on: [col("k")], kind: .Left, matchesNulls: true), "r") == [none, 0, 1])
+    expect(ints(try fine.joined(with: coarse, on: [col("k")], kind: .Left, matchesNulls: true), "l") == [1, 2])
+    // Its column has a type that does not hold it.
+    do {
+        _ = try coarse.joined(with: fine, on: [col("k")], kind: .Full)
+        expect(false)
+    } catch {
+        expect(error.description().contains("does not make Datetime(ns)"))
+    }
+
+    let whole = try DataFrame([Series("k", [(0..<38).map { _ in "9" }.joined(separator: ""), "2"])]).select([col("k").cast(to: .Decimal(precision: 38, scale: 0))])
+    let parts = try DataFrame([Series("k", ["1.5", "2"]), Series("r", [1, 2])]).withColumns([col("k").cast(to: .Decimal(precision: 20, scale: 10))])
+    expect(ints(try whole.joined(with: parts, on: [col("k")], kind: .Left), "r") == [none, 2])
+}
+
+@test
+fn manyKeysAreFoundWhereverTheyAre() throws {
+    // Enough for the table to be made by several threads; the keys are far apart, and
+    // each is there twice on the right.
+    let count = 140_000
+    let keys = (0..<count).map { ($0 * 7919) % 1_000_003 * 1_000_003 - (1 << 40) }
+    let left = try DataFrame([Series("k", keys), Series("a", (0..<count).map { $0 })])
+    let right = try DataFrame([Series("k", (0..<(2 * count)).map { keys[count - 1 - $0 % count] }), Series("b", (0..<(2 * count)).map { $0 })])
+    let both = try left.joined(with: right, on: [col("k")])
+    let rows = both.columns[2].toArray(of: Int.self)
+    expect(both.columns[1].toArray(of: Int.self) == (0..<(2 * count)).map { $0 / 2 })
+    expect(rows == (0..<(2 * count)).map { count - 1 - $0 / 2 + $0 % 2 * count })
+    let lost = try left.joined(with: right.withColumns([col("k") + 1]), on: [col("k")], kind: .Anti)
+    expect(lost.rowCount == count)
+}

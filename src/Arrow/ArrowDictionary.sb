@@ -2,14 +2,15 @@ module DataFrame
 
 /// The values that places stand for.
 struct ArrowDictionary {
-    /// Those of a Categorical have no null, and no text twice.
+    /// Those of a Categorical have no null, and may have a text twice, which is looked
+    /// for when something compares them.
     let values: ColumnChunk
 
     /// What the places have become, -1 for one that stood for a null; none where they
     /// are the same.
     let places: I32[]?
 
-    init(_ values: ColumnChunk, degree: Int) {
+    init(_ values: ColumnChunk) {
         if values.type != .String {
             self.values = values
             places = none
@@ -25,18 +26,18 @@ struct ArrowDictionary {
             data: taken.data,
             bits: taken.bits,
             offsets: taken.offsets,
-            children: []
+            children: [],
+            unchecked: CategoryRepeats()
         )
-        let distinct = texts.withoutRepeats(degree: degree)
-        self.values = distinct?.0 ?? texts
-        if distinct == none && kept.count == values.count {
+        self.values = texts
+        if kept.count == values.count {
             places = none
             return
         }
 
         var places = I32[](repeating: -1, count: values.count)
         for at in 0..<kept.count {
-            places[kept[at]] = distinct?.1[at] ?? I32(at)
+            places[kept[at]] = I32(at)
         }
 
         self.places = places

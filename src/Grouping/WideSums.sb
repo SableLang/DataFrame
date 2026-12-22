@@ -21,11 +21,57 @@ struct WideSums {
         }
     }
 
-    /// Adds another's, each to the group given for it.
-    mutating fn add(_ other: WideSums, to groups: Int[:]) {
-        for group in 0..<other.sums.count {
-            self.add(other.sums[group], to: groups[group])
-            passes[groups[group]] += other.passes[group]
+    /// Adds those of another's groups that are in the share.
+    mutating fn add(_ other: WideSums, _ share: GroupShare) {
+        for at in 0..<share.ids.count {
+            let (place, group) = (share.places[at], share.ids[at])
+            self.add(other.sums[place], to: group)
+            passes[group] += other.passes[place]
+        }
+    }
+
+    /// Adds the values of integers, coefficients or counts.
+    mutating fn add(_ chunk: ColumnChunk, _ groups: Grouping) {
+        match chunk.type.physical {
+            case .I8  => self.add(chunk, groups, I8.self)
+            case .I16 => self.add(chunk, groups, I16.self)
+            case .I32 => self.add(chunk, groups, I32.self)
+            case .I64 => self.add(chunk, groups, I64.self)
+            case .U8  => self.add(chunk, groups, U8.self)
+            case .U16 => self.add(chunk, groups, U16.self)
+            case .U32 => self.add(chunk, groups, U32.self)
+            case .U64 => self.add(chunk, groups, U64.self)
+            default   => self.add(chunk, groups, I128.self)
+        }
+    }
+
+    private mutating fn add<T: FixedWidthElement & FixedWidthInteger>(_ chunk: ColumnChunk, _ groups: Grouping, _ type: T.Type) {
+        let values = chunk.values(as: T.self)
+        if T.bitWidth > 32 || groups.count > chunk.count {
+            for row in 0..<chunk.count {
+                if chunk.validity == none || !chunk.isNull(at: row) {
+                    self.add(.truncating(values[row]), to: groups.group(of: row))
+                }
+            }
+
+            return
+        }
+
+        // Fewer than 2 to the 31st of these are within an Int, which is sooner added to.
+        var totals = Int[](repeating: 0, count: groups.count)
+        let (ids, step) = (groups.ids, groups.step)
+        if let validity = chunk.validity {
+            for row in 0..<values.count {
+                totals[ids[row * step]] += validity[row] ? .truncating(values[row]) : 0
+            }
+        } else {
+            for row in 0..<values.count {
+                totals[ids[row * step]] += Int.truncating(values[row])
+            }
+        }
+
+        for group in 0..<totals.count {
+            self.add(I128(totals[group]), to: group)
         }
     }
 

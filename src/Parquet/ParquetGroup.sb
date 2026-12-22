@@ -6,6 +6,10 @@ struct ParquetGroup {
     let rowCount: Int
     var columns: ParquetColumnPages[] = []
 
+    /// Of each part of the filter, for which entries of its column's dictionary it holds,
+    /// if that says it.
+    var held: Bool[]?[] = []
+
     /// Why its columns cannot be read, if so.
     var failure: ParquetFailure? = none
 

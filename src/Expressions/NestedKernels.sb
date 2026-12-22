@@ -14,8 +14,11 @@ fn nested(_ operation: NestedOperation, _ chunk: ColumnChunk, _ type: DataType) 
         case .ElementAt(let index) => {
             return picked(chunk.children[0], (0..<chunk.count).map {
                 let run = chunk.run(at: $0)
-                let at = index < 0 ? run.upperBound + index : run.lowerBound + index
-                return run.contains(at) ? at : -1
+                if index < 0 {
+                    return index >= -run.count ? run.upperBound + index : -1
+                }
+
+                return index < run.count ? run.lowerBound + index : -1
             })
         }
         case .ElementCount => {

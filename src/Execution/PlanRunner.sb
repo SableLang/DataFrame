@@ -54,6 +54,7 @@ struct PlanRunner {
                     return try self.aggregated(plan, node.inputs[0])
                 }
             }
+            case .Join(let step) where self.isTurned(node) => return try self.turned(step, node)
             case .Unique(let keys, let kept) where kept != .None && (keys ?? []).allSatisfy({ $0.node.isRowwise }) => {
                 return try self.unique(keys, kept, node.inputs[0])
             }
@@ -68,7 +69,7 @@ struct PlanRunner {
             held += own
         }
 
-        let frame = try node.operation.run(frames, sharing: node.shared)
+        let frame = try node.operation.run(frames, sharing: node.shared, degree: options.degree)
         if node.operation.isLight {
             return (frame, held: held)
         }
@@ -105,9 +106,48 @@ struct PlanRunner {
             case .Filter(let condition)        => condition.node.isRowwise
             case .DropNulls(let expressions)   => (expressions ?? []).allSatisfy { $0.node.isRowwise }
             case .Explode(_) | .CrossJoin(_)   => true
-            case .Join(let step)               => step.kind != .Full && step.keys.allSatisfy { $0.node.isRowwise } && step.rightKeys.allSatisfy { $0.node.isRowwise } && node.inputs.allSatisfy { $0.hasColumns }
+            case .Join(let step)               => step.kind != .Full && !self.isTurned(node) && step.keys.allSatisfy { $0.node.isRowwise } && step.rightKeys.allSatisfy { $0.node.isRowwise } && node.inputs.allSatisfy { $0.hasColumns }
             default                            => false
         }
+    }
+
+    /// Whether the left side of a join is so much smaller that it is better looked up in
+    /// than the right, though the rows then have to be put in order after.
+    private fn isTurned(_ node: PlanNode) -> Bool {
+        guard case .Join(let step) = node.operation, step.kind != .Full && step.kind != .Right && options.memoryLimit == none else {
+            return false
+        }
+
+        let areRowwise = step.keys.allSatisfy({ $0.node.isRowwise }) && step.rightKeys.allSatisfy({ $0.node.isRowwise })
+        guard areRowwise && node.inputs.allSatisfy({ $0.hasColumns }), let left = RowEstimate.of(node.inputs[0]), let right = RowEstimate.of(node.inputs[1]) else {
+            return false
+        }
+
+        return right.rows > fewRightRows && right.rows > timesSmaller * left.rows
+    }
+
+    /// The rows of a join whose left side is looked up in.
+    private mutating fn turned(_ step: JoinStep, _ node: PlanNode) throws(FrameError) -> (DataFrame, held: Int) {
+        let (frame, held) = try self.run(node.inputs[0])
+        let keys = try JoinKeys(frame.schema, try node.inputs[1].schema() ?? frame.schema, step.keys, step.rightKeys)
+        let table = try JoinTable(frame, keys, step.kind, matchesNulls: step.matchesNulls, suffix: step.suffix, isTurned: true, degree: options.degree)
+        var pipeline = try self.rows(of: node.inputs[1])
+        var matches: TurnedMatches[] = []
+        try pipeline.run(options, budget, bytes: { $0.byteCount }, { right throws(FrameError) in try table.matches(of: right) }) { made throws(FrameError) in
+            for one in made {
+                if one.frame.rowCount > 0 || !one.rows.isEmpty || matches.isEmpty {
+                    matches.append(one)
+                }
+            }
+
+            return true
+        }
+
+        budget.release(pipeline.held)
+        let result = try table.finished(matches, degree: options.degree)
+        budget.release(held)
+        try budget.hold(result.byteCount)
+        return (result, held: result.byteCount)
     }
 
     /// The rows of a step for the one after it.
@@ -132,6 +172,10 @@ struct PlanRunner {
                 }
 
                 let names = step.names ?? step.source.schema.names
+                if step.source.filters(by: condition) {
+                    return Pipeline(try step.source.reader(names, where: condition, options))
+                }
+
                 var read = names
                 for name in condition.node.references {
                     if !read.contains(name) {
@@ -161,7 +205,7 @@ struct PlanRunner {
                 let (frame, held) = try self.run(node.inputs[side])
                 let (left, right) = (try node.inputs[0].schema() ?? frame.schema, try node.inputs[1].schema() ?? frame.schema)
                 let keys = try JoinKeys(left, right, step.keys, step.rightKeys)
-                let table = try JoinTable(frame, keys, step.kind, matchesNulls: step.matchesNulls, suffix: step.suffix)
+                let table = try JoinTable(frame, keys, step.kind, matchesNulls: step.matchesNulls, suffix: step.suffix, degree: options.degree)
                 let bytes = table.byteCount
                 try budget.hold(bytes)
                 budget.release(held)
@@ -273,3 +317,9 @@ struct PlanRunner {
         return (try DataFrame.stacked(frames, degree).unique(by: keys.map { $0 as Expr[:] }, keeping: kept), held: held)
     }
 }
+
+/// How many times fewer rows the left side of a join has where it is looked up in.
+private let timesSmaller: F64 = 2
+
+/// With fewer rows on the right it makes no difference.
+private let fewRightRows: F64 = 10_000

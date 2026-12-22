@@ -1,0 +1,31 @@
+module DataFrame
+
+import Sable.Math
+
+/// A key of a join for each row of one side, or of both, in the type that it is compared
+/// as.
+struct JoinKeyValues {
+    /// Null also for those that the type does not hold.
+    let chunk: ColumnChunk
+
+    /// Those, by their rows, in the type's unit or at its scale. The other side has none
+    /// equal to them, as it is of the finer unit or the larger scale.
+    let past: Dictionary<Int, BigInt>
+}
+
+/// The numbers of the rows' keys, with -1 for a row that has a key past its type: it matches
+/// nothing, also where nulls match.
+fn withoutPast(_ ids: Int[], _ keys: JoinKeyValues[:]) -> Int[] {
+    if keys.allSatisfy({ $0.past.isEmpty }) {
+        return ids
+    }
+
+    var made = ids
+    for key in keys {
+        for (row, _) in key.past {
+            made[row] = -1
+        }
+    }
+
+    return made
+}

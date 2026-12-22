@@ -14,20 +14,35 @@ struct FloatSums {
 
     mutating fn add(_ chunk: ColumnChunk, _ groups: Grouping) {
         let values = chunk.values(as: F64.self)
-        // Not the properties: what a closure changes of itself is checked each time.
-        var (sums, lost) = (sums, lost)
-        self.sums = []
-        self.lost = []
-        forEachValid(chunk) {
-            let group = groups.group(of: $0)
-            let (value, sum) = (values[$0], sums[group])
-            let next = sum + value
-            lost[group] += sum.abs() >= value.abs() ? (sum - next) + value : (value - next) + sum
-            sums[group] = next
-        }
+        let (ids, step, validity) = (groups.ids, groups.step, chunk.validity)
+        for row in 0..<values.count {
+            if let validity, !validity[row] {
+                continue
+            }
 
-        self.sums = sums
-        self.lost = lost
+            self.add(values[row], to: ids[row * step])
+        }
+    }
+
+    /// Adds the values of the rows in the share, each to its group there.
+    mutating fn add(_ chunk: ColumnChunk, _ share: GroupShare) {
+        let (values, validity) = (chunk.values(as: F64.self), chunk.validity)
+        let (places, ids) = (share.places, share.ids)
+        for at in 0..<ids.count {
+            let row = places[at]
+            if let validity, !validity[row] {
+                continue
+            }
+
+            self.add(values[row], to: ids[at])
+        }
+    }
+
+    private mutating fn add(_ value: F64, to group: Int) {
+        let sum = sums[group]
+        let next = sum + value
+        lost[group] += sum.abs() >= value.abs() ? (sum - next) + value : (value - next) + sum
+        sums[group] = next
     }
 
     mutating fn grow(to count: Int) {

@@ -31,15 +31,15 @@ struct ArrowWrittenColumn {
             }
             case .List => {
                 let run = self.add(offsets: chunk.offsets)
-                self.add(chunk.children[0].sliced(run))
+                self.add(chunk.parts[0].sliced(run))
             }
             case .Struct => {
-                for child in chunk.children {
+                for child in chunk.parts {
                     self.add(child)
                 }
             }
             // The categories are in a dictionary.
-            default => self.add(chunk.data)
+            default => self.add(chunk.type == .Categorical ? chunk.values(as: I32.self).bytes : chunk.data)
         }
     }
 

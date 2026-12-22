@@ -1,7 +1,7 @@
 # Results beside those of Polars and pandas
 
 Results are those of Polars and pandas on the same input, but for what is below. `tools/conformance/check.py`
-compares 245 cases with both on random frames, of every operation of expressions, frames, groups, joins,
+compares 249 cases with both on random frames, of every operation of expressions, frames, groups, joins,
 windows, time and text, each at once and as a lazy query. It was made with
 Polars 2.2.0 and pandas 3.1.2. Integers may be of another width: counts are I64.
 
@@ -24,12 +24,12 @@ This file is written by `check.py --differences`, from the notes beside the case
 |---|---|
 | the scale of a Decimal product | A Decimal product keeps every digit: its scale is the sum of both. Polars rounds to the larger of the two scales. |
 | the scale of a Decimal quotient | A quotient of Decimals is rounded to the larger of their scales, and to 6 places at least; Polars has the larger of the two alone. |
-| the name of a Struct's field | `col("pair").field("a")` is named `pair`, after its column, as every expression is; Polars names it `a`. |
 | an element past a list's end | `element(at:)` is null where the list is too short; `list.get` of Polars is an error unless told otherwise. |
 | the text of a small float | A float below 0.0001 is written with an exponent, `1e-05`, as by Sable and pandas; Polars writes `0.00001`. |
 | the mean of Decimals | The mean of Decimals is a Decimal of 6 places at least; Polars makes it a float. |
 | quantiles between two values | A quantile between two values is on the line from one to the other, as in pandas and NumPy; Polars takes the nearer unless told `interpolation="linear"`. |
 | the correlation of one pair | It is null where there are fewer than two pairs, as the variance is; Polars has NaN. |
+| the greatest and least values | `greatest` and `least` give no more than there are, in their order; Polars's `top_k` and `bottom_k` fill up with nulls and leave the order open. |
 | the keys of a full join | A pair of key columns is one column, as in pandas; Polars has both for `.Full` unless told `coalesce=True`. |
 | two keys as near in `joinedAsOf` | `.Nearest` takes the earlier of two keys that are as near, as in pandas; Polars takes the later. |
 | a pivot's empty cells | Where a group has no row of a value the cell is null, a sum's and a count's too, as in a pivot table of pandas; Polars has 0 for those two. |

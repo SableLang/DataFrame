@@ -20,7 +20,7 @@ extension DataFrame {
     /// assert(totals.columns[1].toArray(of: Int.self) == [6, 20])
     /// ```
     public fn select(_ expressions: Expr[:]) throws(FrameError) -> DataFrame {
-        return try self.evaluated(expressions, rowCount: none)
+        return try self.evaluated(expressions, rowCount: none, degree: 0)
     }
 
     /// The rows where the condition holds, not those where it is false or
@@ -78,10 +78,10 @@ extension DataFrame {
     /// assert(dearer.schema.names == ["price", "count", "raised"])
     /// assert(dearer.columns[0].toArray(of: Int.self) == [3, 6])
     /// ```
-    public fn withColumns(_ expressions: Expr[:]) throws(FrameError) -> DataFrame => try self.withColumns(expressions, sharing: [])
+    public fn withColumns(_ expressions: Expr[:]) throws(FrameError) -> DataFrame => try self.withColumns(expressions, sharing: [], degree: 0)
 
-    fn withColumns(_ expressions: Expr[:], sharing shared: BoundExpr[]) throws(FrameError) -> DataFrame {
-        let made = try self.evaluated(expressions, rowCount: columns.isEmpty ? none : rowCount, sharing: shared)
+    fn withColumns(_ expressions: Expr[:], sharing shared: BoundExpr[], degree: Int = 1) throws(FrameError) -> DataFrame {
+        let made = try self.evaluated(expressions, rowCount: columns.isEmpty ? none : rowCount, sharing: shared, degree: degree)
         var all = columns
         for column in made.columns {
             if let at = schema.index(of: column.name) {
@@ -110,7 +110,7 @@ extension DataFrame {
         return try DataFrame(columns.map { $0.renamed(names[$0.name] ?? $0.name) })
     }
 
-    fn evaluated(_ expressions: Expr[:], rowCount: Int?, sharing shared: BoundExpr[] = []) throws(FrameError) -> DataFrame {
+    fn evaluated(_ expressions: Expr[:], rowCount: Int?, sharing shared: BoundExpr[] = [], degree: Int = 1) throws(FrameError) -> DataFrame {
         let binder = ExprBinder(schema)
         var bound: BoundExpr[] = []
         var fields: Field[] = []
@@ -123,7 +123,7 @@ extension DataFrame {
         let made = try Schema(fields)
         let isConstant = bound.allSatisfy { $0.isConstant }
         let count = rowCount ?? (bound.isEmpty ? 0 : isConstant ? 1 : self.rowCount)
-        let evaluator = ExprEvaluator(self, sharing: shared)
+        let evaluator = ExprEvaluator(self, sharing: shared, degree: degree)
         var results: Series[] = []
         for (at, one) in bound.enumerated() {
             let column = try evaluator.evaluate(one)

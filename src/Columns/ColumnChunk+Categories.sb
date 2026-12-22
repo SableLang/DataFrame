@@ -9,12 +9,12 @@ extension ColumnChunk {
     /// A Categorical chunk with one category for each text.
     var withDistinctCategories: ColumnChunk {
         get {
-            guard let (texts, places) = children[0].withoutRepeats() else {
+            guard let (texts, places) = parts[0].withoutRepeats() else {
                 return self
             }
 
             // What a null's place holds is no code.
-            let codes = self.values(as: I32.self)
+            let codes = data.reinterpreted(as: I32.self)
             let own = (0..<count).map { self.isNull(at: $0) ? 0 as I32 : places[Int(codes[$0])] }
             return ColumnChunk(type: type, count: count, validity: validity, data: own.bytes, bits: bits, offsets: offsets, children: [texts])
         }

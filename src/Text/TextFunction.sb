@@ -7,6 +7,9 @@ union TextFunction {
     Test((String) -> Bool)
     Count((String) -> Int)
 
+    /// Whether the text has these bytes there.
+    Search(U8[], TextPlace)
+
     /// A none is a null.
     Text((String) -> String?)
     Texts((String) -> String[])
@@ -18,16 +21,27 @@ union TextFunction {
     var type: DataType {
         get {
             return match self {
-                case .Test(_)  => .Bool
-                case .Count(_) => .I64
-                case .Text(_)  => .String
-                case .Texts(_) => .List(.String)
-                case .Bytes(_) => .Binary
+                case .Test(_)      => .Bool
+                case .Search(_, _) => .Bool
+                case .Count(_)     => .I64
+                case .Text(_)      => .String
+                case .Texts(_)     => .List(.String)
+                case .Bytes(_)     => .Binary
                 case .Captures(let regex) => .Struct((1...regex.groupCount).map {
                     let name = regex.groupNames[$0]
                     return Field(name.isEmpty ? "\($0)" : name, .String)
                 })
             }
         }
+    }
+
+    /// Whether the pattern is there: by its bytes where it is a text, and else as the
+    /// test says.
+    static fn searching(_ pattern: any Pattern, _ place: TextPlace, _ test: @escaping (String) -> Bool) -> TextFunction {
+        if let text = pattern as? String {
+            return .Search(text.utf8.toArray(), place)
+        }
+
+        return .Test(test)
     }
 }

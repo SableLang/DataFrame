@@ -5,16 +5,19 @@ module DataFrame
 /// How many milliseconds a day has, which is as far as Excel goes.
 let perDay: Int = 86_400_000
 
-/// The milliseconds of a length of time.
-fn milliseconds(_ days: F64) -> I64 => .truncating(Int((days * F64(perDay)).rounded()))
+/// The milliseconds of a length of time; none past an I64.
+fn milliseconds(_ days: F64) -> I64? => I64.exactly((days * F64(perDay)).rounded())
 
-/// The milliseconds since 1970 began.
-fn moment(_ serial: F64, _ isFrom1904: Bool) -> I64 {
+/// The milliseconds since 1970 began; none past an I64.
+fn moment(_ serial: F64, _ isFrom1904: Bool) -> I64? {
     let day = serial.floor()
-    let whole = Int(day)
+    guard let whole = I64.exactly(day), let part = milliseconds(serial - day) else {
+        return none
+    }
+
     // Excel has a 29th of February in 1900, so days before it are one further on.
-    let first = isFrom1904 ? -24_107 : whole < 60 ? -25_568 : -25_569
-    return I64((whole + first) * perDay) + milliseconds(serial - day)
+    let first: I64 = isFrom1904 ? -24_107 : whole < 60 ? -25_568 : -25_569
+    return whole.checkedAdd(first)?.checkedMul(I64(perDay))?.checkedAdd(part)
 }
 
 /// The days that Excel has for a day since 1970 and milliseconds of it; less than 1 for

@@ -36,7 +36,23 @@ final class ParquetSource: ScanSource {
 
     var isAtHand: Bool => false
 
+    var expectedRows: F64? {
+        get {
+            var rows = 0.0
+            for group in metadata.groups {
+                rows += F64.converting(group.rowCount)
+            }
+
+            return rows
+        }
+    }
+
     fn isSame(as other: any ScanSource) -> Bool => (other as? ParquetSource) === self
+
+    fn filters(by condition: Expr) -> Bool {
+        let node = condition.node
+        return !node.references.isEmpty && node.isRowwise && (try? ExprBinder(schema).bindCondition(node))?.cannotFail == true
+    }
 
     fn reader(_ names: String[], where condition: Expr?, _ options: QueryOptions) throws(FrameError) -> any MorselReader {
         var groups: (Int, ParquetRowGroup)[] = []
@@ -47,11 +63,21 @@ final class ParquetSource: ScanSource {
             }
         }
 
+        let filter = condition != none && self.filters(by: condition!) ? ParquetFilter(condition!.node) : none
+        let asked = filter?.parts.flatMap { $0.names } ?? []
+        let own = names.map { nodes[schema.index(of: $0)!] }
+        var all = own
+        for node in nodes where asked.contains(node.name) && !names.contains(node.name) {
+            all.append(node)
+        }
+
         let reading = ParquetReading {
             bytes: bytes,
             source: input.name,
-            nodes: names.map { nodes[schema.index(of: $0)!] },
+            nodes: own,
             schema: try Schema(names.map { Field($0, schema.type(of: $0)!) }),
+            filter: filter,
+            all: all,
         }
         return ParquetMorsels(reading, groups, options)
     }

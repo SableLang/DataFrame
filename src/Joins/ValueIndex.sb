@@ -5,35 +5,26 @@ import Sable.Concurrency
 /// The values of a chunk, numbered, to find those of others among them. Values are
 /// equal as `Grouping.by` has them: every NaN is the same, and 0 is -0.
 protocol ValueIndex: Sendable {
-    /// How many there are.
+    /// How many numbers there are, or more: one may be no value's.
     var count: Int { get }
 
-    /// The number of each value of a chunk of the type; -1 where there is none, and
+    /// The number of each value of a chunk of the type; -1, or one of no value, where it is
+    /// none of them; -1
     /// for a null.
     fn ids(of chunk: ColumnChunk) -> Int[]
 }
 
 /// The index of the chunk's values, and their numbers; -1 for a null.
-fn valueIndex(of chunk: ColumnChunk) -> (any ValueIndex, Int[]) {
+fn valueIndex(of chunk: ColumnChunk, degree: Int = 1) -> (any ValueIndex, Int[]) {
     fn integers<T: FixedWidthElement & FixedWidthInteger & Hashable & Sendable>(_ type: T.Type) -> (any ValueIndex, Int[]) {
         let values = chunk.values(as: T.self)
-        if let (least, count) = span(values, chunk), isDense(count, chunk.count) {
-            var places = I32[](repeating: -1, count: count)
-            var found = 0
-            forEachValid(chunk) {
-                let place = Int.truncating(values[$0]) &- Int.truncating(least)
-                if places[place] < 0 {
-                    places[place] = I32(found)
-                    found += 1
-                }
-            }
-
-            let index = DenseIndex<T> { least: least, places: places, count: found }
-            return (index, index.ids(of: chunk))
+        if let (least, count) = span(values, chunk, degree: degree), isDense(count, chunk.count) {
+            let index = DenseIndex<T> { least: least, count: count }
+            return (index, index.ids(of: chunk, degree: degree))
         }
 
-        let (known, ids) = numbered(chunk) { values[$0] }
-        return (NumberIndex<T> { known: known }, ids)
+        let (table, ids) = NumberTable.of(wholes(values, degree), where: chunk.validity, degree: degree)
+        return (NumberIndex<T> { table: table }, ids)
     }
 
     if chunk.type == .Categorical {
@@ -42,17 +33,21 @@ fn valueIndex(of chunk: ColumnChunk) -> (any ValueIndex, Int[]) {
     }
 
     match chunk.type.physical {
-        case .I8   => return integers(I8.self)
-        case .I16  => return integers(I16.self)
-        case .I32  => return integers(I32.self)
-        case .I64  => return integers(I64.self)
-        case .I128 => return integers(I128.self)
-        case .U8   => return integers(U8.self)
-        case .U16  => return integers(U16.self)
-        case .U32  => return integers(U32.self)
-        case .U64  => return integers(U64.self)
+        case .I8  => return integers(I8.self)
+        case .I16 => return integers(I16.self)
+        case .I32 => return integers(I32.self)
+        case .I64 => return integers(I64.self)
+        case .I128 => {
+            let values = chunk.values(as: I128.self)
+            let (known, ids) = numbered(chunk) { values[$0] }
+            return (WideIndex { known: known }, ids)
+        }
+        case .U8  => return integers(U8.self)
+        case .U16 => return integers(U16.self)
+        case .U32 => return integers(U32.self)
+        case .U64 => return integers(U64.self)
         case .F32 | .F64 | .Bool => {
-            let (index, ids) = valueIndex(of: asNumbers(chunk))
+            let (index, ids) = valueIndex(of: asNumbers(chunk), degree: degree)
             return (OtherIndex { numbers: index }, ids)
         }
         case .Binary => {
@@ -60,41 +55,67 @@ fn valueIndex(of chunk: ColumnChunk) -> (any ValueIndex, Int[]) {
             return (BytesIndex { known: known }, ids)
         }
         case .Struct => {
-            let fields = KeyIndex(chunk.children, matchesNulls: true)
+            let fields = KeyIndex(chunk.children, matchesNulls: true, degree: degree)
             return (StructIndex { fields: fields }, withoutNulls(fields.own, chunk))
         }
         case .List => {
-            let elements = KeyIndex(chunk.children, matchesNulls: true)
+            let elements = KeyIndex(chunk.children, matchesNulls: true, degree: degree)
             let (known, ids) = numbered(chunk) { elements.own[chunk.run(at: $0)].toArray() }
             return (ListIndex { elements: elements, known: known }, ids)
         }
     }
 }
 
-private struct NumberIndex<T: FixedWidthElement & Hashable & Sendable>: ValueIndex {
-    let known: Dictionary<T, Int>
+private struct NumberIndex<T: FixedWidthElement & FixedWidthInteger & Sendable>: ValueIndex {
+    let table: NumberTable
+
+    var count: Int => table.count
+
+    fn ids(of chunk: ColumnChunk) -> Int[] => table.ids(of: wholes(chunk.values(as: T.self), 1), where: chunk.validity)
+}
+
+private struct WideIndex: ValueIndex {
+    let known: Dictionary<I128, Int>
 
     var count: Int => known.count
 
     fn ids(of chunk: ColumnChunk) -> Int[] {
-        let values = chunk.values(as: T.self)
+        let values = chunk.values(as: I128.self)
         return found(chunk, known) { values[$0] }
     }
 }
 
-/// Integers that are near each other.
+/// Integers that are near each other: each one's number is how far it is from the
+/// least, whether there is such a value or not.
 private struct DenseIndex<T: FixedWidthElement & FixedWidthInteger & Sendable>: ValueIndex {
     let least: T
-
-    /// The number of each value from the least on, -1 for one that there is not.
-    let places: I32[]
     let count: Int
 
-    fn ids(of chunk: ColumnChunk) -> Int[] {
-        let values = chunk.values(as: T.self)
-        // Not the property: each time, threads would count that they hold it.
-        let (least, greatest, places) = (least, least &+ T.truncating(places.count - 1), places)
-        return eachValid(chunk) { values[$0] < least || values[$0] > greatest ? -1 : Int(places[Int.truncating(values[$0]) &- Int.truncating(least)]) }
+    fn ids(of chunk: ColumnChunk) -> Int[] => self.ids(of: chunk, degree: 1)
+
+    fn ids(of chunk: ColumnChunk, degree: Int) -> Int[] {
+        let (values, validity) = (chunk.values(as: T.self), chunk.validity)
+        let (least, greatest) = (least, least &+ T.truncating(count - 1))
+        return filled(chunk.count, degree: degree) { rows, place in
+            for row in rows {
+                let value = values[row]
+                let isThere = value >= least && value <= greatest && (validity == none || validity![row])
+                unsafe {
+                    place.store(isThere ? Int.truncating(value) &- Int.truncating(least) : -1, at: row)
+                }
+            }
+        }
+    }
+}
+
+/// The values by their bits, of which no two integers of a type share any.
+private fn wholes<T: FixedWidthElement & FixedWidthInteger & Sendable>(_ values: T[:], _ degree: Int) -> Int[] {
+    return filled(values.count, degree: degree) { rows, place in
+        for row in rows {
+            unsafe {
+                place.store(.truncating(values[row]), at: row)
+            }
+        }
     }
 }
 

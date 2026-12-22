@@ -57,15 +57,18 @@ fn decimals(_ operation: BinaryOperation, _ group: ChunkGroup, _ type: DataType,
 /// zero.
 fn quotient(_ a: I128, _ b: I128, places: Int) -> I128? {
     let ten: I128 = 10
-    let up = places > 0 ? ten.pow(places) : 1
-    let down = places < 0 ? ten.pow(-places) : 1
-    if let dividend = a.checkedMul(up), let divisor = b.checkedMul(down) {
-        return rounded(dividend, by: divisor)
+    // 10^38 is the last that an I128 holds.
+    if places.abs() <= 38 {
+        let up = places > 0 ? ten.pow(places) : 1
+        let down = places < 0 ? ten.pow(-places) : 1
+        if let dividend = a.checkedMul(up), let divisor = b.checkedMul(down) {
+            return rounded(dividend, by: divisor)
+        }
     }
 
     // Digits past an I128 on the way to a result that may have fewer.
-    let dividend = BigInt(a) * BigInt(up)
-    let divisor = BigInt(b) * BigInt(down)
+    let dividend = BigInt(a) * BigInt(10).pow(larger(places, 0))
+    let divisor = BigInt(b) * BigInt(10).pow(larger(-places, 0))
     let (whole, rest) = dividend.divRem(divisor)
     let twice = rest.magnitude + rest.magnitude
     let isUp = divisor.magnitude < twice || (twice == divisor.magnitude && whole.isOdd)

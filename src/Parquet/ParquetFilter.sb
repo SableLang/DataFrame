@@ -1,0 +1,24 @@
+module DataFrame
+
+/// What a scan asks of the rows, in parts that all have to hold: those of a part are
+/// read before the columns of the next, and those only where all of them hold.
+struct ParquetFilter {
+    private(set) var parts: ParquetFilterPart[]
+
+    /// Of a condition that cannot fail for any row, and asks of each alone.
+    init(_ condition: ExprNode) {
+        var parts: ParquetFilterPart[] = []
+        for one in condition.conjuncts {
+            let names = one.references.toArray().sorted()
+            if let at = parts.firstIndex(where: { $0.names == names }) {
+                parts[at].condition = parts[at].condition & Expr(one)
+            } else {
+                parts.append(ParquetFilterPart { condition: Expr(one), names: names })
+            }
+        }
+
+        // Those of one column first: they need the least read.
+        self.parts = parts.filter { $0.names.count <= 1 }
+        self.parts.append(contentsOf: parts.filter { $0.names.count > 1 })
+    }
+}

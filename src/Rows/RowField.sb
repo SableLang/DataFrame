@@ -7,4 +7,7 @@ struct RowField {
 
     /// Whether reading a row may do without it: the type has a default.
     let hasDefault: Bool
+
+    /// An enum's cases.
+    let cases: String[]
 }

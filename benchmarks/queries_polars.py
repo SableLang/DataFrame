@@ -32,6 +32,11 @@ JOIN = {
     "5": lambda x, y: x.join(y, on="id3"),
 }
 
+WIDE = {
+    "1": lambda x, names: x.with_columns([col(n) + 1 for n in names]).filter(col("c0") > 3),
+    "2": lambda x, names: x.group_by("c0").agg([pl.sum(n) for n in names[1:]]),
+}
+
 
 def prepare(data, suite, name):
     """A function that runs the query and gives its result, a frame."""
@@ -43,6 +48,9 @@ def prepare(data, suite, name):
         names = ("customer", "lineitem", "nation", "orders", "part", "partsupp", "region", "supplier")
         tables = {n: pl.scan_parquet(data / "tpch" / "scale-1.0" / f"{n}.parquet") for n in names}
         query = module.q(**tables)
+    elif suite == "wide":
+        names = [f"c{at}" for at in range(4000)]
+        query = WIDE[name](pl.DataFrame({n: [row % 7 for row in range(100)] for n in names}).lazy(), names)
     elif suite.startswith("groupby"):
         query = GROUPBY[name](load(data, suite, name))
     else:

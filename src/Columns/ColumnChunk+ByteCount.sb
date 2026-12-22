@@ -10,8 +10,8 @@ extension ColumnChunk {
             let own = (validity == none ? 0 : count / 8) + (type == .Bool ? count / 8 : 0)
             return match type.physical {
                 case .Binary => own + count * 8 + Int(offsets[count] - offsets[0])
-                case .List   => own + count * 8 + children[0].sliced(Int(offsets[0])..<Int(offsets[count])).byteCount
-                default      => children.reduce(own + count * (type.physical.byteWidth ?? 0)) { $0 + $1.byteCount }
+                case .List   => own + count * 8 + parts[0].sliced(Int(offsets[0])..<Int(offsets[count])).byteCount
+                default      => parts.reduce(own + count * (type.physical.byteWidth ?? 0)) { $0 + $1.byteCount }
             }
         }
     }

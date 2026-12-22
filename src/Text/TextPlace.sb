@@ -1,0 +1,8 @@
+module DataFrame
+
+/// Where in a text another is looked for.
+enum TextPlace {
+    Start,
+    End,
+    Anywhere,
+}

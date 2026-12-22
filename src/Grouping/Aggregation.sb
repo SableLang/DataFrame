@@ -15,6 +15,9 @@ union Aggregation {
     Last
     List
     Quantile(F64)
+
+    /// So many of the least values, or of the greatest.
+    Extremes(Int, isLeast: Bool)
     Variance(VarianceKind)
     StandardDeviation(VarianceKind)
 
@@ -28,20 +31,21 @@ union Aggregation {
     /// The call with what is beside it, for an aggregate of two.
     fn text(with other: String) -> String {
         return match self {
-            case .Sum                         => "sum()"
-            case .Mean                        => "mean()"
-            case .Minimum                     => "min()"
-            case .Maximum                     => "max()"
-            case .Count                       => "count()"
-            case .UniqueCount                 => "uniqueCount()"
-            case .First                       => "first()"
-            case .Last                        => "last()"
-            case .List                        => "list()"
-            case .Quantile(let share)         => "quantile(\(share))"
-            case .Variance(let kind)          => kind == .Sample ? "variance()" : "variance(.Population)"
-            case .StandardDeviation(let kind) => kind == .Sample ? "standardDeviation()" : "standardDeviation(.Population)"
-            case .Covariance(let kind)        => "covariance(with: \(other)\(kind == .Sample ? "" : ", .Population"))"
-            case .Correlation                 => "correlation(with: \(other))"
+            case .Sum                              => "sum()"
+            case .Mean                             => "mean()"
+            case .Minimum                          => "min()"
+            case .Maximum                          => "max()"
+            case .Count                            => "count()"
+            case .UniqueCount                      => "uniqueCount()"
+            case .First                            => "first()"
+            case .Last                             => "last()"
+            case .List                             => "list()"
+            case .Quantile(let share)              => "quantile(\(share))"
+            case .Extremes(let count, let isLeast) => "\(isLeast ? "least" : "greatest")(\(count))"
+            case .Variance(let kind)               => kind == .Sample ? "variance()" : "variance(.Population)"
+            case .StandardDeviation(let kind)      => kind == .Sample ? "standardDeviation()" : "standardDeviation(.Population)"
+            case .Covariance(let kind)             => "covariance(with: \(other)\(kind == .Sample ? "" : ", .Population"))"
+            case .Correlation                      => "correlation(with: \(other))"
         }
     }
 
@@ -59,6 +63,7 @@ union Aggregation {
             case .Minimum | .Maximum   => isNested(type) ? none : type
             case .First | .Last        => type
             case .List                 => .List(type)
+            case .Extremes(_, _)       => isNested(type) ? none : .List(type)
             case .Count | .UniqueCount => .I64
             case .Sum => match type {
                 case .Decimal(_, let scale) => .Decimal(precision: 38, scale: scale)
